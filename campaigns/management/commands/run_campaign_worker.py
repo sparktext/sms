@@ -65,6 +65,16 @@ class Command(BaseCommand):
             except Exception as exc:
                 logger.warning("Campaign worker heartbeat failed: %s", exc)
 
+            # Automations (birthday, policy renewal): line up today's texts and send the ones whose time has come
+            try:
+                from campaigns.automations import run_automations
+                automated = run_automations(now)
+                if automated:
+                    processed_in_pass += automated
+                    self.stdout.write(f"Automations: sent {automated} text(s)")
+            except Exception as exc:
+                logger.exception("Automations failed: %s", exc)
+
             for camp in due_campaigns:
                 try:
                     num_sent = process_campaign_batch(camp, limit=batch_size)

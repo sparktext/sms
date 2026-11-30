@@ -1,0 +1,402 @@
+{% extends "messaging/base_app.html" %}
+{% load contact_tags %}
+
+{% block title %}{% if a %}{{ a.name }}{% else %}New Automation{% endif %} - SparkText{% endblock %}
+
+{% block header_title %}{% if a %}{{ a.name }}{% else %}New Automation{% endif %}{% endblock %}
+{% block header_subtitle %}Texts that go out by themselves every year, on a date in each contact's record{% endblock %}
+
+{% block header_back %}
+<a
+  href="{% url 'campaigns:automations' %}"
+  data-back
+  title="Back"
+  aria-label="Back"
+  class="inline-flex items-center justify-center w-9 h-9 rounded-xl border border-gray-200 bg-white text-gray-500 hover:text-gray-900 hover:bg-gray-50 hover:border-gray-300 transition shadow-2xs shrink-0"
+>
+  <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 19l-7-7m0 0l7-7m-7 7h18" />
+  </svg>
+</a>
+{% endblock %}
+
+{% block content %}
+<div class="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_20rem] 2xl:grid-cols-[minmax(0,1fr)_24rem] gap-6 items-start">
+
+  <form method="post" id="automation-form" class="bg-white rounded-2xl border border-gray-200 shadow-2xs p-5 sm:p-6 space-y-6 min-w-0">
+    {% csrf_token %}
+    <fieldset {% if not can_edit %}disabled{% endif %} class="space-y-6 min-w-0">
+
+      <div>
+        <label for="name" class="block text-xs font-bold text-gray-700 mb-1">Name</label>
+        <input id="name" name="name" value="{{ data.name }}" maxlength="150" placeholder="e.g. Policy renewal reminders"
+               class="w-full px-3 py-2 text-sm border {% if errors.name %}border-rose-400{% else %}border-gray-200{% endif %} rounded-xl focus:outline-none focus:ring-2 focus:ring-brand-500/20 focus:border-brand-500">
+        {% if errors.name %}<p class="text-[11px] text-rose-600 mt-1">{{ errors.name }}</p>{% endif %}
+      </div>
+
+      <div>
+        <label for="date_field" class="block text-xs font-bold text-gray-700 mb-1">Date column</label>
+        <select id="date_field" name="date_field" class="w-full px-3 py-2 text-sm border {% if errors.date_field %}border-rose-400{% else %}border-gray-200{% endif %} rounded-xl bg-white focus:outline-none focus:ring-2 focus:ring-brand-500/20 focus:border-brand-500">
+          {% if not columns %}<option value="">No contact column has dates yet</option>{% endif %}
+          {% for c in columns %}
+          <option value="{{ c.key }}" {% if c.key == data.date_field %}selected{% endif %}>{% if c.kind == 'birthday' %}🎂{% else %}📅{% endif %} {{ c.label }} ({{ c.count }} contact{{ c.count|pluralize }})</option>
+          {% endfor %}
+        </select>
+        <p class="text-[11px] text-gray-400 mt-1">Repeats every year on that date's day and month. A month-only date (like a policy expiring “03/2027”) counts as the 1st; a date that's still ahead counts from then.</p>
+        {% if errors.date_field %}<p class="text-[11px] text-rose-600 mt-1">{{ errors.date_field }}</p>{% endif %}
+      </div>
+
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+        <div>
+          <label for="send_time" class="block text-xs font-bold text-gray-700 mb-1">Send at</label>
+          <input id="send_time" name="send_time" type="time" min="{{ earliest }}" max="{{ latest }}" value="{{ data.send_time }}"
+                 class="w-full px-3 py-2 text-sm border {% if errors.send_time %}border-rose-400{% else %}border-gray-200{% endif %} rounded-xl focus:outline-none focus:ring-2 focus:ring-brand-500/20 focus:border-brand-500">
+          <p class="text-[11px] text-gray-400 mt-1">On each sending day, in the contact's own time zone</p>
+          {% if errors.send_time %}<p class="text-[11px] text-rose-600 mt-1">{{ errors.send_time }}</p>{% endif %}
+        </div>
+        <div>
+          <label for="phone-number-id" class="block text-xs font-bold text-gray-700 mb-1">From</label>
+          <select id="phone-number-id" name="phone_number_id" class="w-full px-3 py-2 text-sm border border-gray-200 rounded-xl bg-white focus:outline-none focus:ring-2 focus:ring-brand-500/20 focus:border-brand-500">
+            <option value="">Workspace default</option>
+            {% for n in numbers %}<option value="{{ n.id }}" {% if data.phone_number_id|stringformat:'s' == n.id|stringformat:'s' %}selected{% endif %}>{{ n.e164 }}{% if n.label %} · {{ n.label }}{% endif %}</option>{% endfor %}
+          </select>
+          {% if errors.phone_number_id %}<p class="text-[11px] text-rose-600 mt-1">{{ errors.phone_number_id }}</p>{% endif %}
+        </div>
+      </div>
+
+      <!-- The texts: one or more for the same date -->
+      <div>
+        <div class="flex flex-wrap items-end justify-between gap-2 mb-1">
+          <span class="block text-xs font-bold text-gray-700">Texts</span>
+          <span class="text-[11px] text-gray-400">Up to {{ max_steps }}, e.g. 30 days before, 7 days before and on the date</span>
+        </div>
+        {% if errors.steps %}<p class="text-[11px] text-rose-600 mb-2">{{ errors.steps }}</p>{% endif %}
+        <div id="steps" class="space-y-3">
+          {% for st in data.steps %}
+          <div data-step class="rounded-2xl border border-gray-200 bg-gray-50/40 p-4 space-y-2.5 min-w-0">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div class="flex flex-wrap items-center gap-2 text-xs text-gray-700">
+                <span data-step-number class="font-bold text-gray-900">Text {{ forloop.counter }}</span>
+                <span class="text-gray-300">·</span>
+                <input type="number" name="step_days" min="0" max="{{ max_days_before }}" value="{{ st.days }}" aria-label="Days before the date"
+                       class="w-16 px-2 py-1 text-xs border border-gray-200 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-brand-500/20 focus:border-brand-500">
+                <span>days before <span class="text-gray-400">(0 = on the date)</span></span>
+              </div>
+              <div class="flex items-center gap-1.5 min-w-0">
+                <select data-template class="max-w-[13rem] px-2 py-1 text-[11px] border border-gray-200 rounded-lg bg-white text-gray-700 focus:outline-none focus:ring-2 focus:ring-brand-500/20">
+                  <option value="">📄 Use a template…</option>
+                  {% for t in templates %}<option value="{{ forloop.counter0 }}">{{ t.category }} · {{ t.name }}</option>{% endfor %}
+                </select>
+                <button type="button" data-remove class="px-2 py-1 text-[11px] font-semibold text-rose-600 hover:bg-rose-50 rounded-lg cursor-pointer">Remove</button>
+              </div>
+            </div>
+            <textarea name="step_message" rows="3" maxlength="{{ max_message }}" placeholder="Hi {first name}, ..."
+                      class="w-full px-3 py-2 text-sm border border-gray-200 rounded-xl bg-white focus:outline-none focus:ring-2 focus:ring-brand-500/20 focus:border-brand-500">{{ st.message }}</textarea>
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div class="flex flex-wrap gap-1">
+                <button type="button" data-tag="first_name" class="px-2 py-0.5 text-[10px] font-semibold text-brand-700 bg-brand-50 border border-brand-100 rounded-md hover:bg-brand-100 cursor-pointer">+ first name</button>
+                <button type="button" data-tag="business_name" class="px-2 py-0.5 text-[10px] font-semibold text-brand-700 bg-brand-50 border border-brand-100 rounded-md hover:bg-brand-100 cursor-pointer">+ business name</button>
+                <button type="button" data-tag="month" title="The date's month, e.g. March" class="px-2 py-0.5 text-[10px] font-semibold text-indigo-700 bg-indigo-50 border border-indigo-100 rounded-md hover:bg-indigo-100 cursor-pointer">+ month</button>
+                <button type="button" data-tag="date" title="Month and day, e.g. March 15 (just the month if the day isn't known)" class="px-2 py-0.5 text-[10px] font-semibold text-indigo-700 bg-indigo-50 border border-indigo-100 rounded-md hover:bg-indigo-100 cursor-pointer">+ date</button>
+              </div>
+              <div class="flex items-center gap-2">
+                <span data-count class="text-[11px] text-gray-400 tabular-nums"></span>
+                {% if can_edit %}<button type="button" data-test class="px-2 py-1 text-[11px] font-semibold text-brand-700 bg-white border border-brand-200 hover:bg-brand-50 rounded-lg cursor-pointer">🧪 Test</button>{% endif %}
+              </div>
+            </div>
+          </div>
+          {% endfor %}
+        </div>
+        {% if can_edit %}
+        <button type="button" id="add-step" class="mt-3 inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-brand-700 bg-brand-50 hover:bg-brand-100 border border-brand-200 rounded-lg cursor-pointer">+ Add another text</button>
+        {% endif %}
+        <p class="text-[11px] text-gray-400 mt-2">“Reply STOP to opt out” is added to a text that doesn't mention STOP.</p>
+      </div>
+
+      <div>
+        <label for="reply_instructions" class="block text-xs font-bold text-gray-700 mb-1">How Gemma should handle replies <span class="font-normal text-gray-400">(optional)</span></label>
+        <textarea id="reply_instructions" name="reply_instructions" rows="2" maxlength="{{ max_reply_instructions }}"
+                  placeholder="e.g. Thank them warmly and keep it short. Don't offer a call or a quote unless they ask."
+                  class="w-full px-3 py-2 text-sm border {% if errors.reply_instructions %}border-rose-400{% else %}border-gray-200{% endif %} rounded-xl focus:outline-none focus:ring-2 focus:ring-brand-500/20 focus:border-brand-500">{{ data.reply_instructions }}</textarea>
+        <p class="text-[11px] text-gray-400 mt-1">Gemma also knows what you sent and why, so it never treats it as a reply to a request of theirs.</p>
+        {% if errors.reply_instructions %}<p class="text-[11px] text-rose-600 mt-1">{{ errors.reply_instructions }}</p>{% endif %}
+      </div>
+
+      <div>
+        <span class="block text-xs font-bold text-gray-700 mb-1">Who gets it</span>
+        <p class="text-[11px] text-gray-500 mb-2">Every opted-in contact with the date, or tick lists to send only to the contacts in them (e.g. a list with just your own phone, to try it out).</p>
+        {% if all_lists %}
+        <div class="flex flex-wrap gap-2">
+          {% for lst in all_lists %}
+          <label class="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs rounded-lg border border-gray-200 cursor-pointer has-[:checked]:border-brand-400 has-[:checked]:bg-brand-50/60">
+            <input type="checkbox" name="lists" value="{{ lst.id }}" {% if lst.id in data.list_ids %}checked{% endif %} class="rounded border-gray-300 text-brand-600 focus:ring-brand-500">
+            <span class="text-gray-800">{{ lst.name }}</span>
+          </label>
+          {% endfor %}
+        </div>
+        {% else %}
+        <p class="text-[11px] text-gray-400">No contact lists yet (Contacts → Lists).</p>
+        {% endif %}
+      </div>
+
+      <label class="flex items-start gap-2.5 cursor-pointer w-fit max-w-full">
+        <input type="checkbox" name="stop_on_reply" {% if data.stop_on_reply %}checked{% endif %} class="mt-0.5 rounded border-gray-300 text-brand-600 focus:ring-brand-500">
+        <span class="text-xs text-gray-700"><strong class="text-gray-900">Stop once they reply.</strong> Someone who answers one of these texts doesn't get the later ones for that date (an agent or Gemma is already talking with them).</span>
+      </label>
+
+      <!-- On / off -->
+      <label class="flex items-center justify-between gap-4 p-4 rounded-2xl border border-gray-200 cursor-pointer has-[:checked]:border-emerald-300 has-[:checked]:bg-emerald-50/60">
+        <span class="min-w-0">
+          <span class="block text-sm font-bold text-gray-900">Send these texts automatically</span>
+          <span class="block text-[11px] text-gray-500 mt-0.5">Off: it's saved, but nothing is sent. Turn it on when it's ready (you can also switch it on or off from the Automations list).</span>
+        </span>
+        <span class="relative shrink-0">
+          <input type="checkbox" name="is_active" {% if data.is_active %}checked{% endif %} class="peer sr-only">
+          <span class="block w-11 h-6 rounded-full bg-gray-300 peer-checked:bg-emerald-500 peer-focus-visible:ring-2 peer-focus-visible:ring-emerald-400 transition"></span>
+          <span class="absolute top-0.5 left-0.5 w-5 h-5 rounded-full bg-white shadow transition peer-checked:translate-x-5"></span>
+        </span>
+      </label>
+    </fieldset>
+
+    {% if can_edit %}
+    <div class="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-gray-100">
+      <button type="submit" class="px-5 py-2 text-xs font-semibold text-white bg-brand-600 hover:bg-brand-700 rounded-xl shadow-xs cursor-pointer">Save</button>
+    </div>
+    {% endif %}
+  </form>
+
+  <aside class="space-y-4 min-w-0 lg:sticky lg:top-[84px]">
+    <div class="bg-white rounded-2xl border border-gray-200 shadow-2xs p-5">
+      <h3 class="text-sm font-bold text-gray-900">Coming up in the next 30 days</h3>
+      {% if a %}
+        {% if upcoming %}
+        <p class="text-[11px] text-gray-500 mt-0.5">{{ upcoming_total }} text{{ upcoming_total|pluralize }}{% if not a.is_active %} (if it's on){% endif %}</p>
+        <ul class="mt-3 divide-y divide-gray-100 text-xs">
+          {% for row in upcoming %}
+          <li class="flex items-center justify-between gap-3 py-1.5">
+            <span class="min-w-0">
+              <a href="{% url 'contacts:detail' row.contact.id %}" class="block truncate font-semibold text-gray-800 hover:text-brand-700">{{ row.contact|lead_name }}</a>
+              <span class="block text-[10px] text-gray-400">{{ row.step.label }}</span>
+            </span>
+            <span class="shrink-0 text-gray-500">{% if row.done %}✓ · {% elif row.status == 'pending' %}waiting · {% endif %}{{ row.send_on|date:"D, M j" }}</span>
+          </li>
+          {% endfor %}
+        </ul>
+        {% else %}
+        <p class="text-xs text-gray-500 mt-2">Nothing in the next 30 days.</p>
+        {% endif %}
+        <a href="{% url 'campaigns:automation_activity' a.id %}" class="mt-3 inline-flex items-center gap-1 text-xs font-semibold text-brand-700 hover:underline">View activity: sent, coming up, skipped →</a>
+      {% else %}
+      <p class="text-xs text-gray-500 mt-2">Save it to see who's coming up.</p>
+      {% endif %}
+    </div>
+    <div class="rounded-2xl border border-gray-200 bg-gray-50 p-5 text-[11px] text-gray-600 leading-relaxed space-y-1.5">
+      <p><strong class="text-gray-800">Who gets it:</strong> contacts who opted in to texts and have the date.</p>
+      <p><strong class="text-gray-800">When:</strong> each text on its day (the days before the date you set), at the send time in their own time zone. Texts wait for texting hours where they live.</p>
+      <p><strong class="text-gray-800">How often:</strong> each text once a year per contact. A missed day is skipped, never sent late.</p>
+      <p><strong class="text-gray-800">Replies:</strong> go to the Inbox, where Gemma answers as usual.</p>
+    </div>
+  </aside>
+</div>
+
+<!-- A new text (copied by "+ Add another text") -->
+<template id="step-template">
+  <div data-step class="rounded-2xl border border-gray-200 bg-gray-50/40 p-4 space-y-2.5 min-w-0">
+    <div class="flex flex-wrap items-center justify-between gap-2">
+      <div class="flex flex-wrap items-center gap-2 text-xs text-gray-700">
+        <span data-step-number class="font-bold text-gray-900">Text</span>
+        <span class="text-gray-300">·</span>
+        <input type="number" name="step_days" min="0" max="{{ max_days_before }}" value="0" aria-label="Days before the date"
+               class="w-16 px-2 py-1 text-xs border border-gray-200 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-brand-500/20 focus:border-brand-500">
+        <span>days before <span class="text-gray-400">(0 = on the date)</span></span>
+      </div>
+      <div class="flex items-center gap-1.5 min-w-0">
+        <select data-template class="max-w-[13rem] px-2 py-1 text-[11px] border border-gray-200 rounded-lg bg-white text-gray-700 focus:outline-none focus:ring-2 focus:ring-brand-500/20">
+          <option value="">📄 Use a template…</option>
+          {% for t in templates %}<option value="{{ forloop.counter0 }}">{{ t.category }} · {{ t.name }}</option>{% endfor %}
+        </select>
+        <button type="button" data-remove class="px-2 py-1 text-[11px] font-semibold text-rose-600 hover:bg-rose-50 rounded-lg cursor-pointer">Remove</button>
+      </div>
+    </div>
+    <textarea name="step_message" rows="3" maxlength="{{ max_message }}" placeholder="Hi {first name}, ..."
+              class="w-full px-3 py-2 text-sm border border-gray-200 rounded-xl bg-white focus:outline-none focus:ring-2 focus:ring-brand-500/20 focus:border-brand-500"></textarea>
+    <div class="flex flex-wrap items-center justify-between gap-2">
+      <div class="flex flex-wrap gap-1">
+        <button type="button" data-tag="first_name" class="px-2 py-0.5 text-[10px] font-semibold text-brand-700 bg-brand-50 border border-brand-100 rounded-md hover:bg-brand-100 cursor-pointer">+ first name</button>
+        <button type="button" data-tag="business_name" class="px-2 py-0.5 text-[10px] font-semibold text-brand-700 bg-brand-50 border border-brand-100 rounded-md hover:bg-brand-100 cursor-pointer">+ business name</button>
+        <button type="button" data-tag="month" title="The date's month, e.g. March" class="px-2 py-0.5 text-[10px] font-semibold text-indigo-700 bg-indigo-50 border border-indigo-100 rounded-md hover:bg-indigo-100 cursor-pointer">+ month</button>
+        <button type="button" data-tag="date" title="Month and day, e.g. March 15 (just the month if the day isn't known)" class="px-2 py-0.5 text-[10px] font-semibold text-indigo-700 bg-indigo-50 border border-indigo-100 rounded-md hover:bg-indigo-100 cursor-pointer">+ date</button>
+      </div>
+      <div class="flex items-center gap-2">
+        <span data-count class="text-[11px] text-gray-400 tabular-nums"></span>
+        <button type="button" data-test class="px-2 py-1 text-[11px] font-semibold text-brand-700 bg-white border border-brand-200 hover:bg-brand-50 rounded-lg cursor-pointer">🧪 Test</button>
+      </div>
+    </div>
+  </div>
+</template>
+
+{{ templates|json_script:"sms-templates" }}
+
+<!-- Send test (one text to your own phone, right now) -->
+<div id="testSendModal" class="fixed inset-0 z-50 hidden overflow-y-auto" role="dialog" aria-modal="true">
+  <div class="fixed inset-0 bg-slate-900/60 backdrop-blur-xs" onclick="closeTestSend()"></div>
+  <div class="flex min-h-full items-center justify-center p-4">
+    <div class="relative bg-white rounded-2xl max-w-md w-full p-6 text-left shadow-2xl border border-gray-100 space-y-4">
+      <div>
+        <h3 class="text-base font-bold text-gray-900">Send a test text</h3>
+        <p class="text-xs text-gray-500 mt-1 leading-relaxed">Texts <strong id="testWhich">this text</strong> to <strong>one phone</strong> right now, filled in as that contact would get it, so you can see it and reply to test Gemma.</p>
+      </div>
+      <form onsubmit="sendTest(event)" class="space-y-3">
+        <div>
+          <label for="testPhone" class="block text-xs font-bold text-gray-700 mb-1">Phone number</label>
+          <input id="testPhone" type="tel" required placeholder="+1 (530) 684-1631" autocomplete="off"
+                 class="w-full px-3 py-2 text-sm font-mono border border-gray-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-brand-500/20 focus:border-brand-500 text-gray-900">
+          <p class="text-[11px] text-gray-400 mt-1">Must be one of your contacts with SMS consent (opted in).</p>
+        </div>
+        <label class="flex items-start gap-2 text-xs text-gray-700 cursor-pointer">
+          <input id="testConfirm" type="checkbox" class="mt-0.5 rounded border-gray-300 text-brand-600 focus:ring-brand-500">
+          <span>This is <strong>my own phone</strong>, or a teammate's who agreed to get test texts. (Tests skip the texting-hours wait, so never use a lead's number.)</span>
+        </label>
+        <div id="testResult" class="hidden text-xs rounded-xl p-3"></div>
+        <div class="flex items-center justify-end gap-2 pt-1">
+          <button type="button" onclick="closeTestSend()" class="px-3.5 py-2 text-xs font-semibold text-gray-600 hover:bg-gray-100 rounded-xl cursor-pointer">Close</button>
+          <button type="submit" id="testSendBtn" class="px-4 py-2 text-xs font-semibold text-white bg-brand-600 hover:bg-brand-700 disabled:opacity-60 rounded-xl shadow-xs cursor-pointer">Send test now</button>
+        </div>
+      </form>
+    </div>
+  </div>
+</div>
+
+<script>
+(function () {
+  const form = document.getElementById("automation-form");
+  const list = document.getElementById("steps");
+  const addBtn = document.getElementById("add-step");
+  const column = document.getElementById("date_field");
+  const TEMPLATES = JSON.parse(document.getElementById("sms-templates").textContent || "[]");
+  const MAX_STEPS = {{ max_steps }};
+  let testing = null;                                         // the text the test modal sends
+
+  // About what they'll get: tags filled in (a long first name, the longest month), the STOP line if it's added
+  const SAMPLE = { first_name: "Alexandra", business_name: {{ business_name_json|safe }}, month: "September",
+                   date: "September 30", renewal_month: "September" };
+  function count(step) {
+    const msg = step.querySelector("textarea");
+    const text = msg.value.trim().replace(/\{\{\s*(\w+)\s*\}\}/g, (_, k) => SAMPLE[k.toLowerCase()] ?? "");
+    let len = text.length;
+    if (len && !/stop/i.test(text)) len += "\n\nReply STOP to opt out".length;
+    const unicode = /[^\x00-\x7F]/.test(text);
+    const single = unicode ? 70 : 160, multi = unicode ? 67 : 153;
+    const parts = len <= single ? (len ? 1 : 0) : Math.ceil(len / multi);
+    step.querySelector("[data-count]").textContent = len ? `about ${len} chars · ${parts} text${parts === 1 ? "" : "s"}` : "";
+  }
+
+  function stepLabel(step) {
+    const days = parseInt(step.querySelector("[name=step_days]").value || "0", 10) || 0;
+    return days ? `the ${days}-day${days === 1 ? "" : "s"}-before text` : "the on-the-date text";
+  }
+
+  function refresh() {
+    const steps = list.querySelectorAll("[data-step]");
+    steps.forEach((step, i) => {
+      step.querySelector("[data-step-number]").textContent = `Text ${i + 1}`;
+      const remove = step.querySelector("[data-remove]");
+      if (remove) remove.classList.toggle("hidden", steps.length === 1);
+    });
+    if (addBtn) addBtn.classList.toggle("hidden", steps.length >= MAX_STEPS);
+  }
+
+  function wire(step) {
+    const msg = step.querySelector("textarea");
+    step.querySelectorAll("[data-tag]").forEach((btn) => btn.addEventListener("click", () => {
+      const tag = "{" + "{ " + btn.dataset.tag + " }" + "}";      // (split so the page template doesn't read it)
+      const start = msg.selectionStart ?? msg.value.length, end = msg.selectionEnd ?? msg.value.length;
+      msg.value = msg.value.slice(0, start) + tag + msg.value.slice(end);
+      msg.focus();
+      msg.selectionStart = msg.selectionEnd = start + tag.length;
+      count(step);
+    }));
+    step.querySelector("[data-template]").addEventListener("change", (e) => {
+      const t = TEMPLATES[parseInt(e.target.value, 10)];
+      e.target.value = "";
+      if (!t) return;
+      if (msg.value.trim() && !confirm(`Replace this text with the “${t.name}” template?`)) return;
+      msg.value = t.body;
+      count(step);
+    });
+    const remove = step.querySelector("[data-remove]");
+    if (remove) remove.addEventListener("click", () => { step.remove(); refresh(); });
+    const test = step.querySelector("[data-test]");
+    if (test) test.addEventListener("click", () => openTestSend(step));
+    msg.addEventListener("input", () => count(step));
+    count(step);
+  }
+
+  list.querySelectorAll("[data-step]").forEach(wire);
+  if (addBtn) addBtn.addEventListener("click", () => {
+    const step = document.getElementById("step-template").content.firstElementChild.cloneNode(true);
+    // A day no other text uses yet (two texts can't go out the same day)
+    const used = new Set([...list.querySelectorAll("[name=step_days]")].map((i) => parseInt(i.value || "0", 10) || 0));
+    const free = [0, 7, 30, 14, 3, 1, 60, 45, 90].find((d) => !used.has(d));
+    step.querySelector("[name=step_days]").value = free ?? 0;
+    list.appendChild(step);
+    wire(step);
+    refresh();
+    step.querySelector("textarea").focus();
+  });
+  refresh();
+
+  // ---------- Send test (one text to your own phone, right now)
+  window.openTestSend = function (step) {
+    if (!step.querySelector("textarea").value.trim()) {
+      if (window.showAppToast) window.showAppToast("Write the text first.", "warning");
+      return;
+    }
+    testing = step;
+    document.getElementById("testWhich").textContent = stepLabel(step);
+    try { document.getElementById("testPhone").value = localStorage.getItem("sparktext:testPhone") || ""; } catch (e) {}
+    document.getElementById("testResult").classList.add("hidden");
+    document.getElementById("testSendModal").classList.remove("hidden");
+    document.getElementById("testPhone").focus();
+  };
+  window.closeTestSend = function () { document.getElementById("testSendModal").classList.add("hidden"); };
+  window.sendTest = async function (e) {
+    e.preventDefault();
+    if (!testing) return;
+    const phone = document.getElementById("testPhone").value.trim();
+    const result = document.getElementById("testResult");
+    const esc = (t) => { const d = document.createElement("div"); d.innerText = t || ""; return d.innerHTML; };
+    const show = (ok, html) => {
+      result.className = "text-xs rounded-xl p-3 " + (ok ? "bg-emerald-50 text-emerald-800 border border-emerald-200" : "bg-rose-50 text-rose-800 border border-rose-200");
+      result.innerHTML = html;
+    };
+    if (!document.getElementById("testConfirm").checked) { show(false, "Please confirm this is your own phone (or a teammate's who agreed)."); return; }
+    const btn = document.getElementById("testSendBtn");
+    btn.disabled = true; btn.textContent = "Sending…";
+    const body = new FormData();
+    body.append("message_template", testing.querySelector("textarea").value);
+    body.append("days_before", testing.querySelector("[name=step_days]").value || "0");
+    body.append("phone_number_id", document.getElementById("phone-number-id").value || "");
+    body.append("automation_date_field", column ? column.value : "");
+    body.append("automation_id", "{{ a.id|default:'' }}");
+    body.append("to_phone", phone);
+    body.append("confirm_own", "1");
+    try {
+      const csrf = form.querySelector("[name=csrfmiddlewaretoken]").value;
+      const resp = await fetch("{% url 'campaigns:test_send' %}", { method: "POST", body, headers: { "X-CSRFToken": csrf, "X-Requested-With": "XMLHttpRequest" } });
+      const data = await resp.json();
+      if (resp.ok && data.status === "success") {
+        try { localStorage.setItem("sparktext:testPhone", phone); } catch (err) {}
+        show(true, `✅ ${esc(data.message)} <a href="${data.chat_url}" target="_blank" class="underline font-semibold">Open the chat</a>`);
+      } else {
+        show(false, esc(data.message || "Couldn't send the test."));
+      }
+    } catch (err) {
+      show(false, "Network error. Please try again.");
+    } finally {
+      btn.disabled = false; btn.textContent = "Send test now";
+    }
+  };
+})();
+</script>
+{% endblock %}

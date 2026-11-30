@@ -1,0 +1,135 @@
+{% extends "messaging/base_app.html" %}
+{% load contact_tags %}
+
+{% block title %}{{ a.name }} · Activity - SparkText{% endblock %}
+
+{% block header_back %}
+<a
+  href="{% url 'campaigns:automations' %}"
+  data-back
+  title="Back"
+  aria-label="Back"
+  class="inline-flex items-center justify-center w-9 h-9 rounded-xl border border-gray-200 bg-white text-gray-500 hover:text-gray-900 hover:bg-gray-50 hover:border-gray-300 transition shadow-2xs shrink-0"
+>
+  <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 19l-7-7m0 0l7-7m-7 7h18" />
+  </svg>
+</a>
+{% endblock %}
+
+{% block header_title %}{{ a.name }}{% endblock %}
+{% block header_subtitle %}Who got its texts, who's still to get them, and who was skipped{% endblock %}
+
+{% block header_actions %}
+<a href="{% url 'campaigns:automation_edit' a.id %}" class="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-brand-700 bg-white border border-brand-200 hover:bg-brand-50 rounded-xl transition">{% if can_edit %}Edit automation{% else %}View settings{% endif %}</a>
+{% endblock %}
+
+{% block content %}
+<div class="space-y-5">
+
+  <!-- What it is -->
+  <div class="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs text-gray-600">
+    <span class="px-2 py-0.5 rounded-full text-[10px] font-bold {% if a.is_active %}bg-emerald-100 text-emerald-800{% else %}bg-gray-100 text-gray-500{% endif %}">{% if a.is_active %}ON{% else %}OFF{% endif %}</span>
+    <span>{% if kind == 'birthday' %}🎂{% else %}📅{% endif %} Date: <strong class="text-gray-800">{{ column }}</strong></span>
+    <span class="text-gray-300">·</span>
+    <span>{% for st in steps %}{{ st.label }}{% if not forloop.last %}, {% endif %}{% endfor %}</span>
+    <span class="text-gray-300">·</span>
+    <span class="{% if list_names %}text-brand-700 font-semibold{% endif %}">{% if list_names %}Only: {{ list_names|join:", " }}{% else %}Every opted-in contact{% endif %}</span>
+  </div>
+
+  <!-- The three lists -->
+  <div class="flex flex-wrap items-center gap-2 border-b border-gray-200 pb-3">
+    <a href="?show=sent" class="px-3.5 py-1.5 text-xs font-semibold rounded-lg whitespace-nowrap {% if show == 'sent' %}text-emerald-800 bg-emerald-50 border border-emerald-200{% else %}text-gray-500 hover:text-gray-900 hover:bg-gray-100{% endif %}">✓ Sent ({{ sent_count }})</a>
+    <a href="?show=upcoming&days={{ days }}" class="px-3.5 py-1.5 text-xs font-semibold rounded-lg whitespace-nowrap {% if show == 'upcoming' %}text-brand-700 bg-brand-50 border border-brand-200{% else %}text-gray-500 hover:text-gray-900 hover:bg-gray-100{% endif %}">⏳ Coming up ({{ upcoming_total }}){% if waiting_count %} · {{ waiting_count }} waiting today{% endif %}</a>
+    <a href="?show=skipped" class="px-3.5 py-1.5 text-xs font-semibold rounded-lg whitespace-nowrap {% if show == 'skipped' %}text-amber-800 bg-amber-50 border border-amber-200{% else %}text-gray-500 hover:text-gray-900 hover:bg-gray-100{% endif %}">⚠️ Skipped &amp; failed ({{ skipped_count }})</a>
+  </div>
+
+  <div class="bg-white rounded-2xl border border-gray-200 shadow-2xs overflow-hidden">
+    {% if show == 'upcoming' %}
+    <div class="px-5 py-3 border-b border-gray-100 flex flex-wrap items-center justify-between gap-2">
+      <p class="text-xs text-gray-500">Texts still to go out in the next <strong class="text-gray-800">{{ days }} days</strong>{% if not a.is_active %} (once it's turned on){% endif %}, soonest first.{% if upcoming_capped %} Showing the first {{ upcoming|length }}.{% endif %}</p>
+      <div class="flex items-center gap-1">
+        {% for d in day_choices %}
+        <a href="?show=upcoming&days={{ d }}" class="px-2.5 py-1 text-[11px] font-semibold rounded-lg {% if d == days %}text-white bg-brand-600{% else %}text-gray-600 bg-gray-100 hover:bg-gray-200{% endif %}">{{ d }} days</a>
+        {% endfor %}
+      </div>
+    </div>
+    {% if upcoming %}
+    <table class="rtable w-full text-left text-sm border-collapse">
+      <thead class="bg-gray-50/60 text-[11px] font-semibold uppercase tracking-wider text-gray-500">
+        <tr>
+          <th class="py-3 px-5" data-rt="title">Contact</th>
+          <th class="py-3 px-4">Text</th>
+          <th class="py-3 px-4">Goes out</th>
+          <th class="py-3 px-4">For their date</th>
+          <th class="py-3 px-4">Status</th>
+        </tr>
+      </thead>
+      <tbody class="divide-y divide-gray-100 text-xs">
+        {% for row in upcoming %}
+        <tr>
+          <td class="py-3 px-5 font-semibold text-gray-900"><a href="{% url 'contacts:detail' row.contact.id %}" class="hover:text-brand-700">{{ row.contact|lead_name }}</a></td>
+          <td class="py-3 px-4 text-gray-600">{{ row.step.label }}</td>
+          <td class="py-3 px-4 text-gray-700">{{ row.send_on|date:"D, M j" }}{% if row.in_days == 0 %} · today{% elif row.in_days == 1 %} · tomorrow{% else %} · in {{ row.in_days }} days{% endif %}</td>
+          <td class="py-3 px-4 text-gray-600">{{ row.occasion|date:"M j, Y" }}</td>
+          <td class="py-3 px-4">
+            {% if row.status == 'sent' %}<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800">Sent</span>
+            {% elif row.status == 'pending' %}<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800">Waiting for its time</span>
+            {% elif row.status %}<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-gray-100 text-gray-600">{{ row.status|capfirst }}</span>
+            {% else %}<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-brand-50 text-brand-700">Scheduled</span>{% endif %}
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    {% else %}
+    <p class="px-5 py-6 text-xs text-gray-500">Nobody in the next {{ days }} days.{% if days != 365 %} <a href="?show=upcoming&days=365" class="font-semibold text-brand-700 hover:underline">Look a year ahead</a>{% endif %}</p>
+    {% endif %}
+
+    {% else %}
+    {% if rows and rows.object_list %}
+    <table class="rtable w-full text-left text-sm border-collapse">
+      <thead class="bg-gray-50/60 text-[11px] font-semibold uppercase tracking-wider text-gray-500">
+        <tr>
+          <th class="py-3 px-5" data-rt="title">Contact</th>
+          <th class="py-3 px-4">Text</th>
+          <th class="py-3 px-4">{% if show == 'sent' %}Sent{% else %}Was due{% endif %}</th>
+          <th class="py-3 px-4">For their date</th>
+          <th class="py-3 px-4">{% if show == 'sent' %}Chat{% else %}Why{% endif %}</th>
+        </tr>
+      </thead>
+      <tbody class="divide-y divide-gray-100 text-xs">
+        {% for s in rows %}
+        <tr>
+          <td class="py-3 px-5 font-semibold text-gray-900"><a href="{% url 'contacts:detail' s.contact.id %}" class="hover:text-brand-700">{{ s.contact|lead_name }}</a></td>
+          <td class="py-3 px-4 text-gray-600">{{ s.step.label }}</td>
+          <td class="py-3 px-4 text-gray-700">{% if show == 'sent' %}{{ s.sent_at|date:"M j, Y · g:i A" }}{% else %}{{ s.send_on|date:"M j, Y" }}{% endif %}</td>
+          <td class="py-3 px-4 text-gray-600">{{ s.occasion|date:"M j, Y" }}</td>
+          <td class="py-3 px-4">
+            {% if show == 'sent' %}
+              {% if s.message %}<a href="{% url 'messaging:conversation_detail' s.message.conversation_id %}" class="font-semibold text-brand-700 hover:underline">Open chat</a>{% endif %}
+            {% else %}
+              <span class="px-2 py-0.5 rounded-full text-[10px] font-bold {% if s.status == 'failed' %}bg-rose-100 text-rose-700{% else %}bg-gray-100 text-gray-600{% endif %}">{{ s.get_status_display }}</span>
+              <span class="block mt-0.5 text-[11px] text-gray-500">{{ s.skip_reason }}</span>
+            {% endif %}
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    {% if rows.has_other_pages %}
+    <div class="px-5 py-3 border-t border-gray-100 flex items-center justify-between text-xs text-gray-500">
+      <span>Page {{ rows.number }} of {{ rows.paginator.num_pages }}</span>
+      <span class="flex gap-2">
+        {% if rows.has_previous %}<a href="?show={{ show }}&page={{ rows.previous_page_number }}" class="px-3 py-1.5 rounded-lg border border-gray-200 hover:bg-gray-50 font-semibold text-gray-700">← Newer</a>{% endif %}
+        {% if rows.has_next %}<a href="?show={{ show }}&page={{ rows.next_page_number }}" class="px-3 py-1.5 rounded-lg border border-gray-200 hover:bg-gray-50 font-semibold text-gray-700">Older →</a>{% endif %}
+      </span>
+    </div>
+    {% endif %}
+    {% else %}
+    <p class="px-5 py-6 text-xs text-gray-500">{% if show == 'sent' %}Nothing sent yet.{% if not a.is_active %} It's off: turn it on and its texts show up here.{% endif %}{% else %}Nobody skipped. 🎉{% endif %}</p>
+    {% endif %}
+    {% endif %}
+  </div>
+</div>
+{% endblock %}

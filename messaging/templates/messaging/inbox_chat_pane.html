@@ -137,7 +137,7 @@
     </div>
 
     <!-- Next booked call with this lead -->
-    <div data-upcoming-call="{{ conversation.id }}" class="{% if not upcoming_call %}hidden {% endif %}px-4 py-2 bg-indigo-50/90 border-b border-indigo-200 text-indigo-900 text-xs shrink-0">
+    <div data-upcoming-call="{{ conversation.id }}" data-upcoming-call-event="{{ upcoming_call.event_id|default:'' }}" class="{% if not upcoming_call %}hidden {% endif %}px-4 py-2 bg-indigo-50/90 border-b border-indigo-200 text-indigo-900 text-xs shrink-0">
       <div class="flex items-center justify-between gap-3">
         <div class="flex items-center gap-2 min-w-0">
           <span class="shrink-0">📞</span>
@@ -147,7 +147,11 @@
             {% if upcoming_call.by_ai %}<span class="ml-1 text-violet-700">✨ by Gemma</span>{% endif %}
           </div>
         </div>
-        <button type="button" onclick="openScheduleCall({conversationId: {{ conversation.id }}})" class="px-2.5 py-1 text-[11px] font-semibold text-indigo-700 bg-white hover:bg-indigo-100 border border-indigo-200 rounded-lg transition cursor-pointer shrink-0">Change</button>
+        <div class="flex items-center gap-1.5 shrink-0">
+          {# The call was made: nobody gets told 10 minutes after its time that it wasn't #}
+          <button type="button" data-mark-called-btn onclick="markCallFromBanner(this)" {% if upcoming_call.called %}disabled{% endif %} class="px-2.5 py-1 text-[11px] font-semibold text-emerald-700 bg-white hover:bg-emerald-50 border border-emerald-200 rounded-lg transition cursor-pointer disabled:cursor-default disabled:opacity-70">{% if upcoming_call.called %}✓ Called{% else %}✓ Mark called{% endif %}</button>
+          <button type="button" onclick="openScheduleCall({conversationId: {{ conversation.id }}})" class="px-2.5 py-1 text-[11px] font-semibold text-indigo-700 bg-white hover:bg-indigo-100 border border-indigo-200 rounded-lg transition cursor-pointer">Change</button>
+        </div>
       </div>
     </div>
 

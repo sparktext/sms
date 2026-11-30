@@ -1,6 +1,6 @@
 from django.urls import path
 
-from . import views
+from . import views, views_automations
 
 app_name = "campaigns"
 
@@ -14,6 +14,15 @@ urlpatterns = [
     path("campaigns/<int:campaign_id>/action/", views.campaign_action, name="action"),
     path("campaigns/api/audience-preview/", views.audience_preview_ajax, name="audience_preview"),
     path("campaigns/test-send/", views.campaign_test_send, name="test_send"),
+
+    # Automations (birthday, policy renewal) inside Campaigns
+    path("campaigns/automations/", views_automations.automation_list, name="automations"),
+    path("campaigns/automations/new/", views_automations.automation_edit, name="automation_create"),
+    path("campaigns/automations/<int:automation_id>/", views_automations.automation_edit, name="automation_edit"),
+    path("campaigns/automations/<int:automation_id>/activity/", views_automations.automation_activity,
+         name="automation_activity"),
+    path("campaigns/automations/<int:automation_id>/action/", views_automations.automation_action,
+         name="automation_action"),
 
     # Templates (inside Campaigns)
     path("campaigns/templates/", views.templates_index, name="templates"),

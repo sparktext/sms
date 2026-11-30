@@ -38,6 +38,7 @@ env = environ.Env(
     AI_TIMEOUT_SECONDS=(int, 45),
     AI_MAX_RETRIES=(int, 1),
     AI_DISABLE_THINKING=(bool, False),
+    AI_MAX_OUTPUT_TOKENS=(int, 400),
     # Auth / Email additions
     BREVO_API_KEY=(str, ""),
     GOOGLE_OAUTH_JSON_PATH=(str, "secrets/google_oauth.json"),
@@ -179,6 +180,10 @@ TESTING = "test" in sys.argv[1:2] or "pytest" in sys.modules
 # Local test mode (core/testmode.py): TEST_IGNORE_TIME_LIMITS=1 turns off call hours, closed days, the legal calling
 # window and campaign texting hours. Only with DEBUG=True and never under tests: it can't be on in production.
 TEST_IGNORE_TIME_LIMITS = bool(DEBUG) and not TESTING and env.bool("TEST_IGNORE_TIME_LIMITS", default=False)
+# TEST_NUMBERS=+15551234567,...: the same, but only for texts from those numbers (every other lead and every campaign
+# keeps the real rules). Same guard: local only.
+TEST_NUMBERS = ([n.strip() for n in env.list("TEST_NUMBERS", default=[]) if n.strip()]
+                if bool(DEBUG) and not TESTING else [])
 if TESTING:
     CHANNEL_LAYERS = {
         "default": {
@@ -339,6 +344,7 @@ AI_BASE_URL = env("AI_BASE_URL", default="http://localhost:1235/v1")
 AI_MODEL = env("AI_MODEL", default="google/gemma-4-12b-qat")
 AI_API_KEY = env("AI_API_KEY", default="")
 AI_TIMEOUT_SECONDS = env("AI_TIMEOUT_SECONDS", default=45)
+AI_MAX_OUTPUT_TOKENS = env("AI_MAX_OUTPUT_TOKENS")    # longest reply Gemma may write (normal ~100 tokens)
 AI_MAX_RETRIES = env("AI_MAX_RETRIES", default=1)
 # Reasoning models (e.g. Gemma 4) "think" in hidden tokens before answering: slower, and useless for
 # short SMS replies. True = ask llama.cpp/LM Studio to skip it (chat_template_kwargs.enable_thinking).

@@ -57,6 +57,8 @@ class OpenAICompatibleClient(BaseAIClient):
             "model": self.model,
             "messages": chat_messages,
             "temperature": 0.4,
+            # A normal reply is ~100 tokens: the cap stops a runaway answer from holding one of the model's slots
+            "max_tokens": int(getattr(settings, "AI_MAX_OUTPUT_TOKENS", 400) or 400),
         }
         if getattr(settings, "AI_DISABLE_THINKING", False):
             # llama.cpp / LM Studio: render the chat template with thinking switched off

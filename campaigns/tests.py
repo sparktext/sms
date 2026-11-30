@@ -601,9 +601,10 @@ class CampaignTemplateViewTests(TestCase):
         self.assertContains(resp_cat, "Office Hours")
 
         # Search filter
-        resp_search = self.client.get("/campaigns/templates/?q=Consultation")
+        resp_search = self.client.get("/campaigns/templates/?q=Auto Quote")
         self.assertEqual(resp_search.status_code, 200)
-        self.assertContains(resp_search, "Consultation Appointment Reminder")
+        self.assertContains(resp_search, "Auto Quote 1 - Intro (call offer)")
+        self.assertNotContains(resp_search, "Office Hours")
 
     def test_template_crud_workflow(self):
         # 1. Create
@@ -1469,7 +1470,7 @@ class CampaignTestSendTests(TestCase):
         self.assertEqual(r.json()["status"], "success", r.json())
         texts = list(Message.objects.filter(conversation__contact=self.me, sender_type=Message.SenderType.CAMPAIGN)
                      .values_list("body", flat=True))
-        self.assertEqual(texts, ["Hi spark! STOP to opt out."])                    # merge tags filled
+        self.assertEqual(texts, ["Hi Spark! STOP to opt out."])     # merge tags filled ("spark" written properly)
         self.assertTrue(Message.objects.filter(conversation__contact=self.me, body__startswith="🧪 Test text sent by").exists())
         self.assertIn("/inbox/", r.json()["chat_url"])
 

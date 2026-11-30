@@ -15,7 +15,7 @@ from messaging.routing import assign_qualified_lead
 from messaging.services import can_send_manual, send_message
 
 from . import get_ai_client
-from .prompt import AI_RESPONSE_SCHEMA, build_conversation_messages, build_system_prompt
+from .prompt import _automation_section, build_conversation_messages, build_reply_prompt
 from .validator import filter_collected_answers, parse_ai_output, validate_reply_content
 
 logger = logging.getLogger(__name__)
@@ -270,7 +270,8 @@ def _strip_generic_sentence(text: str) -> str:
 
 
 def _greeting(contact) -> str:
-    first = (getattr(contact, "first_name", "") or "").strip().split(" ")[0]
+    from contacts.utils import proper_name
+    first = proper_name(getattr(contact, "first_name", "") or "").split(" ")[0]
     return f"Hey {first}!" if first else "Hey!"
 
 
@@ -417,7 +418,7 @@ _TIME_CUE_RE = re.compile(
     r"\b(\d{1,2}(:\d{2})?\s*(am|pm|a\.m\.?|p\.m\.?)|\d{1,2}:\d{2}|\d{1,2}\s*(o'?clock|ish)|at\s+\d{1,2}|noon|midday|"
     r"morning|afternoon|evening|tonight|today|tomorrow|tmrw|tmr|monday|tuesday|wednesday|thursday|friday|saturday|"
     r"sunday|mon|tues?|wed|thur?s?|fri|weekend|next week|asap|right now|anytime|any time|later|after|before|around|"
-    r"\d{1,2})\b",
+    r"hours?|hrs?|minutes?|mins?|\d{1,2})\b",
     re.I,
 )
 
@@ -429,10 +430,14 @@ _DAY_CUE_RE = re.compile(
     r"sept?(ember)?|oct(ober)?|nov(ember)?|dec(ember)?|\d{1,2}/\d{1,2}|\d{1,2}(st|nd|rd|th))\b",
     re.I,
 )
+# A plain yes, also typed the way people text it: "yepp", "yesss", "okayy", "kk", "sureee", 👍
 _AFFIRM_RE = re.compile(
-    r"^\W*(yes|yea|yeah|yep|yup|ya|sure|ok|okay|k|kk|sounds good|sounds great|perfect|great|good|works|that works|"
-    r"works for me|fine|that's fine|thats fine|correct|right|absolutely|definitely|please do|do it|confirmed)\b",
+    r"^\s*(👍|✅|👌)|^\W*(ye+s+|ye+a+h*|ye+p+|yu+p+|ya+h*|yas+|sure+|o+k+(a+y+)?|k+|sounds good|sounds great|perfect|"
+    r"great|good|works|that works|works for me|fine|that's fine|thats fine|correct|right|absolutely|definitely|"
+    r"please do|do it|confirmed|alright|all right|cool|deal|of course|for sure)\b",
     re.I)
+# Gemma saying a call is booked / moved (only true when code booked it)
+_CLAIMS_BOOKED_RE = re.compile(r"\b(all set|you'?re set|booked|scheduled|confirmed|locked in|moved|rescheduled)\b", re.I)
 _AM_PM_CUE_RE = re.compile(
     r"(\b\d{1,2}(:\d{2})?\s*(a\.?m\.?|p\.?m\.?)(?![a-z])|\b(morning|afternoon|evening|tonight|night|noon|midday|"
     r"midnight)\b|\b(1[3-9]|2[0-3]):[0-5]\d\b)",
@@ -471,10 +476,15 @@ _CANCEL_CALL_RE = re.compile(
 
 # "call me now", "asap", "i'm free right now", or just "now" (not "not now", "can't talk now", "busy now")
 _CALL_NOW_RE = re.compile(
-    r"\b(right\s+now|call\s+(me\s+)?now|now\s+(please|pls|plz)|now\s+is\s+(good|fine|great|ok|okay|perfect)|"
+    r"\b(right\s+now|(call|contact|reach|ring|phone)\s+(me\s+)?now|now\s+(please|pls|plz)|"
+    r"now\s+is\s+(good|fine|great|ok|okay|perfect)|"
     r"(i'?m|im|i\s+am)\s+free\s+(right\s+)?now|free\s+(right\s+)?now|available\s+(right\s+)?now|asap|a\.s\.a\.p|"
     r"as\s+soon\s+as\s+(possible|you\s+can)|immediately)\b|^\W*now\W*$", re.I)
 _NOT_NOW_RE = re.compile(r"\b(not|can'?t|cannot|cant|busy|later|no|don'?t|dont|won'?t)\b", re.I)
+
+
+# Words for being called: "call me", "ring me", "contact me", "reach me"
+_CALL_WORD_RE = re.compile(r"\b(call|ring|phone|contact|reach)\b", re.I)
 
 
 def _wants_call_now(text: str) -> bool:
@@ -513,13 +523,44 @@ def _says_calling_soon(text: str) -> bool:
             and not re.search(r"\d{1,2}(:\d{2})?\s*[ap]\.?m\b", text, re.I))
 
 
+# Our text offered a call right now: "Want our agent to call you now, or is another time better?"
+_OFFERS_CALL_NOW_RE = re.compile(r"\b(call|ring|phone)\s+(you\s+)?(right\s+)?now\b", re.I)
+_CANT_NOW_RE = re.compile(r"\b(can'?t|cannot|nobody|no\s+one|isn'?t|aren'?t|unavailable|not\s+available|closed)\b",
+                          re.I)
+# A yes to "call you now?" in other words: "go ahead", "call me", "I'm free", "available"
+_GO_AHEAD_RE = re.compile(
+    r"^\W*(go\s+ahead|call\s+me|please\s+call|pls\s+call|i'?m\s+free|im\s+free|i\s+am\s+free|free|"
+    r"i'?m\s+available|im\s+available|available|i'?m\s+ready|ready)\W*$", re.I)
+
+
+def _offers_call_now(text: str) -> bool:
+    """Does our text offer a call from an agent right now? ("Want them to call you now, or is another time better?")"""
+    text = text or ""
+    return ("?" in text and _is_call_offer(text) and bool(_OFFERS_CALL_NOW_RE.search(text))
+            and not _CANT_NOW_RE.search(text))
+
+
+def _yes_to_call_now(conversation, message) -> bool:
+    """A plain yes ("yes", "sure", "go ahead", "I'm free") to our offer of a call right now: they want it now."""
+    text = ((message.body if message else "") or "").strip()
+    if not (_AFFIRM_RE.match(text) or _GO_AHEAD_RE.match(text)):
+        return False
+    if (re.search(r"\d", text) or _DAY_CUE_RE.search(text) or _AM_PM_CUE_RE.search(text) or _TIME_CUE_RE.search(text)
+            or _NOT_NOW_RE.search(text)):
+        return False                                  # "yes, at 3", "sure, tomorrow", "yes but not now"
+    return _offers_call_now(_last_outbound_text(conversation, message)) and _pending_call_proposal(conversation) is None
+
+
 def _asked_for_call_now(conversation, message) -> bool:
     """Is this incoming text a request for a call right now? "can you call me now" anytime; a bare "now" /
-    "asap" only as an answer to our call offer or our "what time works?"."""
+    "asap" only as an answer to our call offer or our "what time works?"; a plain "yes" to our "want them to call
+    you now?"."""
     text = ((message.body if message else "") or "").strip()
+    if _NO_CALL_RE.search(text):
+        return False                                   # "text me right now": not a phone call
     if not _wants_call_now(text):
-        return False
-    if re.search(r"\b(call|ring|phone)\b", text, re.I):
+        return _yes_to_call_now(conversation, message)
+    if _CALL_WORD_RE.search(text):
         return True
     last = _last_outbound_text(conversation, message)
     return (_is_call_offer(last) or _asks_call_time(last) or bool(_AGENT_OFFER_RE.search(last))
@@ -528,6 +569,13 @@ def _asked_for_call_now(conversation, message) -> bool:
 
 
 def start_hot_lead(conversation, message):
+    """See _start_hot_lead. A text from one of the local TEST_NUMBERS is handled with no time limits."""
+    from core.testmode import for_lead
+    with for_lead(conversation.contact):
+        return _start_hot_lead(conversation, message)
+
+
+def _start_hot_lead(conversation, message):
     """Called the moment a text arrives (before the AI reply): a lead asking for a call right now makes the agents'
     screens ring straight away. Returns the ringing call, or None (not a call-now text / nobody can call now: then
     Gemma's reply handles it as usual)."""
@@ -572,18 +620,6 @@ ASAP_BOOK_WITHIN = timedelta(minutes=45)
 
 def _asap_action(moment) -> str:
     return "book" if moment <= timezone.now() + ASAP_BOOK_WITHIN else "confirm"
-
-
-def _next_slot_plan(conversation):
-    """A plain YES to our call offer: the next open slot. Booked if an agent can call within ~45 minutes;
-    otherwise suggested ("Would 9 AM today work, or is there a better time?") so the lead chooses."""
-    from scheduling import calls
-    if calls.upcoming_call(conversation=conversation):
-        return None
-    lead_tz = calls.lead_timezone(conversation.contact, conversation.organization)
-    moment = calls.next_call_slot(timezone.now(), lead_tz, conversation.organization)
-    return {"action": _asap_action(moment), "moment": moment, "how": "asap",
-            "lead_tz": lead_tz, "words": "", "existing": None}
 
 
 def _call_time_question(client, config, conversation, chat_messages) -> str:
@@ -752,14 +788,14 @@ def _call_time_wanted(conversation, trigger_message, parsed_data, pending=None) 
     """Is this message about when to call? (Only then is Gemma asked to read a call time.)"""
     from scheduling.calls import upcoming_call
     text = ((trigger_message.body if trigger_message else "") or "").strip()
-    if _wants_call_now(text) and re.search(r"(call|ring|phone)", text, re.I):
+    if _wants_call_now(text) and _CALL_WORD_RE.search(text) and not _NO_CALL_RE.search(text):
         return True                                   # "can you call me now?": asked outright, any time in the chat
     if pending:
         # We suggested a time ("Would 9 AM work?"): only a reply about it counts (yes/no, a time or a day). An
         # unrelated answer ("auto", "94030") once booked the suggested 9 AM.
         return bool(text and (_AFFIRM_RE.search(text) or _TIME_CUE_RE.search(text) or _DAY_CUE_RE.search(text)
                               or _ANSWERS_PROPOSAL_RE.search(text)))
-    mentions_time = bool(text and (_TIME_CUE_RE.search(text) or _wants_call_now(text)))
+    mentions_time = bool(text and (_TIME_CUE_RE.search(text) or _wants_call_now(text) or _relative_delay(text)))
     booked = upcoming_call(conversation=conversation)
     reason = str(parsed_data.get("handoff_reason") or "").lower()
     if parsed_data.get("needs_human") and "call" in reason:
@@ -871,12 +907,13 @@ def _settle_what_they_said(when: dict[str, Any], said: str, pending, lead_tz: st
     when["day_said"], when["am_pm_said"] = day_said, am_pm_said
 
 
-def _plan_call(client, conversation, trigger_message, parsed_data):
+def _plan_call(client, conversation, trigger_message, parsed_data, read_memo=None):
     """
     What to do about a call from this message, or None for nothing:
       {"action": "book", "moment", "how", ...}     the time is clear (or they said yes to our suggestion)
       {"action": "confirm", "moment", ...}         check an unclear time with the lead before booking it
       {"action": "note", "note"}                   can't be pinned down: leave it to the agent
+    `read_memo` (a dict) keeps Gemma's reading of the call time, so a second planning pass doesn't read it again.
     """
     from zoneinfo import ZoneInfo
 
@@ -896,6 +933,9 @@ def _plan_call(client, conversation, trigger_message, parsed_data):
         return None
     if _wants_call_now(text):
         return _call_now_plan(conversation, org, lead_tz, text, trigger_message.id)   # no time to read: now
+    delay = _relative_delay(text)
+    if delay is not None:
+        return _relative_plan(conversation, org, lead_tz, text, delay)              # "in 20 min": now + 20 min
     if pending is not None and _AFFIRM_RE.match(text) and not (
             re.search(r"\d", text) or _DAY_CUE_RE.search(text) or _AM_PM_CUE_RE.search(text)):
         # A plain "yes" to the time we suggested: book exactly that (no need for the model to read anything)
@@ -905,7 +945,12 @@ def _plan_call(client, conversation, trigger_message, parsed_data):
         return _unless_full({"lead_tz": lead_tz, "words": "", "existing": existing_now, "action": "book",
                              "moment": pending, "how": "exact"}, org)
     now = timezone.now()
-    when = _read_call_time(client, conversation, trigger_message, lead_tz, now)
+    if read_memo is not None and "when" in read_memo:
+        when = dict(read_memo["when"])
+    else:
+        when = _read_call_time(client, conversation, trigger_message, lead_tz, now)
+        if read_memo is not None:
+            read_memo["when"] = dict(when)
     if not when.get("wants_call"):
         return None
 
@@ -968,41 +1013,12 @@ def _plan_call(client, conversation, trigger_message, parsed_data):
                 "note": f"📅 Couldn't book the call automatically ({how}{f': “{words}”' if words else ''}). "
                         "Please agree a time with the lead."}
     if not calls.can_call_at(moment, lead_tz, org):
-        # 11 PM, or a Saturday when the team doesn't work: don't book it. Suggest the nearest time we CAN call
-        # (Saturday -> Monday) so the lead can just say yes; an open "what time works?" invited Saturday again.
-        local_req = moment.astimezone(ZoneInfo(lead_tz))
-        window = calls.lead_hours_text(org, lead_tz, local_req.date())
-        legal = calls.legal_for_lead(moment, lead_tz)
-        why = (f"outside your team's call hours ({calls.team_hours_text(org)})" if legal
-               else "outside the legal calling window (8 AM-9 PM their time)")
         said_time = bool(str(when.get("time") or "").strip() or str(when.get("part_of_day") or "").strip())
-        asked = calls.proposal_text(moment, lead_tz) if said_time else calls.fmt_day(local_req)
-        closed = calls.closed_reason_at(moment, org)
-        if closed:
-            reason = f"our office is closed on {calls.fmt_day(local_req)} ({closed})"
-            why = f"a day your office is closed ({closed})"
-        elif not calls.is_call_day(moment, lead_tz, org):
-            reason = f"our agents don't make calls on {local_req:%A}s"
-        else:
-            hours = calls.lead_window(org, lead_tz, local_req.date())
-            reason = (f"that's outside our agents' call hours ({calls.fmt_clock(hours[0])}-{calls.fmt_clock(hours[1])} "
-                      "your time)" if hours else "that's outside the hours our agents can call")
-        instead = calls.callable_instead(moment, lead_tz, org, now)
-        return {**plan, "action": "confirm", "moment": instead, "how": "instead", "kind": "hours",
-                "asked": asked, "reason": reason, "window": window,
-                "note": f"📅 The lead asked for {asked} their time{f' (“{words}”)' if words else ''}, which is "
-                        f"{why}. Gemma suggested {calls.proposal_text(instead, lead_tz)} (their time) instead."}
+        return _outside_hours_plan(plan, moment, lead_tz, org, now, said_time)
     if existing and abs((existing.start_at - moment).total_seconds()) < 60:
         return None                                    # that time is already booked
     if calls.slot_is_full(org, moment, exclude=existing):
-        # Every agent already has a call then (Settings: calls at the same time): suggest the next open time
-        instead = calls.first_free(moment, lead_tz, org, exclude=existing)
-        asked = calls.proposal_text(moment, lead_tz)
-        return {**plan, "action": "confirm", "moment": instead, "how": "instead", "kind": "full", "asked": asked,
-                "reason": "that time is already fully booked", "window": calls.lead_hours_text(org, lead_tz),
-                "note": f"📅 The lead asked for {asked} their time{f' (“{words}”)' if words else ''}, but every "
-                        f"agent already has a call then. Gemma suggested {calls.proposal_text(instead, lead_tz)} "
-                        "(their time) instead."}
+        return _full_slot_plan(plan, moment, lead_tz, org)
 
     agreed = pending is not None and abs((pending - moment).total_seconds()) < 60
     part = str(when.get("part_of_day") or "").strip()
@@ -1014,6 +1030,113 @@ def _plan_call(client, conversation, trigger_message, parsed_data):
         day_said and calls.in_calling_hours(moment, lead_tz, org) and (
         (how == "exact" and am_pm_ok) or (how == "their_day" and bool(part))))
     return {**plan, "action": "book" if clear else "confirm", "moment": moment, "how": how}
+
+
+def _outside_hours_plan(plan, moment, lead_tz, org, now, said_time=True):
+    """The time they asked for is one we can't call (11 PM, a Saturday, a closed day): don't book it, suggest the
+    nearest time we CAN call (Saturday -> Monday) so the lead can just say yes; an open "what time works?" invited
+    Saturday again."""
+    from zoneinfo import ZoneInfo
+
+    from scheduling import calls
+    words = plan.get("words") or ""
+    local_req = moment.astimezone(ZoneInfo(lead_tz))
+    window = calls.lead_hours_text(org, lead_tz, local_req.date())
+    legal = calls.legal_for_lead(moment, lead_tz)
+    why = (f"outside your team's call hours ({calls.team_hours_text(org)})" if legal
+           else "outside the legal calling window (8 AM-9 PM their time)")
+    asked = calls.proposal_text(moment, lead_tz) if said_time else calls.fmt_day(local_req)
+    closed = calls.closed_reason_at(moment, org)
+    if closed:
+        reason = f"our office is closed on {calls.fmt_day(local_req)} ({closed})"
+        why = f"a day your office is closed ({closed})"
+    elif not calls.is_call_day(moment, lead_tz, org):
+        reason = f"our agents don't make calls on {local_req:%A}s"
+    else:
+        hours = calls.lead_window(org, lead_tz, local_req.date())
+        reason = (f"that's outside our agents' call hours ({calls.fmt_clock(hours[0])}-{calls.fmt_clock(hours[1])} "
+                  "your time)" if hours else "that's outside the hours our agents can call")
+    instead = calls.callable_instead(moment, lead_tz, org, now)
+    return {**plan, "action": "confirm", "moment": instead, "how": "instead", "kind": "hours",
+            "asked": asked, "reason": reason, "window": window,
+            "note": f"📅 The lead asked for {asked} their time{f' (“{words}”)' if words else ''}, which is "
+                    f"{why}. Gemma suggested {calls.proposal_text(instead, lead_tz)} (their time) instead."}
+
+
+def _full_slot_plan(plan, moment, lead_tz, org):
+    """Every agent already has a call then (Settings: calls at the same time): suggest the next open time."""
+    from scheduling import calls
+    words = plan.get("words") or ""
+    instead = calls.first_free(moment, lead_tz, org, exclude=plan.get("existing"))
+    asked = calls.proposal_text(moment, lead_tz)
+    return {**plan, "action": "confirm", "moment": instead, "how": "instead", "kind": "full", "asked": asked,
+            "reason": "that time is already fully booked", "window": calls.lead_hours_text(org, lead_tz),
+            "note": f"📅 The lead asked for {asked} their time{f' (“{words}”)' if words else ''}, but every "
+                    f"agent already has a call then. Gemma suggested {calls.proposal_text(instead, lead_tz)} "
+                    "(their time) instead."}
+
+
+# "in 20 min", "after 2 hrs", "in half an hour", "in an hour and a half", "45 minutes from now": read by code (now
+# plus that long), not by Gemma. A clock time read from "in 2 hours" at 12:35 AM came back as 2:35 PM.
+_RELATIVE_RE = re.compile(
+    r"\b(?:in|after|within)\s+(?:about\s+|around\s+|like\s+|another\s+|roughly\s+)?"
+    r"(?:(?P<half>half\s+an?\s+hour)|(?P<n>\d{1,3}(?:\.\d+)?|an?|one|two|three|four|five|six|ten|fifteen|twenty|"
+    r"thirty|forty[\s-]five|forty|(?:a\s+)?couple(?:\s+of)?)\s*(?P<unit>minutes?|mins?|hours?|hrs?)\b"
+    r"(?P<and_half>\s+and\s+a\s+half)?)"
+    r"|\b(?P<n2>\d{1,3})\s*(?P<unit2>minutes?|mins?|hours?|hrs?)\s+from\s+now\b", re.I)
+_RELATIVE_NUMBERS = {"a": 1, "an": 1, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "ten": 10,
+                     "fifteen": 15, "twenty": 20, "thirty": 30, "forty": 40, "forty five": 45, "couple": 2,
+                     "a couple": 2, "couple of": 2, "a couple of": 2}
+RELATIVE_MAX = timedelta(hours=48)
+
+
+def _relative_delay(text: str) -> timedelta | None:
+    """How long from now the lead asked for ("in 20 min" -> 20 minutes), or None if they didn't say it that way."""
+    m = _RELATIVE_RE.search(text or "")
+    if not m:
+        return None
+    if m.group("half"):
+        delay = timedelta(minutes=30)
+    else:
+        raw = " ".join((m.group("n") or m.group("n2") or "").lower().replace("-", " ").split())
+        unit = (m.group("unit") or m.group("unit2") or "").lower()
+        try:
+            amount = float(raw)
+        except ValueError:
+            amount = _RELATIVE_NUMBERS.get(raw)
+        if amount is None:
+            return None
+        if m.group("and_half"):
+            amount += 0.5
+        delay = timedelta(hours=amount) if unit.startswith("h") else timedelta(minutes=amount)
+    return delay if timedelta(0) < delay <= RELATIVE_MAX else None
+
+
+def _relative_moment(now, delay):
+    """now + delay on a 5-minute mark (10:22 -> 10:20, 10:23 -> 10:25), at least 2 minutes away."""
+    target = now + delay
+    minutes = 5 * round((target.minute + target.second / 60) / 5)
+    moment = target.replace(minute=0, second=0, microsecond=0) + timedelta(minutes=minutes)
+    while moment < now + timedelta(minutes=2):
+        moment += timedelta(minutes=5)
+    return moment
+
+
+def _relative_plan(conversation, org, lead_tz: str, text: str, delay):
+    """"call me in 20 min": that time is clear (no "just to confirm"), so it's booked if we can call then; if not
+    (night, a closed day, a full slot) the nearest time we can is suggested instead."""
+    from scheduling import calls
+    now = timezone.now()
+    moment = _relative_moment(now, delay)
+    existing = calls.upcoming_call(conversation=conversation)
+    plan = {"lead_tz": lead_tz, "words": text[:200], "existing": existing}
+    if not calls.can_call_at(moment, lead_tz, org):
+        return _outside_hours_plan(plan, moment, lead_tz, org, now)
+    if existing and abs((existing.start_at - moment).total_seconds()) < 60:
+        return None                                    # that time is already booked
+    if calls.slot_is_full(org, moment, exclude=existing):
+        return _full_slot_plan(plan, moment, lead_tz, org)
+    return {**plan, "action": "book", "moment": moment, "how": "exact"}
 
 
 def _unless_full(plan, org):
@@ -1051,6 +1174,13 @@ def _mentions_call_time(text: str, moment, tz: str) -> bool:
 
 def _call_reply(client, config, conversation, chat_messages, plan, booked: bool) -> str:
     """Gemma's words for the call step: confirm the booked time, or check an unclear time with the lead."""
+    spec = _call_reply_spec(plan, booked)
+    return (_gemma_rewrite(client, config, conversation, chat_messages, spec["instruction"], spec["accept"])
+            or spec["fallback"])
+
+
+def _call_reply_spec(plan, booked: bool) -> dict[str, Any]:
+    """What the reply must say for a booked / to-be-confirmed call: instruction, check and plain fallback."""
     from scheduling.calls import proposal_text
     proposal = proposal_text(plan["moment"], plan["lead_tz"])
     states_it = lambda t: _mentions_call_time(t, plan["moment"], plan["lead_tz"])      # noqa: E731
@@ -1095,7 +1225,7 @@ def _call_reply(client, config, conversation, chat_messages, plan, booked: bool)
         sounds_booked = re.compile(r"\b(will call|will reach|reach out|all set|booked|scheduled|set up|lined up)\b", re.I)
         accept = lambda t: "?" in t and states_it(t) and not sounds_booked.search(t)    # noqa: E731
         fallback = f"Just to confirm, is {proposal} good for you?"
-    return _gemma_rewrite(client, config, conversation, chat_messages, instruction, accept) or fallback
+    return {"instruction": instruction, "accept": accept, "fallback": fallback}
 
 
 # A reply that tells the lead a call was booked / changed (only allowed when code actually booked it)
@@ -1110,6 +1240,12 @@ _CLAIMS_BOOKING_RE = re.compile(
 def _call_ask_reply(client, config, conversation, chat_messages, plan) -> str:
     """When the time they asked for can't be booked (already passed, too far off, too vague), Gemma says so
     kindly and asks for another day and time; it must never claim anything was booked or changed."""
+    spec = _call_ask_spec(plan)
+    return (_gemma_rewrite(client, config, conversation, chat_messages, spec["instruction"], spec["accept"])
+            or spec["fallback"])
+
+
+def _call_ask_spec(plan) -> dict[str, Any]:
     from scheduling.calls import proposal_text
     existing = plan.get("existing")
     still = proposal_text(existing.start_at, plan["lead_tz"]) if existing else ""
@@ -1136,19 +1272,217 @@ def _call_ask_reply(client, config, conversation, chat_messages, plan) -> str:
         fallback = (f"Looks like that date {why}. " + (f"Your call is still set for {still}. " if still else "") +
                     "What other day and time works for you?")
     accept = lambda t: "?" in t and not _CLAIMS_BOOKING_RE.search(t)                    # noqa: E731
-    return _gemma_rewrite(client, config, conversation, chat_messages, instruction, accept) or fallback
+    return {"instruction": instruction, "accept": accept, "fallback": fallback}
 
 
 def _call_cancel_reply(client, config, conversation, chat_messages, plan) -> str:
     """The lead asked to cancel their call and code cancelled it: Gemma confirms, in its own words."""
+    spec = _call_cancel_spec(plan)
+    return (_gemma_rewrite(client, config, conversation, chat_messages, spec["instruction"], spec["accept"])
+            or spec["fallback"])
+
+
+def _call_cancel_spec(plan) -> dict[str, Any]:
     from scheduling.calls import proposal_text
     was = proposal_text(plan["existing"].start_at, plan["lead_tz"])
     instruction = (f"They asked to cancel their call (it was booked for {was}), and it is now cancelled. Confirm that "
                    "in one short, friendly sentence and say they can text anytime if they want to set up a new time. "
                    "Don't ask anything else and don't try to change their mind.")
     accept = lambda t: bool(re.search(r"cancel", t, re.I)) and "?" not in t            # noqa: E731
-    return (_gemma_rewrite(client, config, conversation, chat_messages, instruction, accept)
-            or f"No problem, your call for {was} is cancelled. Just text us anytime if you'd like to set up a new time.")
+    return {"instruction": instruction, "accept": accept,
+            "fallback": f"No problem, your call for {was} is cancelled. Just text us anytime if you'd like to set up "
+                        "a new time."}
+
+
+def _turn_spec(plan) -> dict[str, Any] | None:
+    """The reply a planned call needs (written by Gemma in the same call as the rest of its reply)."""
+    action = (plan or {}).get("action")
+    if action == "book":
+        return _call_reply_spec(plan, booked=True)
+    if action == "confirm":
+        return _call_reply_spec(plan, booked=False)
+    if action == "note":
+        return _call_ask_spec(plan)
+    if action == "cancel":
+        return _call_cancel_spec(plan)
+    if action == "ask":
+        return plan["spec"]                            # a plain "yes": ask when / point to the booked call
+    return None
+
+
+# "can someone call me?", "please have an agent call", "give me a call": a call request in the lead's own words
+_ASKS_FOR_CALL_RE = re.compile(
+    r"\b(call|ring|phone)\s+me\b|\bgive\s+me\s+a\s+(call|ring)\b|\b(can|could|would|will|pls|please)\s+"
+    r"(you|someone|somebody|an?\s+agent|anyone|your\s+agent)\s+(please\s+)?(call|ring|phone)\b|"
+    r"\bhave\s+(an?\s+agent|someone|somebody)\s+call\b|\b(a|the)\s+call\s+(at|on|tomorrow|today|tonight|this|next)\b|"
+    # "contact me in 20 min", "reach me at 3", "reach out to me", "get back to me", "get in touch"
+    r"\b(contact|reach)\s+me\b|\breach\s+out\s+to\s+me\b|\bget\s+back\s+to\s+me\b|\bget\s+in\s+touch\b|"
+    r"\b(can|could|would|will|pls|please)\s+(you|someone|somebody|an?\s+agent|anyone|your\s+agent)\s+"
+    r"(please\s+)?(contact|reach)\b",
+    re.I)
+
+
+def _asks_for_call(text: str) -> bool:
+    """The lead asks to be called / contacted ("call me", "contact me in 20 min"), not by text or email."""
+    return bool(_ASKS_FOR_CALL_RE.search(text or "")) and not _NO_CALL_RE.search(text or "")
+
+
+def _plan_before_reply(client, conversation, trigger_message, read_memo):
+    """Work out the call step from the lead's text alone, before Gemma writes anything, so its one reply can say
+    the real outcome (booked / that time is full / outside call hours...). None: no call step is clear yet; the
+    usual planning after the reply still runs."""
+    text = ((trigger_message.body if trigger_message else "") or "").strip()
+    if _yes_to_call_now(conversation, trigger_message):
+        # "yes" to our "Want them to call you now?": the team rings now (or, if that just stopped being possible,
+        # the next opening is suggested)
+        from scheduling.calls import lead_timezone
+        org = conversation.organization
+        return _call_now_plan(conversation, org, lead_timezone(conversation.contact, org), text, trigger_message.id)
+    accepted = _accepted_call_offer(conversation, trigger_message)
+    if accepted and _AFFIRM_RE.match(text) and not (
+            re.search(r"\d", text) or _DAY_CUE_RE.search(text) or _AM_PM_CUE_RE.search(text) or _TIME_CUE_RE.search(text)):
+        # A plain "yes" to our call offer names no time: ask when (now, if someone can call now; else the earliest
+        # opening), or point to the call already booked. No need for Gemma to read anything.
+        return _ask_when_plan(conversation)
+    # What Gemma's reply would have flagged ("Wants a call"), when the text itself says it
+    flagged = {"needs_human": True, "handoff_reason": "Wants a call"} if (
+        accepted or _asks_for_call(text)) else {}
+    plan = _plan_call(client, conversation, trigger_message, flagged, read_memo=read_memo)
+    if plan is None and accepted and not _TIME_CUE_RE.search(text):
+        plan = _ask_when_plan(conversation)             # a plain YES to our call offer: ask when
+    return plan
+
+
+# Gemma handed off because the lead needs an agent: a price, a quote, "yes" to seeing options, a person to talk to
+_AGENT_HELP_REASON_RE = re.compile(
+    r"\b(sales|pricing|prices?|quotes?|quoting|rates?|options|underwriting|binding|bind|speak|talk|connect|"
+    r"representative|agent\s+assistance|requires?\s+(an?\s+)?(sales\s+|licensed\s+)?agent|"
+    r"(wants?|requested|requests?|asked\s+for|asks\s+for|needs?)\s+(an?\s+)?(human|real\s+person|person|agent|"
+    r"someone))\b", re.I)
+# ...but not these hand-offs: an upset lead, a prompt injection, a blocked reply, a question while they wait for the
+# agent, a call (code plans those)
+_NOT_AGENT_HELP_RE = re.compile(
+    r"frustrat|angry|upset|complain|rude|abus|insult|threat|inject|ignore|manipulat|safety|blocked|error|offline|"
+    r"await|waiting|\bwhile\b|\bqueue\b|\breview|\balready\b|follow.?up|opt.?out|\bstop\b|legal|lawsuit|\bcalls?\b|"
+    r"best time", re.I)
+# The lead doesn't want a phone call: "text me", "no calls", "just email", "don't call me"
+_NO_CALL_RE = re.compile(
+    r"\b(text|txt|email|e-mail)\s+(me|only)\b|\b(just|only|prefer|rather)\s+(by\s+)?(text|txt|email)\b|"
+    r"\bno\s+(phone\s+)?calls?\b|\b(don'?t|dont|do\s+not|no\s+need\s+to)\s+(call|phone|ring)\b|"
+    r"\b(by|via|over)\s+(text|email)\b", re.I)
+
+
+def _recent_outbound_texts(conversation, before_message, n: int = 3) -> list[str]:
+    qs = Message.objects.filter(conversation=conversation, direction=Message.Direction.OUTBOUND).exclude(
+        sender_type=Message.SenderType.SYSTEM)
+    if before_message is not None and getattr(before_message, "created_at", None):
+        qs = qs.filter(created_at__lte=before_message.created_at)
+    return list(qs.order_by("-created_at").values_list("body", flat=True)[:n])
+
+
+def _agent_help_kind(conversation, config, trigger_message, parsed_data) -> str | None:
+    """Gemma handed off because the lead needs an agent (pricing, a quote, "yes" to seeing options, a person):
+    "call" (ask when the agent should call), "text" (they'd rather keep it to text: no call offer, the hand-off goes
+    ahead), or None (another kind of hand-off, or a call was just offered)."""
+    if not parsed_data.get("needs_human") or parsed_data.get("intent") == "complaint":
+        return None
+    reason = str(parsed_data.get("handoff_reason") or "")
+    if not _AGENT_HELP_REASON_RE.search(reason) or _NOT_AGENT_HELP_RE.search(reason):
+        return None
+    text = (trigger_message.body if trigger_message else "") or ""
+    if _NO_CALL_RE.search(text) or _CANCEL_CALL_RE.search(text):
+        return "text"
+    if any(_is_call_offer(t) for t in _recent_outbound_texts(conversation, trigger_message)):
+        return None                                    # we just offered a call: not again
+    from .qualification import NOT_FIT, conversation_fit
+    return "call" if conversation_fit(conversation, config)[0] != NOT_FIT else None
+
+
+# The reply for a lead who'd rather text: an agent follows up here, no call offered
+_TEXT_ONLY_SPEC = {
+    "instruction": "They'd rather keep this to text, so don't offer or mention a phone call. Say a licensed agent will "
+                   "follow up with them here by text.",
+    "accept": lambda t: not re.search(r"\bcall", t, re.I) and bool(re.search(r"\b(agents?|team|someone)\b", t, re.I)),
+    "fallback": "No problem! A licensed agent will follow up with you here by text.",
+    "proposal": None,
+}
+
+
+def _agent_help_spec(conversation, said_yes: bool = False) -> dict[str, Any] | None:
+    """The reply for a lead who needs an agent (instead of "our agent will reach out"), or who just said a plain
+    "yes" to our offer of one (`said_yes`): ask if the agent should call now (when someone can; their "yes" rings the
+    team) or at another time; when nobody can call now, suggest the earliest open time (their "yes" books it); with
+    a call already booked, point to its real time. None: a "call me now" is already ringing."""
+    from scheduling import calls
+    opts = calls.call_options(conversation)
+    booked, lead_tz = opts["booked"], opts["lead_tz"]
+    unchanged = lambda t: not re.search(r"\b(updated|moved|changed|rescheduled|cancel+ed)\b", t, re.I)  # noqa: E731
+    lead_in = "Great!" if said_yes else "A licensed agent can go over that with you!"
+    what = ("They just said yes to a call from a licensed agent." if said_yes
+            else "Say a licensed agent can help with this.")
+    if booked is not None:
+        if booked.urgent:
+            return None
+        when = calls.proposal_text(booked.start_at, lead_tz)
+        says_when = lambda t: _mentions_call_time(t, booked.start_at, lead_tz)            # noqa: E731
+        if opts["can_now"] and booked.start_at > opts["now"] + ASAP_BOOK_WITHIN:
+            return {"instruction": f"{what} Their call with our agent is already booked for {when} (their own time): "
+                                   "say so, and ask if they'd like the agent to call them now instead. Say the day and "
+                                   "the time with AM or PM. Don't say anything was changed.",
+                    "accept": lambda t: says_when(t) and _offers_call_now(t) and unchanged(t),
+                    "fallback": f"{lead_in} Your call with our agent is set for {when}. Want them to call you now "
+                                "instead?",
+                    "proposal": None}
+        return {"instruction": f"{what} Their call with our agent is already booked for {when} (their own time): say "
+                               "the agent will call them then. Say the day and the time with AM or PM. Don't say "
+                               "anything was changed, don't say \"right now\" and don't ask anything else.",
+                "accept": lambda t: says_when(t) and unchanged(t) and not _offers_call_now(t),
+                "fallback": f"{lead_in} Your call with our agent is set for {when}.",
+                "proposal": None}
+    if opts["can_now"]:
+        who = "our agent" if said_yes else "them"
+        return {"instruction": f"{what} Ask if they'd like our agent to call them now or at another time (for "
+                               f"example: \"{lead_in} Want {who} to call you now, or is another time better?\"). "
+                               "Don't say anyone will call or reach out yet and don't say anything is booked.",
+                "accept": lambda t: _offers_call_now(t) and not _CLAIMS_BOOKING_RE.search(t),
+                "fallback": f"{lead_in} Want {who} to call you now, or is another time better?",
+                "proposal": None}
+    moment = opts["next"]
+    earliest = calls.proposal_text(moment, lead_tz)
+    return {"instruction": f"{what} Nobody can call them right now; the earliest is {earliest} (their own time). Ask "
+                           f"if that works for a quick call with our agent, or if another time is better (for example: "
+                           f"\"{lead_in} Would {earliest} work for a quick call with our agent, or is another time "
+                           "better?\"). Say the day and the time with AM or PM. Don't say it's booked.",
+            "accept": lambda t: ("?" in t and "agent" in t.lower() and _mentions_call_time(t, moment, lead_tz)
+                                 and not _CLAIMS_BOOKING_RE.search(t)),
+            "fallback": f"{lead_in} Would {earliest} work for a quick call with our agent, or is another time better?",
+            "proposal": moment}
+
+
+def _ask_when_plan(conversation):
+    """A plain "yes" (no time) to our offer of an agent's call: ask when, or point to the call already booked (see
+    _agent_help_spec). Nothing is booked yet. None while a "call me now" is already ringing."""
+    spec = _agent_help_spec(conversation, said_yes=True)
+    return {"action": "ask", "spec": spec} if spec else None
+
+
+THIS_TURN_PREFIX = ("\n\nTHIS TURN: First respond to what the customer just said: if they asked a question or pushed "
+                    "back, answer it directly from the business knowledge before anything else. Then: ")
+
+
+# "I've added roadside to your policy" / "we'll update your coverage": things only a person on the team can do
+_CLAIMS_CHANGE_RE = re.compile(
+    r"\b(I'?ve|I\s+have|I|we'?ve|we\s+have|we|I'?ll|I\s+will|we'?ll|we\s+will)\s+(just\s+|now\s+|already\s+|"
+    r"gone\s+ahead\s+and\s+|go\s+ahead\s+and\s+)?(add(ed)?|update[ds]?(?!\s+you\b)|chang(e|ed)|switch(ed)?|renew(ed)?|"
+    r"upgrad(e|ed)|process(ed)?|activat(e|ed)|enroll(ed)?|sign(ed)?\s+you\s+up|appl(y|ied))\b", re.I)
+_CALLISH_RE = re.compile(r"\b(call|calendar|appointment|schedul\w*|reminder)\b", re.I)
+PASS_TO_TEAM_REPLY = "Got it! I'll pass that to our team so they can take care of it for you."
+
+
+def _claims_a_change(reply: str) -> bool:
+    """Does the reply say we did (or will) change their policy/account? Not about booking a call."""
+    return bool(reply) and any(_CLAIMS_CHANGE_RE.search(s) and not _CALLISH_RE.search(s)
+                               for s in re.split(r"(?<=[.!?])\s+", reply))
 
 
 _CLAIMS_CANCEL_RE = re.compile(r"\b(cancel+ed|called\s+(it|that|the\s+call)?\s*off|removed\s+(the|your)\s+call)\b", re.I)
@@ -1249,6 +1583,13 @@ def _apply_call_plan(conversation, plan):
                      f"/inbox/{conversation.id}/", "Open the chat")
         calls.refresh_urgent(org)
         return event
+    if event.urgent:
+        # It was a "call me now" and they've named a time instead ("actually, in 20 min"): a normal booked call now,
+        # so the ringing and the red banner stop
+        CalendarEvent.objects.filter(pk=event.pk).update(urgent=False, answered_at=None, escalated_at=None,
+                                                         ignored_by=[])
+        event.refresh_from_db()
+        calls.refresh_urgent(org)
     calls.refresh_handoff_reason(conversation, event, lead_tz)
     calls.post_chat_note(conversation, f"📅 {'Call booked' if created else 'Call moved'} by Gemma: "
                                        f"{calls.booking_summary(event, lead_tz)}.")
@@ -1407,10 +1748,9 @@ def _gemma_rewrite(client, config, conversation, chat_messages, instruction: str
     """Ask Gemma to write this turn's reply following `instruction`. Returns its text, or "" if unusable.
     `out`, if given, receives what Gemma recorded in "collected"."""
     try:
-        system_prompt = (build_system_prompt(config, conversation) + "\n\nTHIS TURN: First respond to what the "
-                         "customer just said: if they asked a question or pushed back, answer it directly from the "
-                         "business knowledge before anything else. Then: " + instruction + "\n")
-        resp = client.generate(system_prompt=system_prompt, messages=chat_messages, schema=AI_RESPONSE_SCHEMA)
+        base_prompt, reply_format = build_reply_prompt(config, conversation)
+        system_prompt = base_prompt + THIS_TURN_PREFIX + instruction + "\n"
+        resp = client.generate(system_prompt=system_prompt, messages=chat_messages, schema=reply_format)
         data, err = parse_ai_output(resp.text)
         if data and not err:
             if out is not None and isinstance(data.get("collected"), dict):
@@ -1560,6 +1900,13 @@ def _check_and_update_stage(conversation: Conversation, config: AIAssistantConfi
 
 
 def process_ai_job(job: AIJob) -> AIReply | None:
+    """See _process_ai_job. A text from one of the local TEST_NUMBERS is handled with no time limits (only it)."""
+    from core.testmode import for_lead
+    with for_lead(job.conversation.contact):
+        return _process_ai_job(job)
+
+
+def _process_ai_job(job: AIJob) -> AIReply | None:
     """
     Main background processing pipeline for an AIJob:
     1. Checks preconditions.
@@ -1603,7 +1950,19 @@ def process_ai_job(job: AIJob) -> AIReply | None:
 
     # Step 3: Prepare prompt and client
     client = get_ai_client()
-    system_prompt = build_system_prompt(config, conversation)
+    # A call step that's clear from the lead's text is decided BEFORE Gemma writes, so its one reply says the
+    # real outcome (booked / full / outside hours) instead of being written, checked and rewritten.
+    read_memo: dict[str, Any] = {}
+    pre_plan = turn = None
+    try:
+        pre_plan = _plan_before_reply(client, conversation, trigger_message, read_memo)
+        turn = _turn_spec(pre_plan)
+    except Exception as exc:
+        logger.exception("Call planning before the reply failed for conversation %s: %s", conversation.id, exc)
+        pre_plan = turn = None
+    system_prompt, reply_format = build_reply_prompt(config, conversation)
+    if turn:
+        system_prompt += THIS_TURN_PREFIX + turn["instruction"] + "\n"
     chat_messages = build_conversation_messages(conversation)
 
     model_name = getattr(client, "model", "local-gemma")
@@ -1651,7 +2010,7 @@ def process_ai_job(job: AIJob) -> AIReply | None:
                 resp = client.generate(
                     system_prompt=system_prompt,
                     messages=chat_messages,
-                    schema=AI_RESPONSE_SCHEMA,
+                    schema=reply_format,
                 )
                 raw_text = resp.text
                 input_tokens = resp.input_tokens
@@ -1753,7 +2112,8 @@ def process_ai_job(job: AIJob) -> AIReply | None:
 
         # Step 5b: Make sure the reply takes the right next step. Code decides WHAT comes next
         # (next question / call offer / not a fit); Gemma always writes the words.
-        if not parsed_data.get("needs_human") and conversation.status != Conversation.Status.NEEDS_HUMAN:
+        if pre_plan is None and not parsed_data.get("needs_human") \
+                and conversation.status != Conversation.Status.NEEDS_HUMAN:
             fit_status, _ = conversation_fit(conversation, config)
             next_q = next_unanswered_question(conversation, config)
             if unclear:
@@ -1784,7 +2144,10 @@ def process_ai_job(job: AIJob) -> AIReply | None:
                 # Next questions / the call offer wait for a later message instead of being forced in now.
                 answered_them = (_customer_asked(trigger_message, parsed_data.get("intent"))
                                  and reply_body and not off_track)
-                if (valid_collected or new_checks or off_track) and not answered_them:
+                # A reply to an automation text (a birthday wish...) follows that automation's reply instructions:
+                # no forced next question or call offer
+                if (valid_collected or new_checks or off_track) and not answered_them \
+                        and not _automation_section(conversation):
                     reply_body = _reply_for_next_step(
                         client, config, conversation, chat_messages, next_q, fallback=reply_body
                     )
@@ -1793,20 +2156,24 @@ def process_ai_job(job: AIJob) -> AIReply | None:
         # Step 5c: A call the lead asked for. Code decides: book it, or first check an unclear time with the lead
         # ("11" -> "Just to confirm, is 11 AM tomorrow (Sat, Nov 21) good for you?") and don't hand off until it's
         # clear. The booking itself happens after the handoff has assigned an agent.
-        call_plan = None
-        try:
-            call_plan = _plan_call(client, conversation, trigger_message, parsed_data)
-            if call_plan is None and accepted_call and not _TIME_CUE_RE.search(trigger_message.body or ""):
-                call_plan = _next_slot_plan(conversation)       # a plain YES to our call offer
-        except Exception as exc:
-            logger.exception("Call planning failed for conversation %s: %s", conversation.id, exc)
+        call_plan = pre_plan
+        if call_plan is None:
+            try:
+                call_plan = _plan_call(client, conversation, trigger_message, parsed_data, read_memo=read_memo)
+                if call_plan is None and accepted_call and not _TIME_CUE_RE.search(trigger_message.body or ""):
+                    call_plan = _ask_when_plan(conversation)        # a plain YES to our call offer: ask when
+            except Exception as exc:
+                logger.exception("Call planning failed for conversation %s: %s", conversation.id, exc)
+        # The reply was already written for this plan: keep it when it does what the plan needs
+        written_for_plan = bool(turn) and call_plan is pre_plan and bool(reply_body) and turn["accept"](reply_body)
         if call_plan is None and accepted_call and not parsed_data.get("needs_human") \
                 and not _asks_call_time(reply_body):
             # YES with a time we couldn't read: ask when, rather than a qualification question or a generic reply
             reply_body = _call_time_question(client, config, conversation, chat_messages)
             parsed_data["final_reply"] = reply_body
         if call_plan and call_plan["action"] == "confirm":
-            reply_body = _call_reply(client, config, conversation, chat_messages, call_plan, booked=False)
+            if not written_for_plan:
+                reply_body = _call_reply(client, config, conversation, chat_messages, call_plan, booked=False)
             parsed_data["final_reply"] = reply_body
             parsed_data["call_proposal"] = call_plan["moment"].isoformat()
             if conversation.status != Conversation.Status.NEEDS_HUMAN:
@@ -1815,13 +2182,47 @@ def process_ai_job(job: AIJob) -> AIReply | None:
         elif call_plan and call_plan["action"] == "note":
             # Nothing gets booked (date already passed / too vague): the reply must not say it was, and should
             # ask them for a day and time that works
-            if call_plan.get("kind") in ("past", "far", "hours") or _CLAIMS_BOOKING_RE.search(reply_body) \
-                    or "?" not in reply_body:
+            needs_rewrite = (not written_for_plan) if call_plan is pre_plan else (
+                call_plan.get("kind") in ("past", "far", "hours") or _CLAIMS_BOOKING_RE.search(reply_body)
+                or "?" not in reply_body)
+            if needs_rewrite:
                 reply_body = _call_ask_reply(client, config, conversation, chat_messages, call_plan)
                 parsed_data["final_reply"] = reply_body
         elif call_plan and call_plan["action"] == "cancel":
-            reply_body = _call_cancel_reply(client, config, conversation, chat_messages, call_plan)
+            if not written_for_plan:
+                reply_body = _call_cancel_reply(client, config, conversation, chat_messages, call_plan)
             parsed_data["final_reply"] = reply_body
+        elif call_plan and call_plan["action"] == "ask":
+            # A plain "yes" to our offer: nothing is booked yet. The reply asks "now, or another time?" (their "yes"
+            # rings the team), suggests the earliest opening (their "yes" books it), or names the booked call's time.
+            spec = call_plan["spec"]
+            if not written_for_plan and not spec["accept"](reply_body or ""):
+                reply_body = (_gemma_rewrite(client, config, conversation, chat_messages, spec["instruction"],
+                                             spec["accept"]) or spec["fallback"])
+            parsed_data["final_reply"] = reply_body
+            if spec["proposal"] is not None:
+                parsed_data["call_proposal"] = spec["proposal"].isoformat()
+            if conversation.status != Conversation.Status.NEEDS_HUMAN:
+                parsed_data["needs_human"] = False         # handed off with their answer (a time, or "now")
+                parsed_data["handoff_reason"] = None
+        pending_time = None if call_plan else _pending_call_proposal(conversation)
+        if pending_time is not None and _CLAIMS_BOOKED_RE.search(reply_body or ""):
+            from scheduling import calls as _calls
+            booked_now = _calls.upcoming_call(conversation=conversation)
+            if not (booked_now and abs((booked_now.start_at - pending_time).total_seconds()) < 60):
+                # Gemma says the time we suggested is booked, but code booked nothing (their answer wasn't read as a
+                # yes): "You're all set for 7:25 AM" went out while the call stayed at 6:13. Ask again instead.
+                lead_tz = _calls.lead_timezone(conversation.contact, conversation.organization)
+                reply_body = f"Just to confirm, is {_calls.proposal_text(pending_time, lead_tz)} good for you?"
+                parsed_data["final_reply"] = reply_body
+                parsed_data["call_proposal"] = pending_time.isoformat()
+        if not call_plan and _claims_a_change(reply_body):
+            # Gemma can't change a policy, add coverage or take a payment: never say it did ("I've added roadside
+            # assistance to your policy"). Pass it to the team instead.
+            reply_body = PASS_TO_TEAM_REPLY
+            parsed_data["final_reply"] = reply_body
+            parsed_data["needs_human"] = True
+            parsed_data["handoff_reason"] = parsed_data.get("handoff_reason") or "Customer wants a change made"
         if not (call_plan and call_plan["action"] == "cancel") and _CLAIMS_CANCEL_RE.search(reply_body or ""):
             # Gemma says the call was cancelled, but code didn't cancel anything: never promise that
             reply_body = _no_false_cancel_reply(client, config, conversation, chat_messages)
@@ -1829,7 +2230,9 @@ def process_ai_job(job: AIJob) -> AIReply | None:
         elif call_plan and call_plan["action"] == "book":
             # The reply must confirm the booked day and time, not ask about it again. "Call me now" booked a few
             # minutes out may just say "shortly", but a next open slot hours away (TODAY at night -> 9 AM) must be said.
-            calling_soon = call_plan["how"] == "asap" and call_plan["moment"] <= timezone.now() + timedelta(minutes=45)
+            # ...but never "right now" when nobody was rung: that's only true for a "call me now" (how == "now")
+            calling_soon = (call_plan["how"] == "asap" and call_plan["moment"] <= timezone.now() + timedelta(minutes=45)
+                            and not re.search(r"\b(right\s+)?now\b", reply_body or "", re.I))
             if call_plan["how"] == "now" and call_plan.get("repeat"):
                 existing_call = call_plan.get("existing")
                 reply_body = ("Sorry for the wait! Our agent is trying to reach you now. Please keep your phone close."
@@ -1853,6 +2256,36 @@ def process_ai_job(job: AIJob) -> AIReply | None:
             parsed_data["handoff_reason"] = ("🔥 Wants a call right now" if call_plan.get("urgent") else
                                              f"Wants a call - best time: "
                                              f"{proposal_text(call_plan['moment'], call_plan['lead_tz'])}")
+
+        # Step 5d: They need an agent (a price, a quote, "yes" to seeing options). Instead of a dead-end "our agent
+        # will reach out", the reply asks when the agent should call: now (their "yes" / "now" rings the team), or,
+        # when nobody can call now, the earliest open time (their "yes" books it; another time they name is checked
+        # against call hours, work days and closed days). A call already booked is pointed to instead. The hand-off
+        # comes with their answer. A lead who'd rather text isn't offered a call: the hand-off goes ahead.
+        if call_plan is None:
+            help_kind = help_spec = None
+            try:
+                help_kind = _agent_help_kind(conversation, config, trigger_message, parsed_data)
+                if help_kind is None and _NO_CALL_RE.search(trigger_message.body or "") and _is_call_offer(reply_body):
+                    help_kind = "text"                 # "no calls, text me" and Gemma offered a call anyway
+                help_spec = (_agent_help_spec(conversation) if help_kind == "call" else
+                             _TEXT_ONLY_SPEC if help_kind == "text" else None)
+            except Exception as exc:
+                logger.exception("Agent help step failed for conversation %s: %s", conversation.id, exc)
+            if help_spec:
+                if not help_spec["accept"](reply_body):
+                    reply_body = (_gemma_rewrite(client, config, conversation, chat_messages,
+                                                 help_spec["instruction"], help_spec["accept"])
+                                  or help_spec["fallback"])
+                    parsed_data["final_reply"] = reply_body
+                if help_spec["proposal"] is not None:
+                    parsed_data["call_proposal"] = help_spec["proposal"].isoformat()
+                if help_kind == "call" and conversation.status != Conversation.Status.NEEDS_HUMAN:
+                    parsed_data["needs_human"] = False      # handed off with their answer (a time, or "now")
+                    parsed_data["handoff_reason"] = None
+                elif help_kind == "text" and not parsed_data.get("needs_human"):
+                    parsed_data["needs_human"] = True       # an agent follows up by text, as the reply says
+                    parsed_data["handoff_reason"] = "Wants to be contacted by text, not a call"
 
         # A wrong weekday next to a date ("The 28th is a Thursday" when it's a Saturday) is corrected by code
         try:
@@ -2047,7 +2480,7 @@ def simulate_ai_reply(
     )
 
     client = get_ai_client()
-    system_prompt = build_system_prompt(config, dummy_conv)
+    system_prompt, reply_format = build_reply_prompt(config, dummy_conv)
     chat_messages = [{"role": "user", "content": f"<customer_message>\n{message_text}\n</customer_message>"}]
     model_name = getattr(client, "model", "local-gemma")
 
@@ -2055,7 +2488,7 @@ def simulate_ai_reply(
         resp = client.generate(
             system_prompt=system_prompt,
             messages=chat_messages,
-            schema=AI_RESPONSE_SCHEMA,
+            schema=reply_format,
         )
     except Exception as exc:
         logger.warning("AI sandbox test error: %s", exc)

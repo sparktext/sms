@@ -832,17 +832,56 @@ def campaign_test_send(request):
         return JsonResponse({"status": "error", "message": f"That's {TEST_SENDS_PER_HOUR} tests this hour. Please try "
                              "again a bit later."}, status=429)
 
-    text = render_campaign_message(template=body, contact=contact, organization=org)
+    date_field = request.POST.get("automation_date_field", "").strip()
+    occasion = days_before = None
+    if date_field:
+        # A test from the Automations form: filled in like the real one ({{ month }} / {{ date }} from their date)
+        from .automations import next_occasion, render_automation_message
+        from .models import Automation
+        try:
+            days_before = max(0, int(request.POST.get("days_before") or 0))
+        except ValueError:
+            days_before = 0
+        draft = Automation(organization=org, date_field=date_field)
+        today = timezone.localdate()
+        occasion = next_occasion(draft, contact, today, days_before) or today + timedelta(days=days_before)
+        text = render_automation_message(draft, contact, occasion, body)
+    else:
+        text = render_campaign_message(template=body, contact=contact, organization=org)
     conversation, _ = Conversation.objects.get_or_create(organization=org, contact=contact, phone_number=sender,
                                                          defaults={"status": Conversation.Status.OPEN})
+    if date_field and conversation.last_campaign_id:
+        # Like the real automation text: replies to it no longer follow an older campaign's playbook
+        Conversation.objects.filter(pk=conversation.pk).update(last_campaign=None)
+        conversation.last_campaign = None
     try:
-        send_message(conversation=conversation, body=text, user=request.user, sender_type=Message.SenderType.CAMPAIGN)
+        msg = send_message(conversation=conversation, body=text, user=request.user,
+                           sender_type=Message.SenderType.CAMPAIGN)
     except Exception as exc:
         return JsonResponse({"status": "error", "message": f"Couldn't send: {exc}"}, status=400)
-    post_chat_note(conversation, f"🧪 Test text sent by {request.user.email} from the campaign composer "
-                                 "(not part of a campaign).")
+    note = "from the campaign composer (not part of a campaign)."
+    if date_field:
+        note = _record_automation_test(request, org, contact, msg, text, occasion, days_before) or note
+    post_chat_note(conversation, f"🧪 Test text sent by {request.user.email} {note}")
     return JsonResponse({"status": "success", "message": f"Test sent to {to_phone}. Check that phone, and reply to "
                          "it to test Gemma's answers.", "chat_url": f"/inbox/{conversation.id}/"})
+
+
+def _record_automation_test(request, org, contact, msg, text, occasion, days_before) -> str:
+    """A 🧪 test of a saved automation's text: kept as a test send, so Gemma answers the reply knowing which text
+    it was (and follows that automation's reply instructions), like it would for the real one. Test sends never
+    count as sent, show in Activity or stop the real text. Returns the chat note's ending ("" if not recorded)."""
+    from django.utils import timezone as _tz
+
+    from .models import Automation, AutomationSend
+    automation = Automation.objects.filter(organization=org, pk=request.POST.get("automation_id") or 0).first()
+    step = automation and automation.steps.filter(days_before=days_before).first()
+    if not step:
+        return ""                                      # not saved yet (or a step that isn't saved yet)
+    AutomationSend.all_objects.create(automation=automation, step=step, contact=contact, occasion=occasion,
+                                      send_on=_tz.localdate(), status=AutomationSend.Status.SENT, body=text,
+                                      message=msg, sent_at=_tz.now(), is_test=True)
+    return f"for the “{automation.name}” automation ({step.label.lower()}). It doesn't count as sent."
 
 
 @login_required

@@ -15,6 +15,7 @@ urlpatterns = [
     path("calendar/calls/schedule/", views.schedule_call, name="schedule_call"),
     path("calendar/calls/unclaimed/", views.unclaimed_calls, name="unclaimed_calls"),
     path("calendar/calls/<int:event_id>/claim/", views.claim_call, name="claim_call"),
+    path("calendar/calls/<int:event_id>/called/", views.mark_call_made, name="mark_call_made"),
     path("calendar/closed-days/", views.closed_days, name="closed_days"),
     path("calls/hot/", views.hot_leads, name="hot_leads"),
     path("calls/hot/<int:event_id>/answer/", views.answer_hot_lead, name="answer_hot_lead"),

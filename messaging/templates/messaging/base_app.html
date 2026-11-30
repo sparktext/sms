@@ -941,6 +941,43 @@
         });
       };
 
+      // ✓ Called on a booked call (the call alert or the chat banner): it counts as made, so owners/admins aren't
+      // alerted 10 minutes later that it wasn't. {quiet: true}: just record it (dialling the number from the alert).
+      const MARK_CALLED_URL = "{% url 'scheduling:mark_call_made' 0 %}";
+      window.markCallMade = async function(eventId, opts) {
+        const quiet = !!(opts && opts.quiet);
+        if (!eventId) return false;
+        try {
+          const res = await fetch(MARK_CALLED_URL.replace("/0/", "/" + encodeURIComponent(eventId) + "/"), {
+            method: "POST", headers: { "X-CSRFToken": getCsrfToken(), "X-Requested-With": "XMLHttpRequest" },
+          });
+          let data = {};
+          try { data = await res.json(); } catch (e) {}
+          if (!res.ok || data.status !== "success") throw new Error(data.message || "Couldn't mark the call as called.");
+          window.dispatchEvent(new CustomEvent("call_marked", { detail: { event_id: Number(eventId) } }));
+          if (!quiet) window.showAppToast("✓ Marked as called", "success");
+          return true;
+        } catch (err) {
+          if (!quiet) window.showAppToast(err.message, "error");
+          return false;
+        }
+      };
+      // The chat's "Call booked" banner: its button, and keeping it in step when a call is marked elsewhere
+      window.markCallFromBanner = async function(btn) {
+        const banner = btn.closest("[data-upcoming-call]");
+        const eventId = banner && banner.dataset.upcomingCallEvent;
+        btn.disabled = true;
+        if (!(await window.markCallMade(eventId))) btn.disabled = false;
+      };
+      window.addEventListener("call_marked", (e) => {
+        const id = String((e.detail || {}).event_id || "");
+        document.querySelectorAll("[data-upcoming-call]").forEach((banner) => {
+          if (banner.dataset.upcomingCallEvent !== id) return;
+          const btn = banner.querySelector("[data-mark-called-btn]");
+          if (btn) { btn.disabled = true; btn.textContent = "✓ Called"; }
+        });
+      });
+
       let activeConfirmResolver = null;
       window.closeAppConfirm = function(result) {
         const modal = document.getElementById("global-confirm-modal");
@@ -1238,7 +1275,8 @@
     </style>
     <script>
       // "Call me now" hot leads: ring until this person clicks Call or Ignore; a red banner for the whole team
-      // until someone clicks Call. Every open tab checks every 10 s, and at once when the server says so.
+      // until someone clicks Call. The server pushes every change over the live connection ("urgent_refresh"), so
+      // while it's connected nothing is checked on a timer; while it's down, every 5 s.
       (function () {
         const HOT_URL = "{% url 'scheduling:hot_leads' %}";
         const RING_EVERY_MS = 4000;          // a chime every few seconds...
@@ -1428,8 +1466,12 @@
         }
         window.refreshHotLeads = refresh;
 
-        // The clocks tick every second
+        // The clocks tick every second. A hot lead stops showing an hour after they asked (the server's rule,
+        // show_until_ms): an open page follows it by itself, nothing has to be pushed for that.
         setInterval(() => {
+          const now = Date.now() + serverOffset;
+          const current = leads.filter((l) => !l.show_until_ms || l.show_until_ms > now);
+          if (current.length !== leads.length) { leads = current; lastJson = ""; render(); }
           document.querySelectorAll("[data-hot-clock]").forEach((n) => {
             const l = leads.find((x) => String(x.id) === n.dataset.hotClock);
             if (l) n.textContent = n.dataset.before + waited(l);
@@ -1448,7 +1490,23 @@
           } catch (e) {}
           window.playGlobalNotificationChime();
         }, RING_EVERY_MS);
-        setInterval(refresh, 5000);                       // also works when the live connection is down
+        // Checking: none while the live connection is up (it pushes every change, and its heartbeat notices a dead
+        // connection); every 5 s while it's down; and once when it comes back (anything pushed meanwhile was missed)
+        const POLL_OFFLINE_MS = 5000;
+        let live = false, pollTimer = null;
+        function schedulePoll() {
+          clearTimeout(pollTimer);
+          if (live) return;
+          pollTimer = setTimeout(async () => { await refresh(); schedulePoll(); }, POLL_OFFLINE_MS);
+        }
+        window.addEventListener("sparktext:live", (e) => {
+          const up = !!(e.detail && e.detail.up);
+          if (up === live) return;
+          live = up;
+          if (up) refresh();
+          schedulePoll();
+        });
+        schedulePoll();
         refresh();
       })();
     </script>
@@ -1633,8 +1691,11 @@
             saveStoredNotifications(currentNotifications);
           }
 
-          // If on the inbox page and selectConversation is available, switch directly without full reload
-          if (targetConvId && typeof selectConversation === "function" && window.location.pathname.startsWith("/inbox")) {
+          // If on the inbox page and selectConversation is available, switch directly without full reload...
+          // ...but only when the link IS that chat. A "claim this call" alert links to /calendar/?claim=…: loading
+          // that into the chat pane put the whole Calendar page inside the Inbox.
+          const opensChat = !url || /^\/inbox\/\d+\/?(\?|#|$)/.test(url);
+          if (targetConvId && opensChat && typeof selectConversation === "function" && window.location.pathname.startsWith("/inbox")) {
             selectConversation(targetConvId, url || `/inbox/${targetConvId}/`, true);
             const dropdown = document.getElementById("header-notif-dropdown");
             if (dropdown) dropdown.classList.add("hidden");
@@ -2204,11 +2265,12 @@
             title = toastData.title || "🎯 New Qualified Lead Assigned";
           }
           if (isCall) {
-            const callNow = toastData.stage === "now";
+            const callNow = toastData.stage === "now" || toastData.stage === "missed";
             cardStyle = callNow
               ? "bg-gradient-to-r from-indigo-50/98 to-violet-50/98 border-indigo-300 text-indigo-950 ring-2 ring-indigo-400/40"
               : "bg-white/98 border-indigo-200 text-indigo-950";
-            icon = ["booked", "moved", "cancelled", "pool", "assigned", "escalated"].includes(toastData.stage) ? "📅" : "📞";
+            icon = toastData.stage === "missed" ? "⚠️"
+              : (["booked", "moved", "cancelled", "pool", "assigned", "escalated"].includes(toastData.stage) ? "📅" : "📞");
             badgeClass = "bg-indigo-100 text-indigo-700 border-indigo-200";
             actionText = toastData.conversation_id ? "Open chat →" : "Open →";
             actionBtnClass = "px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-[11px] shadow-2xs";
@@ -2241,9 +2303,16 @@
                 </a>
                 ${(function() {
                   if (isCall) {
-                    return toastData.contact_phone
-                      ? `<a href="tel:${esc(toastData.contact_phone)}" class="inline-flex items-center gap-1 text-[10px] font-semibold text-indigo-700 bg-indigo-50 border border-indigo-200 px-1.5 py-0.5 rounded shrink-0 hover:bg-indigo-100">📞 ${esc(toastData.contact_phone)}</a>`
+                    // A call that's due (or overdue): ✓ Called records it; dialling the number from here counts too
+                    const markable = toastData.event_id && ["soon", "now", "assigned", "missed"].includes(toastData.stage);
+                    const eventId = markable ? Number(toastData.event_id) : "";
+                    const phone = toastData.contact_phone
+                      ? `<a href="tel:${esc(toastData.contact_phone)}" ${markable ? `data-dial-call="${eventId}"` : ""} class="inline-flex items-center gap-1 text-[10px] font-semibold text-indigo-700 bg-indigo-50 border border-indigo-200 px-1.5 py-0.5 rounded shrink-0 hover:bg-indigo-100">📞 ${esc(toastData.contact_phone)}</a>`
                       : "";
+                    const called = markable
+                      ? `<button type="button" data-mark-called="${eventId}" class="inline-flex items-center text-[10px] font-bold text-white bg-emerald-600 hover:bg-emerald-700 px-1.5 py-0.5 rounded shrink-0 cursor-pointer disabled:opacity-60">✓ Called</button>`
+                      : "";
+                    return `<span class="flex items-center gap-1.5 shrink-0">${phone}${called}</span>`;
                   }
                   const toastAssignedToId = toastData.assigned_to_id;
                   const isAssignedToMe = toastAssignedToId && parseInt(toastAssignedToId, 10) === currentUserId;
@@ -2263,6 +2332,27 @@
           `;
 
           container.appendChild(toast);
+
+          // ✓ Called / dialling the number: the call counts as made
+          const markBtn = toast.querySelector("[data-mark-called]");
+          const markDone = () => { if (markBtn) { markBtn.disabled = true; markBtn.textContent = "✓ Done"; } };
+          if (markBtn) {
+            markBtn.addEventListener("click", async () => {
+              markBtn.disabled = true;
+              if (await window.markCallMade(markBtn.dataset.markCalled)) {
+                markDone();
+                setTimeout(() => dismissToast(toastId), 1200);
+              } else {
+                markBtn.disabled = false;
+              }
+            });
+          }
+          const dialLink = toast.querySelector("[data-dial-call]");
+          if (dialLink) {
+            dialLink.addEventListener("click", () => {
+              window.markCallMade(dialLink.dataset.dialCall, { quiet: true }).then((ok) => { if (ok) markDone(); });
+            });
+          }
 
           // Animate in
           requestAnimationFrame(() => {
@@ -2284,14 +2374,15 @@
           // If user is on another tab or window is not focused, trigger title flashing & desktop notification
           if (document.hidden || !document.hasFocus()) {
             const alertTitle = isCall
-              ? (toastData.stage === "now" ? "📞 Time to call! — SparkText" : "📞 Call reminder — SparkText")
+              ? (toastData.stage === "now" ? "📞 Time to call! — SparkText"
+                 : (toastData.stage === "missed" ? "⚠️ Call not made — SparkText" : "📞 Call reminder — SparkText"))
               : (isLeadAssigned ? "🎯 (1) New Lead Assigned! — SparkText" : "🔔 (1) Needs Human Attention! — SparkText");
             window.startTitleFlashing(alertTitle);
             window.showDesktopNotification(toastData);
           }
 
           // Auto-dismiss (a "time to call" alert stays up for a minute so it isn't missed)
-          const stayMs = isCall ? (toastData.stage === "now" ? 60000 : 15000) : 6500;
+          const stayMs = isCall ? (["now", "missed"].includes(toastData.stage) ? 60000 : 15000) : 6500;
           let timer = setTimeout(() => dismissToast(toastId), stayMs);
           toast.addEventListener("mouseenter", () => clearTimeout(timer));
           toast.addEventListener("mouseleave", () => {
@@ -2299,17 +2390,60 @@
           });
         };
 
+        // Heartbeat: a connection can die without the browser noticing for minutes (laptop asleep, Wi-Fi change, a
+        // tunnel or proxy dropping it), and every push in that time would be lost. Every 25 s we send "ping"; no
+        // "pong" within 10 s means it's dead, so we reconnect at once (and the page re-checks what it missed). The
+        // pings also stop proxies from closing a quiet connection.
+        const PING_EVERY_MS = 25000, PONG_WAIT_MS = 10000;
+        let heartbeatTimer = null, pongTimer = null;
+        function stopHeartbeat() {
+          clearInterval(heartbeatTimer);
+          clearTimeout(pongTimer);
+          heartbeatTimer = pongTimer = null;
+        }
+        function pingNow() {
+          const sock = globalInboxSocket;
+          if (!sock || sock.readyState !== WebSocket.OPEN || pongTimer) return;     // one ping waiting at a time
+          try { sock.send(JSON.stringify({ type: "ping" })); } catch (e) {}
+          pongTimer = setTimeout(() => {
+            pongTimer = null;
+            // No answer: give up on it now instead of waiting for the browser to notice
+            try { sock.onopen = sock.onmessage = sock.onclose = sock.onerror = null; sock.close(); } catch (e) {}
+            socketGone(sock, 0);
+          }, PONG_WAIT_MS);
+        }
+        function socketGone(sock, retryMs) {
+          if (sock !== globalInboxSocket) return;                                // one we already gave up on
+          stopHeartbeat();
+          globalInboxSocket = null;
+          window.dispatchEvent(new CustomEvent("sparktext:live", { detail: { up: false } }));
+          clearTimeout(globalReconnectTimer);
+          globalReconnectTimer = setTimeout(initGlobalInboxSocket, retryMs);
+        }
+        // Back from sleep, offline or a hidden tab: check the connection straight away (or reconnect now)
+        function checkConnectionNow() {
+          if (document.hidden) return;
+          if (globalInboxSocket) { pingNow(); return; }
+          clearTimeout(globalReconnectTimer);
+          initGlobalInboxSocket();
+        }
+        document.addEventListener("visibilitychange", checkConnectionNow);
+        window.addEventListener("online", checkConnectionNow);
+
         // Initialize Global Inbox WebSocket
         function initGlobalInboxSocket() {
           if (globalInboxSocket && (globalInboxSocket.readyState === WebSocket.OPEN || globalInboxSocket.readyState === WebSocket.CONNECTING)) {
             return;
           }
           try {
-            globalInboxSocket = new WebSocket(inboxWsUrl);
+            const sock = globalInboxSocket = new WebSocket(inboxWsUrl);
 
             globalInboxSocket.onmessage = function(e) {
+              clearTimeout(pongTimer);                  // anything from the server shows the connection is alive
+              pongTimer = null;
               try {
                 const data = JSON.parse(e.data);
+                if (data.type === "pong") return;
 
                 // Real-time notification sound/ringtone synchronization across all agency users
                 if (data.event === "notification_sound_update") {
@@ -2486,13 +2620,19 @@
               }
             };
 
+            // Up: start the heartbeat and tell the page (the hot-lead banner stops checking on a timer)
+            globalInboxSocket.onopen = function() {
+              stopHeartbeat();
+              heartbeatTimer = setInterval(pingNow, PING_EVERY_MS);
+              window.dispatchEvent(new CustomEvent("sparktext:live", { detail: { up: true } }));
+            };
+
             globalInboxSocket.onclose = function() {
-              clearTimeout(globalReconnectTimer);
-              globalReconnectTimer = setTimeout(initGlobalInboxSocket, 3500);
+              socketGone(sock, 3500);
             };
 
             globalInboxSocket.onerror = function() {
-              if (globalInboxSocket) globalInboxSocket.close();
+              try { sock.close(); } catch (e) {}
             };
           } catch (err) {
             console.debug("Global WS error:", err);

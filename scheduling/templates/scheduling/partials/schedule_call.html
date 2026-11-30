@@ -296,6 +296,12 @@
         text.textContent = `${detail.when_text} (your time) with ${detail.caller_name}`;
         text.title = detail.lead_time || "";
       }
+      if (detail.event && detail.event.id) {
+        // a new or moved call: its "Mark called" button starts fresh
+        el.dataset.upcomingCallEvent = String(detail.event.id);
+        const called = el.querySelector("[data-mark-called-btn]");
+        if (called) { called.disabled = false; called.textContent = "✓ Mark called"; }
+      }
       el.classList.remove("hidden");
     });
   });

@@ -50,14 +50,14 @@ def parse_ai_output(raw_text: str) -> tuple[dict[str, Any] | None, str | None]:
     if not isinstance(data, dict):
         return None, "Output is not a JSON object."
 
-    # Verify required keys
-    for req_key in ["reply", "intent", "collected", "needs_human"]:
+    # Verify required keys ("collected" / "checks" are only asked for when the conversation needs them)
+    for req_key in ["reply", "intent", "needs_human"]:
         if req_key not in data:
             return None, f"Missing required JSON key '{req_key}'."
 
     if not isinstance(data["reply"], str):
         return None, "Field 'reply' must be a string."
-    if not isinstance(data["collected"], dict):
+    if not isinstance(data.get("collected"), dict):
         data["collected"] = {}
     if not isinstance(data["needs_human"], bool):
         data["needs_human"] = bool(data["needs_human"])

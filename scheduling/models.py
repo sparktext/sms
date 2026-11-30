@@ -92,6 +92,14 @@ class CalendarEvent(models.Model):
         self.reminder_sent_at = None
         self.start_alert_sent_at = None
 
+    def reset_for_new_time(self):
+        """Call after the time changes: the reminders go out again, and a booked call's "called" mark and its
+        not-called alert start over (a "call me now" call keeps its own ringing state)."""
+        self.reset_reminders()
+        if not self.urgent:
+            self.answered_at = None
+            self.escalated_at = None
+
     def clean(self):
         if self.start_at and self.end_at and self.end_at <= self.start_at:
             raise ValidationError({"end_at": "The end time must be after the start time."})

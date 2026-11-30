@@ -1,0 +1,239 @@
+"""Calls asked for "in 20 min" / "after 2 hrs" (read by code, booked without a "just to confirm"), "contact me" counting
+as a call request, and booked calls nobody marked as called: owners/admins are told 10 minutes after the time."""
+from datetime import datetime, timedelta
+from unittest.mock import patch
+
+from django.test import override_settings
+from django.utils import timezone
+
+from messaging.ai.fake_client import FakeAIClient
+from messaging.ai.pipeline import _asks_for_call, _relative_delay, _relative_moment
+from messaging.models import Conversation, Message
+from scheduling import calls
+from scheduling.models import CalendarEvent
+from scheduling.reminders import send_due_reminders
+from scheduling.tests_agent_help import CALL_NOW_OR_LATER, AgentHelpTestCase
+from scheduling.tests_calls import LA
+
+_real_now = timezone.now
+WEDNESDAY = datetime(2027, 1, 6, 10, 0, tzinfo=LA)          # a work day, mid-morning in California
+
+
+class Clock:
+    """A ticking "now" that starts at `at` (so messages still get increasing times)."""
+
+    def __init__(self, at):
+        self.offset = at - _real_now()
+
+    def __call__(self):
+        return _real_now() + self.offset
+
+
+class ClockTestCase(AgentHelpTestCase):
+    start = WEDNESDAY
+
+    def setUp(self):
+        super().setUp()
+        self.set_clock(self.start)
+
+    def set_clock(self, at):
+        patcher = patch("django.utils.timezone.now", side_effect=Clock(at))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def gemma_read_the_time(self):
+        return any("wants_call" in ((c["schema"] or {}).get("properties") or {}) for c in FakeAIClient.calls)
+
+
+class ReadingRelativeTimesTests(AgentHelpTestCase):
+    def test_what_counts(self):
+        for text, expected in (("call me in 20 min", timedelta(minutes=20)), ("contact me after 2 hrs", timedelta(hours=2)),
+                               ("in half an hour", timedelta(minutes=30)), ("in an hour and a half", timedelta(hours=1.5)),
+                               ("in 1.5 hours", timedelta(hours=1.5)), ("45 minutes from now", timedelta(minutes=45)),
+                               ("in a couple of hours", timedelta(hours=2)), ("in twenty minutes", timedelta(minutes=20)),
+                               ("within the hour? no, in an hour", timedelta(hours=1)), ("in 20min", timedelta(minutes=20))):
+            self.assertEqual(_relative_delay(text), expected, text)
+        for text in ("call me at 2", "in 2 days", "call me in 20", "i've waited 2 hours", "after 2pm", "in 500 hours"):
+            self.assertIsNone(_relative_delay(text), text)
+
+    def test_the_time_lands_on_a_five_minute_mark(self):
+        base = datetime(2027, 1, 6, 10, 0, 30, tzinfo=LA)
+        self.assertEqual(_relative_moment(base, timedelta(minutes=20)), datetime(2027, 1, 6, 10, 20, tzinfo=LA))
+        self.assertEqual(_relative_moment(base + timedelta(minutes=3), timedelta(minutes=20)),
+                         datetime(2027, 1, 6, 10, 25, tzinfo=LA))
+        self.assertEqual(_relative_moment(base, timedelta(minutes=1)), datetime(2027, 1, 6, 10, 5, tzinfo=LA))
+
+    def test_contact_me_counts_as_a_call_request(self):
+        for text in ("contact me in 20 min", "can someone contact me?", "reach me at 3", "please reach out to me",
+                     "get back to me tomorrow", "can you get in touch"):
+            self.assertTrue(_asks_for_call(text), text)
+        for text in ("contact me by text", "just email me", "text me later", "how do i contact you?"):
+            self.assertFalse(_asks_for_call(text), text)
+
+
+class BookingRelativeTimesTests(ClockTestCase):
+    def assert_booked(self, conv, at):
+        event = CalendarEvent.objects.get(conversation=conv)
+        self.assertEqual((event.start_at, event.urgent), (at, False))
+        conv.refresh_from_db()
+        self.assertEqual(conv.status, Conversation.Status.NEEDS_HUMAN)
+
+    def test_call_me_in_20_min_is_booked_straight_away(self):
+        conv = self.conv("CA")
+        reply = self.lead_says(conv, "call me in 20 min", reply="Sure!", needs_human=True,
+                               reason="Wants a call - best time: in 20 min")
+        self.assert_booked(conv, WEDNESDAY + timedelta(minutes=20))
+        self.assertIn("10:20 AM today", reply)                           # no "just to confirm"
+        self.assertNotIn("?", reply)
+        self.assertFalse(self.gemma_read_the_time())                     # code read it, not Gemma
+
+    def test_contact_me_after_2_hrs_is_booked_too(self):
+        conv = self.conv("CA")
+        reply = self.lead_says(conv, "contact me after 2 hrs", reply="Sure! An agent will reach out in 2 hours.",
+                               needs_human=True, reason="Customer requested contact in 2 hours")
+        self.assert_booked(conv, WEDNESDAY + timedelta(hours=2))
+        self.assertIn("12 PM today", reply)
+
+    def test_in_an_hour_answering_our_call_question(self):
+        conv = self.conv("CA")
+        self.ours(conv, CALL_NOW_OR_LATER)
+        self.lead_says(conv, "in an hour")
+        self.assert_booked(conv, WEDNESDAY + timedelta(hours=1))
+
+    def test_by_text_is_not_a_call(self):
+        conv = self.conv("CA")
+        self.lead_says(conv, "can you contact me by text in 20 min", reply="Sure!")
+        self.assertFalse(CalendarEvent.objects.filter(conversation=conv).exists())
+
+    def test_a_ringing_call_me_now_that_becomes_in_20_min_stops_ringing(self):
+        conv = self.conv("CA")
+        with patch("scheduling.calls.can_call_now", return_value=(True, "")):
+            self.ours(conv, CALL_NOW_OR_LATER)
+            self.lead_says(conv, "now")
+        self.assertTrue(CalendarEvent.objects.get(conversation=conv).urgent)
+        self.lead_says(conv, "actually can you call me in 20 min instead")
+        event = CalendarEvent.objects.get(conversation=conv)
+        self.assertFalse(event.urgent)                                   # a normal booked call: no ringing, no banner
+        self.assertEqual(event.start_at, _relative_moment(timezone.now(), timedelta(minutes=20)))
+
+
+class RelativeTimesAtNightTests(ClockTestCase):
+    start = datetime(2027, 1, 6, 0, 35, tzinfo=LA)
+
+    def test_in_2_hours_at_night_suggests_the_morning_not_the_afternoon(self):
+        conv = self.conv("CA")
+        reply = self.lead_says(conv, "call me in 2 hours", reply="Sure!", needs_human=True,
+                               reason="Wants a call - best time: in 2 hours")
+        self.assertFalse(CalendarEvent.objects.filter(conversation=conv).exists())
+        self.assertIn("?", reply)
+        self.assertNotIn("2:35 PM", reply)                               # what it used to suggest
+        proposal = datetime.fromisoformat(self.last_output(conv)["call_proposal"]).astimezone(LA)
+        self.assertEqual(proposal.date(), self.start.date())
+        self.assertLess(proposal.hour, 12)                               # the morning opening
+
+
+class TestNumbersTests(ClockTestCase):
+    """TEST_NUMBERS (local only): texts from your own phone get no time limits; nobody else's do."""
+    start = datetime(2027, 1, 6, 0, 35, tzinfo=LA)            # night in California
+
+    def test_only_the_test_number_skips_the_time_limits(self):
+        mine, theirs = self.conv("CA"), self.conv("CA")
+        with override_settings(TEST_NUMBERS=["+1 (650) 555-" + mine.contact.phone[-4:]]):   # any formatting
+            self.ours(mine, CALL_NOW_OR_LATER)
+            self.lead_says(mine, "in 20 minutes")
+            self.ours(theirs, CALL_NOW_OR_LATER)
+            reply = self.lead_says(theirs, "in 20 minutes")
+            ringing = self.conv("CA")
+            with override_settings(TEST_NUMBERS=[ringing.contact.phone]):
+                self.ours(ringing, CALL_NOW_OR_LATER)
+                self.lead_says(ringing, "now", webhook=True)
+        self.assertEqual(CalendarEvent.objects.get(conversation=mine).start_at, self.start + timedelta(minutes=20))
+        self.assertFalse(CalendarEvent.objects.filter(conversation=theirs).exists())     # real rules: 1 AM
+        self.assertIn("?", reply)
+        self.assertTrue(CalendarEvent.objects.get(conversation=ringing).urgent)          # "now" rings at night
+        from core.testmode import time_limits_off
+        self.assertFalse(time_limits_off())                                              # nothing left switched on
+
+
+class MissedCallTests(ClockTestCase):
+    def booked(self, minutes_ago, **extra):
+        conv = self.conv("CA", assigned=self.agent)
+        event, _ = calls.book_call(contact=conv.contact, user=self.agent, conversation=conv,
+                                   start=timezone.now() - timedelta(minutes=minutes_ago))
+        if extra:
+            CalendarEvent.objects.filter(pk=event.pk).update(**extra)
+            event.refresh_from_db()
+        return conv, event
+
+    def missed_alerts(self):
+        return [(uid, p["reminder"]) for uid, p in self.sent
+                if p.get("event") == "call_reminder" and p["reminder"]["stage"] == "missed"]
+
+    def test_owners_and_admins_hear_10_minutes_after_the_time(self):
+        conv, event = self.booked(minutes_ago=5)
+        self.assertEqual(calls.escalate_missed_calls(), 0)               # not yet
+        conv, event = self.booked(minutes_ago=11)
+        send_due_reminders()                                             # the worker's loop runs it
+        [(uid, alert)] = self.missed_alerts()
+        self.assertEqual(uid, self.owner.id)
+        self.assertIn("nobody has marked it as called", alert["body"])
+        self.assertEqual(alert["event_id"], event.id)
+        self.assertTrue(Message.objects.filter(conversation=conv, sender_type=Message.SenderType.SYSTEM,
+                                               body__contains="as called 10 minutes after its time").exists())
+        self.assertEqual(calls.escalate_missed_calls(), 0)               # once per call
+
+    def test_a_call_marked_called_completed_or_old_is_left_alone(self):
+        self.booked(minutes_ago=15, answered_at=timezone.now())
+        self.booked(minutes_ago=15, status=CalendarEvent.Status.COMPLETED)
+        self.booked(minutes_ago=15, status=CalendarEvent.Status.MISSED)
+        self.booked(minutes_ago=120)                                     # long past: not dug up later
+        self.booked(minutes_ago=15, urgent=True)                         # "call me now" has its own alert
+        self.assertEqual(calls.escalate_missed_calls(), 0)
+
+    def test_mark_called_button(self):
+        conv, event = self.booked(minutes_ago=2)
+        url = f"/calendar/calls/{event.id}/called/"
+        self.client.force_login(self.agent2)
+        self.assertEqual(self.client.post(url).status_code, 409)         # someone else's call
+        self.client.force_login(self.agent)
+        r = self.client.post(url)
+        self.assertEqual((r.status_code, r.json()["phone"]), (200, conv.contact.phone))
+        self.assertEqual(self.client.post(url).status_code, 200)         # a second click is fine
+        event.refresh_from_db()
+        self.assertIsNotNone(event.answered_at)
+        self.assertEqual(Message.objects.filter(conversation=conv, body__contains="is calling the lead").count(), 1)
+        self.set_clock(timezone.now() + timedelta(minutes=10))
+        self.assertEqual(calls.escalate_missed_calls(), 0)
+
+    def test_an_owner_can_take_it_over_after_the_alert(self):
+        conv, event = self.booked(minutes_ago=11)
+        calls.escalate_missed_calls()
+        self.client.force_login(self.owner)
+        self.assertEqual(self.client.post(f"/calendar/calls/{event.id}/called/").status_code, 200)
+        event.refresh_from_db()
+        self.assertEqual(event.user, self.owner)
+
+    def test_another_workspace_cant_mark_it(self):
+        from core.models import Organization, User
+        other = Organization.objects.create(name="Other", slug="other-calls")
+        outsider = User.objects.create_user(email="x@other.test", password="pw-123456789", organization=other,
+                                            role=User.Role.OWNER)
+        _, event = self.booked(minutes_ago=2)
+        self.client.force_login(outsider)
+        self.assertEqual(self.client.post(f"/calendar/calls/{event.id}/called/").status_code, 404)
+
+    def test_moving_a_call_starts_its_called_mark_over(self):
+        conv, event = self.booked(minutes_ago=11, answered_at=timezone.now(), escalated_at=timezone.now())
+        calls.book_call(contact=conv.contact, user=self.agent, conversation=conv, event=event,
+                        start=timezone.now() + timedelta(hours=1))
+        event.refresh_from_db()
+        self.assertEqual((event.answered_at, event.escalated_at), (None, None))
+
+    def test_the_chat_banner_has_the_button(self):
+        conv, event = self.booked(minutes_ago=-30)                       # in 30 minutes
+        self.client.force_login(self.agent)
+        page = self.client.get(f"/inbox/{conv.id}/").content.decode()
+        self.assertIn(f'data-upcoming-call-event="{event.id}"', page)
+        self.assertIn("✓ Mark called", page)
+        CalendarEvent.objects.filter(pk=event.pk).update(answered_at=timezone.now())
+        self.assertIn("✓ Called</button>", self.client.get(f"/inbox/{conv.id}/").content.decode())
