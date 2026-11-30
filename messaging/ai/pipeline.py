@@ -933,6 +933,9 @@ def _plan_call(client, conversation, trigger_message, parsed_data, read_memo=Non
         return None
     if _wants_call_now(text):
         return _call_now_plan(conversation, org, lead_tz, text, trigger_message.id)   # no time to read: now
+    delay = _relative_delay(text)
+    if delay is not None:
+        return _relative_plan(conversation, org, lead_tz, text, delay)              # "in 20 min": now + 20 min
     if pending is not None and _AFFIRM_RE.match(text) and not (
             re.search(r"\d", text) or _DAY_CUE_RE.search(text) or _AM_PM_CUE_RE.search(text)):
         # A plain "yes" to the time we suggested: book exactly that (no need for the model to read anything)
@@ -2227,7 +2230,9 @@ def _process_ai_job(job: AIJob) -> AIReply | None:
         elif call_plan and call_plan["action"] == "book":
             # The reply must confirm the booked day and time, not ask about it again. "Call me now" booked a few
             # minutes out may just say "shortly", but a next open slot hours away (TODAY at night -> 9 AM) must be said.
-            calling_soon = call_plan["how"] == "asap" and call_plan["moment"] <= timezone.now() + timedelta(minutes=45)
+            # ...but never "right now" when nobody was rung: that's only true for a "call me now" (how == "now")
+            calling_soon = (call_plan["how"] == "asap" and call_plan["moment"] <= timezone.now() + timedelta(minutes=45)
+                            and not re.search(r"\b(right\s+)?now\b", reply_body or "", re.I))
             if call_plan["how"] == "now" and call_plan.get("repeat"):
                 existing_call = call_plan.get("existing")
                 reply_body = ("Sorry for the wait! Our agent is trying to reach you now. Please keep your phone close."

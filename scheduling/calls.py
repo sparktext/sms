@@ -931,6 +931,7 @@ def hot_lead_for(event, viewer, now=None) -> dict:
         "chat_url": f"/inbox/{event.conversation_id}/" if event.conversation_id else "",
         "waiting_seconds": max(0, int((now - event.start_at).total_seconds())),
         "asked_at_ms": int(event.start_at.timestamp() * 1000),       # a hot lead's call starts when they asked
+        "show_until_ms": int((event.start_at + URGENT_SHOW_FOR).timestamp() * 1000),   # an open page hides it then
         "ring_key": int((event.last_asked_at or event.start_at).timestamp() * 1000),   # a new ask rings again
         "asks": max(1, event.asks or 0),
         "ring": viewer.id in targets,
@@ -1011,30 +1012,6 @@ def register_repeat_ask(event, message_id, now=None) -> None:
     refresh_urgent(event.organization)
 
 
-def escalate_hot_leads(now=None) -> int:
-    """Owners/admins hear about a hot lead nobody has called 10 minutes after it asked. Returns how many."""
-    now = now or timezone.now()
-    updated = CalendarEvent.objects.filter(pk=event.pk).exclude(last_ask_message_id=message_id).update(
-        asks=models.F("asks") + 1, last_asked_at=now, last_ask_message_id=message_id,
-        answered_at=None, ignored_by=[], updated_at=now)
-    if not updated:
-        return                                          # this text was already counted
-    event.refresh_from_db()
-    who = "the team" if event.user_id is None else (event.user.first_name or event.user.email)
-    nth = {2: "2nd", 3: "3rd"}.get(event.asks, f"{event.asks}th")
-    if event.conversation_id:
-        post_chat_note(event.conversation, f"🔥 They asked again for a call right now ({nth} time). "
-                                           f"Ringing {who} again.")
-    from core import slack
-    slack.notify(event.organization, "hot_lead",
-                 f"🔥 {contact_name(event.contact) if event.contact_id else event.title} asked AGAIN for a call "
-                 f"right now ({nth} time)", [event.contact.phone if event.contact_id else ""],
-                 event_url(event), "Open the chat")
-    if event.asks >= ESCALATE_ON_ASK and event.escalated_at is None:
-        _escalate(event, now)
-    refresh_urgent(event.organization)
-
-
 MISSED_CALL_AFTER = timedelta(minutes=10)     # a booked call nobody marked as called by then: owners/admins are told
 MISSED_CALL_LOOKBACK = timedelta(minutes=60)  # only calls this recent (not old ones, e.g. after the worker was down)
 
@@ -1051,6 +1028,38 @@ def escalate_missed_calls(now=None) -> int:
                                         escalated_at__isnull=True, start_at__lte=now - MISSED_CALL_AFTER,
                                         start_at__gte=now - MISSED_CALL_LOOKBACK)
            .select_related("organization", "contact", "user", "conversation"))
+    told = 0
+    for event in due:
+        if not CalendarEvent.objects.filter(pk=event.pk, escalated_at__isnull=True).update(escalated_at=now):
+            continue                                   # another worker got it first
+        event.escalated_at = now
+        for boss in _bosses(event.organization):
+            try:
+                broadcast_user_event(boss.id, {"event": "call_reminder",
+                                               "reminder": call_notification(event, "missed", now, recipient=boss)})
+            except Exception as exc:
+                logger.warning("Couldn't alert %s about missed call %s: %s", boss.id, event.id, exc)
+        lead_tz = lead_timezone(event.contact, event.organization)
+        due_at = fmt_time(event.start_at.astimezone(ZoneInfo(lead_tz)))
+        if event.conversation_id:
+            post_chat_note(event.conversation, f"⚠️ Nobody marked the {due_at} call (lead's time) with "
+                                               f"{caller_name(event)} as called 10 minutes after its time. Owners "
+                                               "and admins were alerted.")
+        slack.notify(event.organization, "call_missed",
+                     f"⚠️ Booked call not made: {contact_name(event.contact)}",
+                     [*_slack_call_lines(event), f"With {caller_name(event)} · nobody marked it as called"],
+                     event_url(event), "Open the chat")
+        told += 1
+    return told
+
+
+def escalate_hot_leads(now=None) -> int:
+    """Owners/admins hear about a hot lead nobody has called 10 minutes after it asked. Returns how many."""
+    now = now or timezone.now()
+    due = (CalendarEvent.objects.filter(urgent=True, answered_at__isnull=True, escalated_at__isnull=True,
+                                        status=CalendarEvent.Status.SCHEDULED, start_at__lte=now - URGENT_ESCALATE,
+                                        start_at__gte=now - URGENT_SHOW_FOR)
+           .select_related("organization", "contact", "user"))
     told = 0
     for event in due:
         if _escalate(event, now):
