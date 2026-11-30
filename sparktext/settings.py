@@ -180,10 +180,6 @@ TESTING = "test" in sys.argv[1:2] or "pytest" in sys.modules
 # Local test mode (core/testmode.py): TEST_IGNORE_TIME_LIMITS=1 turns off call hours, closed days, the legal calling
 # window and campaign texting hours. Only with DEBUG=True and never under tests: it can't be on in production.
 TEST_IGNORE_TIME_LIMITS = bool(DEBUG) and not TESTING and env.bool("TEST_IGNORE_TIME_LIMITS", default=False)
-# TEST_NUMBERS=+15551234567,...: the same, but only for texts from those numbers (every other lead and every campaign
-# keeps the real rules). Same guard: local only.
-TEST_NUMBERS = ([n.strip() for n in env.list("TEST_NUMBERS", default=[]) if n.strip()]
-                if bool(DEBUG) and not TESTING else [])
 if TESTING:
     CHANNEL_LAYERS = {
         "default": {
