@@ -2558,6 +2558,10 @@
   function selectConversation(convId, url, pushState = true) {
     if (!convId) return;
     const numId = parseInt(convId, 10);
+    // The pane only ever shows a chat: any other link (calendar, contact...) would load a whole page into it
+    try {
+      if (!/^\/inbox\/\d+\/?$/.test(new URL(url, window.location.origin).pathname)) url = `/inbox/${numId}/`;
+    } catch (e) { url = `/inbox/${numId}/`; }
     explicitlyMarkedUnreadConvId = null;
     currentConvId = numId;
     window.currentConvId = numId;

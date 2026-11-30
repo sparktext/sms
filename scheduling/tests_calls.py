@@ -22,6 +22,7 @@ LA, NY = ZoneInfo("America/Los_Angeles"), ZoneInfo("America/New_York")
 
 
 @override_settings(MESSAGING_PROVIDER="fake", AI_CLIENT="fake")   # never real texts or Gemma in tests
+
 class Base(TestCase):
     def setUp(self):
         FakeAIClient.reset()
@@ -137,6 +138,15 @@ class GemmaBooksCallTests(Base):
         super().setUp()
         AIAssistantConfig.objects.create(organization=self.org, business_name="Pacific Test",
                                          mode=AIAssistantConfig.Mode.AUTO)
+        # Whether an agent can call right now decides what a plain "yes" gets: pinned (nobody can) so these tests
+        # don't depend on the time of day; a test that needs an agent free says so (agent_free)
+        patcher = patch("scheduling.calls.can_call_now", return_value=(False, "our agents aren't available to call "
+                                                                             "right now"))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def agent_free(self):
+        return patch("scheduling.calls.can_call_now", return_value=(True, ""))
 
     def tomorrow(self, tz=LA):
         return (timezone.now().astimezone(tz) + timedelta(days=1)).date()
@@ -211,6 +221,49 @@ class GemmaBooksCallTests(Base):
     def last_ai_text(self, conv):
         return Message.objects.filter(conversation=conv, sender_type=Message.SenderType.AI).order_by(
             "-created_at").values_list("body", flat=True).first()
+
+    @staticmethod
+    def gemma_calls():
+        """What Gemma was asked this run: 'read' (when's the call?) and 'reply' (writing an SMS) calls."""
+        kinds = []
+        for call in FakeAIClient.calls:
+            props = (call["schema"] or {}).get("properties") or {}
+            kinds.append("read" if "wants_call" in props else "reply" if "intent" in props else "other")
+        return kinds
+
+    def test_the_reply_is_written_for_the_booked_call_in_one_go(self):
+        """The call is decided before Gemma writes, so its one reply already confirms the booked time: one time
+        reading + one reply, no rewrite (it used to be reply, read, then a rewrite)."""
+        conv = self.conv("CA")
+        day = self.tomorrow()
+        self.run_ai(conv, "can you call me tomorrow at 9am", "Perfect, you're all set for a call at 9 AM tomorrow!",
+                    read={"date": day.isoformat(), "time": "09:00", "their_words": "tomorrow at 9am"})
+        self.assertEqual([k for k in self.gemma_calls() if k != "other"], ["read", "reply"])
+        reply_call = [c for c in FakeAIClient.calls if "intent" in ((c["schema"] or {}).get("properties") or {})][0]
+        self.assertIn("THIS TURN", reply_call["system_prompt"])
+        self.assertIn("The call is now booked for", reply_call["system_prompt"])
+        self.assertEqual(self.last_ai_text(conv), "Perfect, you're all set for a call at 9 AM tomorrow!")
+        self.assertEqual(CalendarEvent.objects.get(conversation=conv).start_at,
+                         datetime.combine(day, datetime.min.time().replace(hour=9), tzinfo=LA))
+
+    def test_a_reply_that_misses_the_plan_is_still_corrected(self):
+        """Safety net kept: if the one reply doesn't confirm the booked time, it's rewritten as before."""
+        conv = self.conv("CA")
+        day = self.tomorrow()
+        self.run_ai(conv, "can you call me tomorrow at 9am", "Sure thing!",
+                    read={"date": day.isoformat(), "time": "09:00", "their_words": "tomorrow at 9am"})
+        self.assertEqual([k for k in self.gemma_calls() if k != "other"], ["read", "reply", "reply"])
+        self.assertIn("9 AM", self.last_ai_text(conv))
+
+    def test_a_plain_yes_to_our_call_offer_needs_no_time_reading(self):
+        """'yes' to "Want an agent to call you?" names no time: what to ask is decided without asking Gemma to read
+        anything, and the reply is written for it in the same call."""
+        conv = self.conv("CA")
+        with self.agent_free():
+            self.run_ai(conv, "yes", "Great! Want our agent to call you now, or is another time better?")
+        self.assertNotIn("read", self.gemma_calls())
+        self.assertEqual(self.gemma_calls().count("reply"), 1)
+        self.assertFalse(CalendarEvent.objects.filter(conversation=conv).exists())
 
     def test_unclear_11_is_checked_with_the_lead_before_booking(self):
         conv = self.conv("CA")
@@ -330,15 +383,32 @@ class GemmaBooksCallTests(Base):
     def soon(self, minutes=20):
         return (timezone.now() + timedelta(minutes=minutes)).replace(second=0, microsecond=0)
 
-    def test_yes_without_a_time_books_when_an_agent_can_call_soon(self):
+    def test_yes_when_an_agent_can_call_asks_now_or_later(self):
+        # Live: "yes" booked the next slot 15 minutes out without ringing anyone, and Gemma said "an agent will call
+        # you right now". Now: "now, or another time?"; "now" rings the team.
         conv = self.conv("CA")
-        slot = self.soon()
-        with patch("scheduling.calls.next_call_slot", return_value=slot),                 patch("scheduling.calls.can_call_at", return_value=True):
-            self.run_ai(conv, "yes", "Great, an agent will call you shortly!", read={},
+        with self.agent_free():
+            self.run_ai(conv, "yes", "Great, an agent will call you right now!", read={},
                         reason="Wants a call - best time: not given")
+            self.assertFalse(CalendarEvent.objects.filter(conversation=conv).exists())     # nothing booked yet
+            self.assertEqual(self.last_ai_text(conv), "Great! Want our agent to call you now, or is another time better?")
+            self.assertEqual(conv.status, Conversation.Status.OPEN)                        # handed off with the answer
+            self.run_ai(conv, "now", "Great!")
         event = CalendarEvent.objects.get(conversation=conv)
-        self.assertEqual(event.start_at, slot)
-        self.assertIn("didn't give a time", event.notes)
+        self.assertTrue(event.urgent)                                                      # the team's screens ring
+        self.assertEqual(conv.status, Conversation.Status.NEEDS_HUMAN)
+
+    def test_yes_with_a_call_already_booked_names_its_real_time(self):
+        # Live: a second "yes" while a call was booked for 3:15 AM got "an agent will call you right now"
+        conv = self.conv("CA")
+        at = datetime.combine(self.tomorrow(), datetime.min.time().replace(hour=15), tzinfo=LA)
+        calls.book_call(contact=conv.contact, user=self.agent, conversation=conv, start=at)
+        self.run_ai(conv, "yes", "Awesome! An agent will call you right now to check for a better rate.",
+                    reason="Customer wants a call for a better rate")
+        reply = self.last_ai_text(conv)
+        self.assertIn("3 PM tomorrow", reply)
+        self.assertNotIn("right now", reply)
+        self.assertEqual(CalendarEvent.objects.filter(conversation=conv).count(), 1)       # nothing new booked
 
     def test_yes_at_night_suggests_the_time_instead_of_booking_it(self):
         # Live: "ok" at 1 AM booked 9 AM without asking. Now Gemma suggests 9 AM and lets them pick.
@@ -350,7 +420,7 @@ class GemmaBooksCallTests(Base):
         self.assertFalse(CalendarEvent.objects.filter(conversation=conv).exists())     # nothing booked yet
         reply = self.last_ai_text(conv)
         self.assertIn("9 AM tomorrow", reply)
-        self.assertIn("better time", reply)
+        self.assertIn("another time", reply)
         self.assertIn("?", reply)
         self.assertEqual(conv.status, Conversation.Status.OPEN)                       # not handed off yet
         # their "yes" books exactly the suggested time
@@ -369,13 +439,15 @@ class GemmaBooksCallTests(Base):
         self.assertEqual(event.start_at.astimezone(LA).date(), self.tomorrow())    # same day as suggested
 
     def test_yes_read_as_their_words_is_not_a_vague_time(self):
-        # Live: the time reader returned their_words "YES", which looked like a vague time -> only a note
+        # Live: the time reader returned their_words "YES", which looked like a vague time -> only a note. A plain
+        # "YES" isn't read at all now: it gets "now, or another time?"
         conv = self.conv("CA")
-        with patch("scheduling.calls.next_call_slot", return_value=self.soon()),                 patch("scheduling.calls.can_call_at", return_value=True):
+        with self.agent_free():
             self.run_ai(conv, "YES", "Awesome! What time works best?", read={"their_words": "YES"},
                         reason="Wants a call - best time: not given")
-        self.assertTrue(CalendarEvent.objects.filter(conversation=conv).exists())
         self.assertFalse(any("couldn't be pinned" in n for n in self.call_notes(conv)))
+        self.assertNotIn("read", self.gemma_calls())
+        self.assertIn("call you now", self.last_ai_text(conv))
 
     def test_a_written_date_wins_when_the_reader_drops_it(self):
         # Live: "call me march 15 at 10am" was read without the date and booked for 10 AM today
@@ -433,13 +505,13 @@ class GemmaBooksCallTests(Base):
         self.assertNotIn("ZIP", reply)
         self.assertFalse(CalendarEvent.objects.filter(conversation=conv).exists())
         conv2 = self.conv("CA")
-        slot = self.soon()
-        with patch("scheduling.calls.next_call_slot", return_value=slot),                 patch("scheduling.calls.can_call_at", return_value=True):                # daytime: booked right away
+        with self.agent_free():                                                    # daytime: now, or another time?
             self.campaign_reply(conv2, offer, "YES", "Awesome! To get started, what can we help you with today?")
-        event = CalendarEvent.objects.get(conversation=conv2)
-        self.assertEqual((event.start_at, event.user), (slot, self.agent))
-        self.assertNotIn("ZIP", self.last_ai_text(conv2))
-        self.assertEqual(conv2.status, Conversation.Status.NEEDS_HUMAN)
+        reply = self.last_ai_text(conv2)
+        self.assertIn("call you now", reply)
+        self.assertNotIn("ZIP", reply)
+        self.assertFalse(CalendarEvent.objects.filter(conversation=conv2).exists())
+        self.assertEqual(conv2.status, Conversation.Status.OPEN)
 
     def test_ok_to_a_statement_about_an_agent_books_nothing(self):
         conv = self.conv("CA")
@@ -960,8 +1032,7 @@ class WeekendDayChatTests(Base):
             Message.objects.create(organization=self.org, conversation=conv, direction=Message.Direction.OUTBOUND,
                                    sender_type=Message.SenderType.AI, status=Message.Status.DELIVERED, body=ours)
         msg = Message.objects.create(organization=self.org, conversation=conv, direction=Message.Direction.INBOUND,
-                                     sender_type=Message.SenderType.CUSTOMER, body=theirs,
-                                     status=Message.Status.RECEIVED)
+                                     sender_type=Message.SenderType.CUSTOMER, body=theirs, status=Message.Status.RECEIVED)
         FakeAIClient.push_response({"reply": reply, "intent": "answer", "collected": {}, "needs_human": True,
                                     "handoff_reason": reason, "checks": {}})
         if read is not None:
@@ -1099,3 +1170,53 @@ class CallableInsteadTests(Base):
                          datetime(2027, 1, 5, 17, 30, tzinfo=LA))                       # today, still ahead
         evening = datetime(2027, 1, 5, 17, 50, tzinfo=LA)                               # today's last slot is gone
         self.assertEqual(calls.callable_instead(self.at(5, 20), tz, self.org, evening), self.at(6, 9))
+
+
+@override_settings(MESSAGING_PROVIDER="fake", AI_CLIENT="fake")
+class YesToOurSuggestedTimeTests(Base):
+    """Live chat (Nov 30): we suggested 7:25 AM, the lead said "yepp", Gemma said "You're all set for 7:25 AM", but
+    "yepp" wasn't read as a yes, so nothing was booked and the call stayed at 6:13."""
+
+    def setUp(self):
+        super().setUp()
+        AIAssistantConfig.objects.create(organization=self.org, business_name="Pacific Test",
+                                         mode=AIAssistantConfig.Mode.AUTO)
+        self.org.call_days = [0, 1, 2, 3, 4]
+        self.org.call_start, self.org.call_end = time_cls(9, 0), time_cls(18, 0)
+        self.org.save()
+
+    today, next_weekday, say, proposal = (WeekendDayChatTests.today, WeekendDayChatTests.next_weekday,
+                                          WeekendDayChatTests.say, WeekendDayChatTests.proposal)
+
+    def suggest_monday(self):
+        conv = self.conv("CA")
+        sat = self.next_weekday(5)
+        self.say(conv, None, "can they call me saturday 11 am", "Sure, Saturday at 11!",
+                 read={"date": sat.isoformat(), "time": "11:00", "day_said": True, "am_pm_said": True,
+                       "their_words": "saturday 11 am"})
+        suggested = self.proposal(conv)
+        self.assertIsNotNone(suggested)
+        self.assertFalse(CalendarEvent.objects.filter(conversation=conv).exists())
+        return conv, suggested
+
+    def test_yes_the_way_people_text_it(self):
+        from messaging.ai.pipeline import _AFFIRM_RE
+        for said in ("yepp", "yesss", "Yess!", "yeahh", "yup", "okayy", "okk", "kk", "sureee", "👍", "alright",
+                     "cool", "for sure", "of course", "yes please", "ya"):
+            self.assertTrue(_AFFIRM_RE.match(said), said)
+        for said in ("no", "nope", "not yet", "yesterday", "yall", "kinda", "goodbye", "maybe later"):
+            self.assertFalse(_AFFIRM_RE.match(said), said)
+
+    def test_yepp_books_the_time_we_suggested(self):
+        conv, suggested = self.suggest_monday()
+        self.say(conv, None, "yepp", "Awesome, see you then!")
+        self.assertEqual(CalendarEvent.objects.get(conversation=conv).start_at, suggested)
+
+    def test_a_booked_claim_without_a_booking_asks_again(self):
+        conv, suggested = self.suggest_monday()
+        reply = self.say(conv, None, "defo", "Awesome! You're all set for a call at 11 AM on Monday. Talk soon!",
+                         read={"wants_call": False})
+        self.assertFalse(CalendarEvent.objects.filter(conversation=conv).exists())
+        self.assertEqual(reply, f"Just to confirm, is {calls.proposal_text(suggested, 'America/Los_Angeles')} good "
+                                "for you?")
+        self.assertEqual(self.proposal(conv), suggested)                 # still waiting for their yes

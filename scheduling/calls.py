@@ -544,7 +544,7 @@ def book_call(*, contact, user, start, conversation=None, source=CalendarEvent.S
     event.reminder_minutes = reminder_minutes
     if notes:
         event.notes = (f"{event.notes}\n\n{notes}" if event.notes and not created else notes)[:5000]
-    event.reset_reminders()
+    event.reset_for_new_time()
     event.save()
     return event, created
 
@@ -570,6 +570,7 @@ STAGE_TITLES = {
     "pool": "📅 New call to claim",
     "assigned": "📅 Call assigned to you",
     "escalated": "🔥 Hot lead still waiting",
+    "missed": "⚠️ Booked call not made",
 }
 
 
@@ -596,6 +597,10 @@ def call_notification(event, stage: str, now=None, recipient=None) -> dict:
     elif stage == "escalated":
         waited = max(1, round(((now or timezone.now()) - event.start_at).total_seconds() / 60))
         body = f"{who} asked for a call right now {waited} min ago and nobody has called yet"
+    elif stage == "missed":
+        late = max(1, round(((now or timezone.now()) - event.start_at).total_seconds() / 60))
+        body = (f"{who} was due at {fmt_time(local)} ({late} min ago) with {caller_name(event)}, and nobody has "
+                "marked it as called")
     else:
         by = "Gemma booked" if event.source == CalendarEvent.Source.AI else "Booked"
         body = f"{by}: {who} {when}"
@@ -701,6 +706,7 @@ def upcoming_call_banner(conversation, viewer):
         "text": f"{describe_when(event.start_at, user_timezone(viewer))} (your time) with {caller_name(event)}",
         "lead_time": lead_time_line(event.start_at, lead_tz),
         "by_ai": event.source == CalendarEvent.Source.AI,
+        "called": event.answered_at is not None,                  # someone clicked ✓ Called
     }
 
 
@@ -857,6 +863,19 @@ def can_call_now(org, lead_tz: str, now=None):
     return True, ""
 
 
+def call_options(conversation, now=None) -> dict:
+    """What we can offer a lead who needs an agent: the call already booked (if any), whether an agent can call
+    right now, and otherwise the next open time (working hours, work days, closed days and full slots counted).
+    Times are for the lead's own time zone."""
+    now = now or timezone.now()
+    org = conversation.organization
+    lead_tz = lead_timezone(conversation.contact, org)
+    booked = upcoming_call(conversation=conversation) if conversation.pk else None
+    can_now, why = can_call_now(org, lead_tz, now)
+    return {"lead_tz": lead_tz, "booked": booked, "can_now": can_now, "why": why, "now": now,
+            "next": None if can_now else next_call_slot(now, lead_tz, org)}
+
+
 def _bosses(org):
     from core.models import User
     return list(User.objects.filter(organization=org, is_active=True, role__in=[User.Role.OWNER, User.Role.ADMIN]))
@@ -912,6 +931,7 @@ def hot_lead_for(event, viewer, now=None) -> dict:
         "chat_url": f"/inbox/{event.conversation_id}/" if event.conversation_id else "",
         "waiting_seconds": max(0, int((now - event.start_at).total_seconds())),
         "asked_at_ms": int(event.start_at.timestamp() * 1000),       # a hot lead's call starts when they asked
+        "show_until_ms": int((event.start_at + URGENT_SHOW_FOR).timestamp() * 1000),   # an open page hides it then
         "ring_key": int((event.last_asked_at or event.start_at).timestamp() * 1000),   # a new ask rings again
         "asks": max(1, event.asks or 0),
         "ring": viewer.id in targets,
@@ -990,6 +1010,47 @@ def register_repeat_ask(event, message_id, now=None) -> None:
     if event.asks >= ESCALATE_ON_ASK and event.escalated_at is None:
         _escalate(event, now)
     refresh_urgent(event.organization)
+
+
+MISSED_CALL_AFTER = timedelta(minutes=10)     # a booked call nobody marked as called by then: owners/admins are told
+MISSED_CALL_LOOKBACK = timedelta(minutes=60)  # only calls this recent (not old ones, e.g. after the worker was down)
+
+
+def escalate_missed_calls(now=None) -> int:
+    """Owners/admins hear about a booked call (not a "call me now": those have their own alert) that nobody marked
+    as called 10 minutes after its time: Called on the alert or in the chat, or Completed / Missed in the calendar.
+    Once per call. Returns how many."""
+    from core import slack
+    from messaging.ws_broadcast import broadcast_user_event
+    now = now or timezone.now()
+    due = (CalendarEvent.objects.filter(kind=CalendarEvent.Kind.CALL, urgent=False, contact__isnull=False,
+                                        status=CalendarEvent.Status.SCHEDULED, answered_at__isnull=True,
+                                        escalated_at__isnull=True, start_at__lte=now - MISSED_CALL_AFTER,
+                                        start_at__gte=now - MISSED_CALL_LOOKBACK)
+           .select_related("organization", "contact", "user", "conversation"))
+    told = 0
+    for event in due:
+        if not CalendarEvent.objects.filter(pk=event.pk, escalated_at__isnull=True).update(escalated_at=now):
+            continue                                   # another worker got it first
+        event.escalated_at = now
+        for boss in _bosses(event.organization):
+            try:
+                broadcast_user_event(boss.id, {"event": "call_reminder",
+                                               "reminder": call_notification(event, "missed", now, recipient=boss)})
+            except Exception as exc:
+                logger.warning("Couldn't alert %s about missed call %s: %s", boss.id, event.id, exc)
+        lead_tz = lead_timezone(event.contact, event.organization)
+        due_at = fmt_time(event.start_at.astimezone(ZoneInfo(lead_tz)))
+        if event.conversation_id:
+            post_chat_note(event.conversation, f"⚠️ Nobody marked the {due_at} call (lead's time) with "
+                                               f"{caller_name(event)} as called 10 minutes after its time. Owners "
+                                               "and admins were alerted.")
+        slack.notify(event.organization, "call_missed",
+                     f"⚠️ Booked call not made: {contact_name(event.contact)}",
+                     [*_slack_call_lines(event), f"With {caller_name(event)} · nobody marked it as called"],
+                     event_url(event), "Open the chat")
+        told += 1
+    return told
 
 
 def escalate_hot_leads(now=None) -> int:

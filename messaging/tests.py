@@ -284,6 +284,9 @@ class MessagingTests(TestCase):
 
     def test_provider_failure_and_21610_handling(self):
         """Provider failure -> message marked failed without crash. Error 21610 -> contact opted out with ledger entry."""
+        # The failure mode is class-level: switch it off afterwards, or every later test on the same test worker
+        # that sends a text fails with 21610 and opts its lead out (random failures in the call tests)
+        self.addCleanup(FakeProvider.reset)
         contact = Contact.objects.create(
             organization=self.org_a,
             phone="+16502537777",

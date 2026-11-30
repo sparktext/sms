@@ -237,6 +237,8 @@ class CampaignTemplate(models.Model):
         QUICK_REPLY = "quick_reply", _("Quick Replies")
         FOLLOW_UP = "follow_up", _("Lead Follow-up")
         TRANSACTIONAL = "transactional", _("Transactional & Reminders")
+        BIRTHDAY = "birthday", _("Birthday")
+        RENEWALS = "renewals", _("Renewals")
 
     organization = models.ForeignKey(
         "core.Organization",
@@ -307,3 +309,111 @@ class CampaignTemplate(models.Model):
 
 MessageTemplate = CampaignTemplate
 
+
+class Automation(models.Model):
+    """
+    Texts that go out by themselves every year on a date in each contact's record: the column you pick (a birthday,
+    a policy expiration, any date column, or a date on their quote request). It can send several texts for the same
+    date (its steps: e.g. 30 days before, 7 days before, on the day). Same rules as campaigns: opted-in contacts only,
+    quiet hours / state rules, a STOP line. Each text goes to a contact once per occasion (so once a year).
+    """
+
+    organization = models.ForeignKey("core.Organization", on_delete=models.CASCADE, related_name="automations")
+    name = models.CharField(max_length=150)
+    date_field = models.CharField(
+        max_length=100, help_text=_("The contact column with the date: a field key (e.g. birthdate), or "
+                                    "quote:<name> for a date on the lead's quote request"))
+    send_time = models.TimeField(help_text=_("When on the sending day, in the contact's own time"))
+    phone_number = models.ForeignKey(
+        "messaging.PhoneNumber", on_delete=models.SET_NULL, null=True, blank=True, related_name="automations",
+        help_text=_("Empty: the workspace's default number"))
+    lists = models.ManyToManyField(
+        "contacts.ContactList", blank=True, related_name="automations",
+        help_text=_("Only contacts in these lists (none: every opted-in contact)"))
+    stop_on_reply = models.BooleanField(
+        default=True, help_text=_("A contact who replies to one of its texts doesn't get the later ones (that year)"))
+    reply_instructions = models.TextField(
+        blank=True, default="",
+        help_text=_("How Gemma should handle a reply to these texts (e.g. after a birthday wish: thank them, don't "
+                    "pitch unless they ask)"))
+    is_active = models.BooleanField(default=False, help_text=_("Off: saved, but nothing is sent"))
+    last_scan_at = models.DateTimeField(null=True, blank=True)
+    created_by = models.ForeignKey(
+        "core.User", on_delete=models.SET_NULL, null=True, blank=True, related_name="automations_created")
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["id"]
+
+    def __str__(self):
+        return f"{self.name} ({self.date_field})"
+
+
+class AutomationStep(models.Model):
+    """One of an automation's texts: how many days before the date it goes out, and what it says."""
+
+    automation = models.ForeignKey(Automation, on_delete=models.CASCADE, related_name="steps")
+    days_before = models.PositiveSmallIntegerField(default=0, help_text=_("0 = on the date"))
+    message_template = models.TextField()
+
+    class Meta:
+        ordering = ["-days_before", "id"]                    # in the order they go out: 30, 7, then on the day
+        constraints = [
+            models.UniqueConstraint(fields=["automation", "days_before"], name="one_automation_step_per_day"),
+        ]
+
+    def __str__(self):
+        return f"{self.automation_id}: {self.label}"
+
+    @property
+    def label(self) -> str:
+        if not self.days_before:
+            return "On the date"
+        return f"{self.days_before} day{'s' if self.days_before != 1 else ''} before"
+
+
+class RealAutomationSends(models.Manager):
+    """Leaves out 🧪 test sends: they never count as sent, show in Activity or stop the real yearly text."""
+
+    def get_queryset(self):
+        return super().get_queryset().filter(is_test=False)
+
+
+class AutomationSend(models.Model):
+    """One automation text for one contact and one occasion (this year's birthday / renewal): never twice.
+    A 🧪 test from the automation form is kept too (is_test), only so Gemma knows what the test text was."""
+
+    class Status(models.TextChoices):
+        PENDING = "pending", _("Waiting for its time")
+        SENT = "sent", _("Sent")
+        SKIPPED = "skipped", _("Skipped")
+        FAILED = "failed", _("Failed")
+
+    automation = models.ForeignKey(Automation, on_delete=models.CASCADE, related_name="sends")
+    step = models.ForeignKey(AutomationStep, on_delete=models.CASCADE, related_name="sends")
+    contact = models.ForeignKey("contacts.Contact", on_delete=models.CASCADE, related_name="automation_sends")
+    occasion = models.DateField(help_text=_("This year's date (birthday, renewal...) this text is for"))
+    send_on = models.DateField(help_text=_("The day it goes out, in the contact's own time"))
+    status = models.CharField(max_length=10, choices=Status.choices, default=Status.PENDING)
+    skip_reason = models.CharField(max_length=255, blank=True, default="")
+    body = models.TextField(blank=True, default="")
+    message = models.ForeignKey("messaging.Message", on_delete=models.SET_NULL, null=True, blank=True, related_name="+")
+    sent_at = models.DateTimeField(null=True, blank=True)
+    is_test = models.BooleanField(default=False, help_text=_("A 🧪 test from the automation form, not a real send"))
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    objects = RealAutomationSends()
+    all_objects = models.Manager()
+
+    class Meta:
+        ordering = ["-created_at"]
+        base_manager_name = "all_objects"
+        constraints = [
+            models.UniqueConstraint(fields=["step", "contact", "occasion"], condition=models.Q(is_test=False),
+                                    name="one_automation_text_per_occasion"),
+        ]
+        indexes = [models.Index(fields=["status", "send_on"])]
+
+    def __str__(self):
+        return f"{self.step_id} -> {self.contact_id} for {self.occasion} ({self.status})"

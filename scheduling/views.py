@@ -488,6 +488,26 @@ def _hot_event(request, event_id):
 
 @login_required
 @require_POST
+def mark_call_made(request, event_id):
+    """✓ Called on a booked call (the call alert or the chat banner): it counts as made, so owners/admins aren't
+    alerted that it wasn't. A team call nobody has yet becomes yours; after that alert, an owner/admin can take it."""
+    from . import calls
+    org = request.user.organization
+    event = (CalendarEvent.objects.filter(id=event_id, organization=org, kind=CalendarEvent.Kind.CALL)
+             .select_related("user", "contact", "conversation", "organization").first() if org else None)
+    if not event:
+        return _error("That call wasn't found.", status=404)
+    phone = event.contact.phone if event.contact_id else ""
+    if event.answered_at and event.user_id == request.user.id:
+        return JsonResponse({"status": "success", "phone": phone})            # already marked (a second click)
+    ok, why = calls.answer_call(event, request.user)
+    if not ok:
+        return _error(why, status=409)
+    return JsonResponse({"status": "success", "phone": phone})
+
+
+@login_required
+@require_POST
 def answer_hot_lead(request, event_id):
     """Call: the hot lead is yours (if nobody has it yet) and the ringing stops for everyone."""
     from . import calls
@@ -599,7 +619,7 @@ def event_update(request, event_id):
     if err:
         return _error(err)
     if event.start_at != old_start:
-        event.reset_reminders()          # reminders go out again for the new time
+        event.reset_for_new_time()       # reminders (and a booked call's "called" mark) start over for the new time
     event.save()
     return JsonResponse({"status": "success", "event": _serialize(event, request.user, tz)})
 

@@ -308,6 +308,7 @@ class HotLeadTests(TeamCallTestCase):
         [lead] = self.hot(self.agent)
         self.assertTrue(lead["ring"])
         self.assertEqual(lead["asked_at_ms"], int(event.start_at.timestamp() * 1000))
+        self.assertEqual(lead["show_until_ms"] - lead["asked_at_ms"], 60 * 60 * 1000)    # open pages hide it then
         self.assertIn("server_now_ms", self.client.get("/calls/hot/").json())
         # then Gemma's reply goes out, and the call isn't booked twice or restarted
         self.run_pending_job(conv, "Sure, I'll get someone to call you right now!")

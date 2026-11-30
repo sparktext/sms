@@ -46,3 +46,14 @@ def normalize_phone(phone_input: str, default_region: str = None) -> str:
         )
 
     return phonenumbers.format_number(parsed, phonenumbers.PhoneNumberFormat.E164)
+
+
+def proper_name(value) -> str:
+    """A name typed all in lowercase or all in capitals, as people write it: "john" / "JOHN" -> "John",
+    "mary-jane o'neil" -> "Mary-Jane O'Neil". Names with their own capitals ("McDonald", "de la Cruz") stay as typed."""
+    text = " ".join(str(value or "").split())
+    if not text or not any(ch.isalpha() for ch in text) or not (text.islower() or text.isupper()):
+        return text
+    import re
+    titled = text.lower().title()
+    return re.sub(r"(?<=[A-Za-z])'S\b", "'s", titled)          # "john's" -> "John's", not "John'S"

@@ -18,6 +18,19 @@ from .models import Campaign, CampaignRecipient
 logger = logging.getLogger(__name__)
 
 
+def business_name_of(organization) -> str:
+    """The name texts use for {{ business_name }}: the AI Assistant's business name (what Gemma calls the business
+    too, so a text and Gemma's reply to it say the same name), else the workspace name."""
+    if organization is None:
+        return "SparkText"
+    config = getattr(organization, "ai_config", None)
+    if config is None and getattr(organization, "pk", None):
+        from messaging.models import AIAssistantConfig
+        config = AIAssistantConfig.objects.filter(organization=organization).first()
+    name = (getattr(config, "business_name", "") or "").strip()
+    return name or (organization.name or "").strip() or "SparkText"
+
+
 def render_campaign_message(
     template: str,
     contact: Contact,
@@ -31,10 +44,11 @@ def render_campaign_message(
       and any custom field (e.g. {{ stage }}).
     Ensures standard TCPA opt-out disclosure is present.
     """
-    first_name = contact.first_name.strip() if contact.first_name else ""
-    last_name = contact.last_name.strip() if contact.last_name else ""
+    from contacts.utils import proper_name
+    first_name = proper_name(contact.first_name)                  # "john" -> "John" (as typed if it has capitals)
+    last_name = proper_name(contact.last_name)
     full_name = f"{first_name} {last_name}".strip() or first_name or "Valued Customer"
-    business_name = organization.name.strip() if organization else "SparkText"
+    business_name = business_name_of(organization)
 
     context_vars = {
         "first_name": first_name or "there",
@@ -498,40 +512,67 @@ def check_and_dispatch_due_campaigns(organization: Organization = None, limit: i
 
 
 DEFAULT_CAMPAIGN_TEMPLATES: list[dict[str, Any]] = [
+    # The starter templates every account gets (the pilot agency's 12, word for word). Existing accounts got any
+    # they were missing from migration campaigns/0008: keep the two lists in step.
     {
-        "name": "Auto Insurance Annual Review",
-        "category": "marketing",
-        "body": "Hi {{ first_name }}, this is {{ business_name }}. Drivers in your area are saving an average of $450/year by reviewing their auto coverage. Reply YES to compare your rates today! Reply STOP to opt out.",
+        "name": 'Auto Insurance Annual Review',
+        "category": 'marketing',
+        "body": 'Hi {{ first_name }}, this is {{ business_name }}. Drivers in your area are saving an average of $450/year by reviewing their auto coverage. Reply YES to compare your rates today! Reply STOP to opt out.',
     },
     {
-        "name": "New Quote Request Follow-up",
-        "category": "follow_up",
-        "body": "Hi {{ first_name }}! Thanks for requesting a quote from {{ business_name }}. I am preparing your customized rate options right now. What time today works best for a quick 5-min review? Reply STOP to opt out.",
+        "name": 'Home & Auto Bundle Promotion',
+        "category": 'marketing',
+        "body": 'Exclusive VIP Deal: Hi {{ first_name }}, bundle your home and auto policies with {{ business_name }} this month to unlock up to 25% in multi-policy savings! Reply REVIEW to see your numbers. Reply STOP to opt out.',
     },
     {
-        "name": "Office Hours & Location",
-        "category": "quick_reply",
-        "body": "Our office is located at 475 El Camino Real, Suite 301, Millbrae, CA 94030. We are open Mon - Fri, 9:00 AM - 6:00 PM PST. Feel free to call us anytime!",
+        "name": 'Office Hours & Location',
+        "category": 'quick_reply',
+        "body": 'Our office is located at 475 El Camino Real, Suite 301, Millbrae, CA 94030. We are open Mon - Fri, 9:00 AM - 6:00 PM PST. Feel free to call us anytime!',
     },
     {
-        "name": "Consultation Appointment Reminder",
-        "category": "transactional",
-        "body": "Appointment Reminder: Hi {{ first_name }}, your insurance consultation with {{ business_name }} is set for tomorrow. Reply C to confirm or RESCHEDULE if you need to pick a new time. Reply STOP to opt out.",
+        "name": 'Quote In Progress Update',
+        "category": 'quick_reply',
+        "body": 'Thank you for your patience! A licensed agent from our team is reviewing your details to prepare your customized quotes and will message you shortly.',
     },
     {
-        "name": "Home & Auto Bundle Promotion",
-        "category": "marketing",
-        "body": "Exclusive VIP Deal: Hi {{ first_name }}, bundle your home and auto policies with {{ business_name }} this month to unlock up to 25% in multi-policy savings! Reply REVIEW to see your numbers. Reply STOP to opt out.",
+        "name": 'Quick Phone Call Invitation',
+        "category": 'quick_reply',
+        "body": 'Would you prefer a quick 5-minute phone call to go over the policy options and rates together? Let us know what time works best for you!',
     },
     {
-        "name": "Quote In Progress Update",
-        "category": "quick_reply",
-        "body": "Thank you for your patience! A licensed agent from our team is reviewing your details to prepare your customized quotes and will message you shortly.",
+        "name": 'Auto Quote 1 - Intro (call offer)',
+        "category": 'follow_up',
+        "body": "Hi {{ first_name }}, it's Emma, virtual assistant for Pacific Haven Insurance agency in Millbrae. Thanks for requesting an auto quote! Can an agent call for 5 min to check which discounts you qualify for? Reply YES or a good time. STOP to opt out.",
     },
     {
-        "name": "Quick Phone Call Invitation",
-        "category": "quick_reply",
-        "body": "Would you prefer a quick 5-minute phone call to go over the policy options and rates together? Let us know what time works best for you!",
+        "name": 'Auto Quote 2 - Follow-up (today or tomorrow)',
+        "category": 'follow_up',
+        "body": 'Hi {{ first_name }}, Emma (virtual assistant) from Pacific Haven, your local Allstate agency. Following up on your auto insurance inquiry. An agent can check which discounts you may qualify for in a quick call. Today or tomorrow? Reply TODAY or TOMORROW. STOP to opt out.',
+    },
+    {
+        "name": 'Auto Quote 3 - Re-engage older lead',
+        "category": 'follow_up',
+        "body": "Hi {{ first_name }}, Emma (virtual assistant) from Pacific Haven, your local Allstate agency. You asked about auto insurance a while back. Many drivers find discounts they didn't know about. Want an agent to check yours? Reply YES. STOP to opt out.",
+    },
+    {
+        "name": 'Birthday Wishes',
+        "category": 'birthday',
+        "body": 'Happy birthday, {{ first_name }}! Wishing you a wonderful year ahead from all of us at {{ business_name }}.',
+    },
+    {
+        "name": 'Policy Renewal - 30 Days Before',
+        "category": 'renewals',
+        "body": "Hi {{ first_name }}, it's {{ business_name }}. Your policy is up for renewal next month. Want an agent to check for a better rate first? Reply YES",
+    },
+    {
+        "name": 'Policy Renewal - 1 Week Before',
+        "category": 'renewals',
+        "body": 'Hi {{ first_name }}, quick reminder from {{ business_name }}: your policy renews next week. Want a licensed agent to compare rates with you? Reply YES',
+    },
+    {
+        "name": 'Policy Renewal - Due Now',
+        "category": 'renewals',
+        "body": "Hi {{ first_name }}, your policy renewal is due. It's not too late to compare rates. Want a quick call from an agent? Reply YES",
     },
 ]
 

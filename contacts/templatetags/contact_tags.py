@@ -22,3 +22,15 @@ def get_custom_field(contact, key):
         return contact.custom_fields.get(key, "")
     return ""
 
+
+
+@register.filter
+def lead_name(contact):
+    """A lead's name the way people write it ("john atchison" / "JOHN ATCHISON" -> "John Atchison"; names with their
+    own capitals stay as typed), or their phone number if there's no name: {{ contact|lead_name }}"""
+    from contacts.utils import proper_name
+    if contact is None:
+        return ""
+    name = " ".join(p for p in (proper_name(getattr(contact, "first_name", "")),
+                                proper_name(getattr(contact, "last_name", ""))) if p)
+    return name or getattr(contact, "phone", "") or ""

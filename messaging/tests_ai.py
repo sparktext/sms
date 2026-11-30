@@ -1865,3 +1865,185 @@ class RealAnswerCheckTests(GemmaJudgedChecksTests):
         self.assertNotIn("bought", self.conv.qualification_answers)
         out = self.conv.messages.filter(direction=Message.Direction.OUTBOUND).order_by("-created_at").first().body
         self.assertEqual(out, "Sorry, we don't do SMS marketing, but we offer home and auto insurance!")
+
+
+class PromptFitsTheConversationTests(TestCase):
+    """Gemma's instructions only carry what applies to the conversation (smaller, and no mixed signals: a
+    workspace with no questions used to be told to "gather qualification info" and Gemma invented questions)."""
+
+    ZIP_Q = [{"key": "zip", "question": "What's your ZIP code?", "required": True}]
+
+    def setUp(self):
+        self.org = Organization.objects.create(name="Prompt Org", slug="prompt-org")
+        self.config = AIAssistantConfig.objects.create(organization=self.org, business_name="Prompt Insurance")
+        self.phone = PhoneNumber.objects.create(organization=self.org, e164="+16502530600", is_active=True)
+        self.contact = Contact.objects.create(organization=self.org, phone="+16502530601", first_name="Dana")
+        self.conv = Conversation.objects.create(organization=self.org, contact=self.contact, phone_number=self.phone)
+
+    def prompt(self, questions):
+        self.config.qualification_questions = questions
+        return build_system_prompt(self.config, self.conv)
+
+    def test_no_questions_set_up_means_no_question_asking_rules(self):
+        prompt = self.prompt([])
+        for pushes_questions in ("gather qualification info", "couple of quick questions", "What city or ZIP code",
+                                 "customers we know nothing about", "Still needed"):
+            self.assertNotIn(pushes_questions, prompt)
+        self.assertIn("offer a quick call from a licensed agent", prompt)
+        self.assertIn("Don't ask them any other questions", prompt)
+
+    def test_questions_left_to_ask_keep_the_qualifying_rules(self):
+        prompt = self.prompt(self.ZIP_Q)
+        self.assertIn("gather qualification info one question at a time", prompt)
+        self.assertIn("couple of quick questions", prompt)
+        self.assertIn("Still needed", prompt)
+
+    def test_once_everything_is_answered_the_next_step_is_the_call_offer(self):
+        self.conv.qualification_answers = {"zip": "94030"}
+        prompt = self.prompt(self.ZIP_Q)
+        self.assertNotIn("gather qualification info", prompt)
+        self.assertIn("offer a quick call from a licensed agent", prompt)
+
+    def test_waiting_for_an_agent_doesnt_push_a_call_offer(self):
+        self.conv.status = Conversation.Status.NEEDS_HUMAN
+        prompt = self.prompt([])
+        self.assertNotIn("offer a quick call", prompt)
+        self.assertIn("WAITING FOR LICENSED AGENT REVIEW", prompt)
+
+    def test_other_language_examples_only_when_the_lead_writes_in_that_script(self):
+        self.assertNotIn("नमस्ते", self.prompt([]))
+        Message.objects.create(organization=self.org, conversation=self.conv, direction=Message.Direction.INBOUND,
+                               sender_type=Message.SenderType.CUSTOMER, status=Message.Status.RECEIVED,
+                               body="नमस्ते, क्या आप कार बीमा देते हैं?")
+        prompt = self.prompt([])
+        self.assertIn("नमस्ते", prompt)
+        self.assertNotIn("邮政编码", prompt)              # the language examples no longer ask for a ZIP
+
+    def test_the_instructions_get_shorter(self):
+        self.assertLess(len(self.prompt([])), len(self.prompt(self.ZIP_Q)) - 2000)
+
+    # ---- what Gemma has to write back (fewer fields = faster replies)
+    def test_the_reply_format_only_has_the_fields_this_chat_needs(self):
+        from messaging.ai.prompt import build_reply_prompt
+        self.config.qualification_questions = []
+        prompt, fmt = build_reply_prompt(self.config, self.conv)
+        self.assertEqual(fmt["required"], ["reply", "intent", "needs_human", "handoff_reason"])
+        self.assertNotIn('"collected"', prompt[prompt.find("10. OUTPUT FORMAT"):prompt.find("HOW A REAL TEAM")])
+        self.assertIn("ONE line of compact JSON", prompt)
+        self.config.qualification_questions = self.ZIP_Q
+        _, fmt = build_reply_prompt(self.config, self.conv)
+        self.assertIn("collected", fmt["required"])
+        self.assertNotIn("checks", fmt["properties"])          # no rules to judge: no invented self-checks
+
+    def test_rules_to_judge_bring_back_the_checks_field(self):
+        from messaging.ai.prompt import build_reply_prompt
+        self.config.qualification_questions = [
+            {"key": "insurer", "question": "Who is your current insurer?", "required": True},
+            {"key": "bought", "question": "When did you buy it?", "required": True, "parent": "insurer",
+             "condition": {"op": "any", "values": []}, "rule": "not_fit_if", "rule_values": ["less than 6 months ago"]},
+        ]
+        self.conv.qualification_answers = {"insurer": "GEICO"}
+        prompt, fmt = build_reply_prompt(self.config, self.conv)
+        self.assertIn("CHECKS", prompt)
+        self.assertIn("checks", fmt["required"])
+
+    def test_a_reply_without_collected_is_accepted(self):
+        from messaging.ai.validator import parse_ai_output
+        data, err = parse_ai_output('{"reply": "Hi!", "intent": "greeting", "needs_human": false, "handoff_reason": null}')
+        self.assertIsNone(err)
+        self.assertEqual(data["collected"], {})
+
+    @override_settings(AI_MAX_OUTPUT_TOKENS=321)
+    def test_gemma_gets_a_length_cap(self):
+        from messaging.ai.openai_client import OpenAICompatibleClient
+        with patch("messaging.ai.openai_client.requests.post") as post:
+            post.return_value.status_code = 200
+            post.return_value.json.return_value = {"choices": [{"message": {"content": '{"reply": "x"}'}}], "usage": {}}
+            OpenAICompatibleClient(base_url="http://ai.test/v1", model="m").generate(
+                system_prompt="s", messages=[{"role": "user", "content": "hi"}])
+        self.assertEqual(post.call_args.kwargs["json"]["max_tokens"], 321)
+
+
+class LatestOutreachInPromptTests(TestCase):
+    """A newer text from a campaign or a person (after the chat's first text) is named in the prompt as what the lead
+    is most likely replying to, as a hint only. Gemma's own replies never count."""
+
+    def setUp(self):
+        self.org = Organization.objects.create(name="Latest Org", slug="latest-org")
+        self.config = AIAssistantConfig.objects.create(organization=self.org, business_name="Latest Insurance")
+        phone = PhoneNumber.objects.create(organization=self.org, e164="+16502530600", is_active=True)
+        contact = Contact.objects.create(organization=self.org, phone="+16502530601", first_name="Spark",
+                                         sms_status=Contact.SMSStatus.OPTED_IN)
+        self.conv = Conversation.objects.create(organization=self.org, contact=contact, phone_number=phone)
+
+    def say(self, body, sender, days_ago=0):
+        inbound = sender == Message.SenderType.CUSTOMER
+        msg = Message.objects.create(conversation=self.conv, organization=self.org, body=body,
+                                     direction=Message.Direction.INBOUND if inbound else Message.Direction.OUTBOUND,
+                                     sender_type=sender, status=Message.Status.RECEIVED if inbound else Message.Status.SENT)
+        if days_ago:
+            Message.objects.filter(pk=msg.pk).update(created_at=timezone.now() - timedelta(days=days_ago))
+        return msg
+
+    def prompt(self):
+        return build_system_prompt(self.config, self.conv)
+
+    def test_a_later_campaign_text_is_named(self):
+        self.say("Thanks for requesting an auto quote! Can an agent call?", Message.SenderType.CAMPAIGN, days_ago=40)
+        self.say("yes", Message.SenderType.CUSTOMER, days_ago=40)
+        self.say("Great, an agent will call you.", Message.SenderType.AI, days_ago=40)
+        self.say("Your policy renews next month. Want a better rate? Reply YES", Message.SenderType.CAMPAIGN, days_ago=2)
+        self.say("YES", Message.SenderType.CUSTOMER)
+        p = self.prompt()
+        self.assertIn('We opened this chat with this text: "Thanks for requesting an auto quote!', p)
+        self.assertIn('Our latest text to them (a campaign text, sent 2 days ago) was: "Your policy renews next month.', p)
+        self.assertNotIn("so the teammate sees it", p)
+        self.assertIn("If their message is clearly about something else, just answer what they asked.", p)
+
+    def test_an_agents_text_counts_but_gemmas_replies_do_not(self):
+        self.say("Thanks for requesting an auto quote!", Message.SenderType.CAMPAIGN)
+        self.say("hi", Message.SenderType.CUSTOMER)
+        self.say("Hey! How can I help?", Message.SenderType.AI)
+        self.assertNotIn("Our latest text to them", self.prompt())
+        self.say("Your documents are ready to sign.", Message.SenderType.HUMAN)
+        p = self.prompt()
+        self.assertIn('Our latest text to them (written by a teammate, sent today) was: "Your documents are ready to sign."', p)
+        self.assertIn("set needs_human to true so the teammate sees it", p)
+
+    def test_not_when_the_latest_text_is_the_first_one(self):
+        self.say("Thanks for requesting an auto quote!", Message.SenderType.CAMPAIGN)
+        self.say("who is this?", Message.SenderType.CUSTOMER)
+        self.assertNotIn("Our latest text to them", self.prompt())
+
+
+@override_settings(AI_CLIENT="fake", MESSAGING_PROVIDER="fake")
+class NoFalseChangeClaimsTests(LatestOutreachInPromptTests):
+    """Gemma can't change a policy: "I've added roadside assistance to your policy" never goes out."""
+
+    def test_the_check(self):
+        from messaging.ai.pipeline import _claims_a_change
+        for reply in ("Got it! I've added that roadside assistance to your policy.", "We'll update your coverage today.",
+                      "Done, I switched you to the new plan!", "I have gone ahead and renewed it for you."):
+            self.assertTrue(_claims_a_change(reply), reply)
+        for reply in ("Got it! I'll pass that to our team so they can take care of it for you.",
+                      "We'll update you soon!", "We offer home, auto and boat coverage.",
+                      "I've added your call to the calendar for 3 PM.", "Want me to have an agent call you?",
+                      "If you'd like, we can add roadside. Want an agent to call?"):
+            self.assertFalse(_claims_a_change(reply), reply)
+
+    def test_the_reply_is_swapped_for_a_hand_off(self):
+        self.config.mode = AIAssistantConfig.Mode.AUTO
+        self.config.save()
+        self.say("Thanks for requesting an auto quote!", Message.SenderType.CAMPAIGN, days_ago=40)
+        self.say("Want me to add roadside for $5/month? Reply YES", Message.SenderType.HUMAN)
+        msg = self.say("yes", Message.SenderType.CUSTOMER)
+        FakeAIClient.reset()
+        FakeAIClient.push_response({"reply": "Got it! I've added that roadside assistance to your policy.",
+                                    "intent": "answer", "needs_human": False, "handoff_reason": None})
+        with patch("scheduling.calls.can_call_now", return_value=(False, "night")):
+            process_ai_job(AIJob.objects.create(conversation=self.conv, trigger_message=msg, status=AIJob.Status.PENDING))
+        sent = list(Message.objects.filter(conversation=self.conv, sender_type=Message.SenderType.AI)
+                    .values_list("body", flat=True))
+        self.assertEqual(sent, ["Got it! I'll pass that to our team so they can take care of it for you."])
+        self.conv.refresh_from_db()
+        self.assertEqual(self.conv.status, Conversation.Status.NEEDS_HUMAN)

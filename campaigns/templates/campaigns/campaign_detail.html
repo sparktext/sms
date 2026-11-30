@@ -1,5 +1,5 @@
 {% extends "messaging/base_app.html" %}
-{% load tz %}
+{% load tz contact_tags %}
 
 {% block title %}{{ campaign.name }} - Campaign Details{% endblock %}
 {% block global_breadcrumb %}
@@ -479,11 +479,7 @@
           <tr id="recip-row-{{ r.id }}" class="hover:bg-gray-50/70 transition">
             <td class="py-3 px-4 font-bold text-gray-900">
               <a href="{% url 'contacts:detail' r.contact.id %}" class="hover:text-brand-600 hover:underline">
-                {% if r.contact.first_name or r.contact.last_name %}
-                  {{ r.contact.first_name }} {{ r.contact.last_name }}
-                {% else %}
-                  {{ r.contact.phone }}
-                {% endif %}
+                {{ r.contact|lead_name }}
               </a>
             </td>
 

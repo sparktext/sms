@@ -21,6 +21,7 @@ logger = logging.getLogger(__name__)
 EVENTS = [
     ("hot_lead", "🔥 A lead wants a call right now", True),
     ("hot_lead_waiting", "🔥 Nobody called a hot lead within 10 minutes", True),
+    ("call_missed", "⚠️ Nobody marked a booked call as called 10 minutes after its time", True),
     ("team_call", "📅 A new call is waiting to be claimed on the team calendar", True),
     ("needs_human", "⚠️ Gemma handed a chat to a person (not calls: those have their own alerts)", True),
     ("call_booked", "📅 A call was booked with a specific agent", False),
