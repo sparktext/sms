@@ -1,8 +1,10 @@
 import logging
+from datetime import UTC, datetime
 
-from django.db.models import Count
+from django.db.models import Count, Max
 from django.utils import timezone
 
+from core.languages import detect_language, language_label
 from core.models import Organization, User
 from messaging.models import Conversation, Message
 from messaging.utils import format_clock
@@ -18,6 +20,8 @@ def assign_qualified_lead(
     Automated Lead Distribution Engine.
     Routes a qualified conversation to the appropriate sales team member based
     on the organization's configured strategy:
+    - SMART (default: lead's language first, then the Available agent idle the longest,
+      then the admin / owner - see pick_smart_assignee)
     - WORKLOAD_BALANCED (Least busy rep with fair tiebreaker & capacity cap)
     - ROUND_ROBIN (Sequential rotation among available reps)
     - DISABLED (Manual team claiming)
@@ -40,6 +44,15 @@ def assign_qualified_lead(
     if strategy == Organization.LeadRoutingStrategy.DISABLED:
         logger.info("Organization '%s' has lead routing disabled (manual queue).", org.name)
         return None
+
+    if strategy == Organization.LeadRoutingStrategy.SMART:
+        chosen_user, why = pick_smart_assignee(conversation)
+        if not chosen_user:
+            logger.warning("No active team members found in organization '%s' for lead routing.", org.name)
+            return None
+        rep_name = chosen_user.first_name or chosen_user.email
+        logger.info("Assigned conversation #%d to %s via Smart Routing (%s)", conversation.id, chosen_user.email, why)
+        return _apply_assignment(conversation, chosen_user, f"Lead automatically assigned to {rep_name}: {why}.")
 
     # Base eligible users: active users with agent/admin/owner roles
     eligible_users = list(
@@ -158,13 +171,6 @@ def assign_qualified_lead(
     if not chosen_user:
         return None
 
-    # Apply assignment
-    conversation.assigned_to = chosen_user
-    conversation.save(update_fields=["assigned_to"])
-
-    chosen_user.last_lead_assigned_at = timezone.now()
-    chosen_user.save(update_fields=["last_lead_assigned_at"])
-
     rep_name = chosen_user.first_name or chosen_user.email
     logger.info(
         "Assigned conversation #%d to %s via %s (Active load: %d)",
@@ -173,14 +179,104 @@ def assign_qualified_lead(
         strat_label,
         chosen_load,
     )
+    return _apply_assignment(
+        conversation,
+        chosen_user,
+        f"Lead automatically assigned to {rep_name} via {strat_label} ({chosen_load} active chats).",
+    )
+
+
+# ---------------------------------------------------------------------------
+# Smart routing
+#   1. The lead writes in a language other than English that a team member speaks -> that person,
+#      if Available (agents first, then the admin before the owner), whoever has been idle the longest.
+#      English is everyone's working language, so English leads skip straight to step 2.
+#   2. Otherwise the Available agent who has been idle the longest.
+#   3. No agent available (or no agents at all) -> the admin, else the owner. A lead is never left waiting.
+# "Idle since" = the latest of: last lead assigned, last text they sent, when they switched to Available.
+# ---------------------------------------------------------------------------
+
+_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
+WORKING_LANGUAGE = "en"
+
+
+def lead_language(conversation: Conversation) -> str | None:
+    """The language the lead writes in, judged from their last few texts."""
+    bodies = list(
+        Message.objects.filter(conversation=conversation, sender_type=Message.SenderType.CUSTOMER)
+        .order_by("-created_at")
+        .values_list("body", flat=True)[:10]
+    )
+    return detect_language("\n".join(reversed(bodies)))
+
+
+def _idle_since(users, org) -> dict:
+    last_sent = dict(
+        Message.objects.filter(
+            organization=org, sent_by_id__in=[u.id for u in users], sender_type=Message.SenderType.HUMAN,
+        )
+        .values("sent_by_id")
+        .annotate(last=Max("created_at"))
+        .values_list("sent_by_id", "last")
+    )
+    return {
+        u.id: max([t for t in (u.last_lead_assigned_at, u.available_since, last_sent.get(u.id)) if t] or [_EPOCH])
+        for u in users
+    }
+
+
+def _most_idle(users, idle):
+    return min(users, key=lambda u: (idle[u.id], u.id)) if users else None
+
+
+def pick_smart_assignee(conversation: Conversation) -> tuple[User | None, str]:
+    """Who should get this lead, and a short human-readable reason."""
+    org = conversation.organization
+    team = list(User.objects.filter(organization=org, is_active=True).order_by("id"))
+    if not team:
+        return None, ""
+    idle = _idle_since(team, org)
+    agents = [u for u in team if u.role == User.Role.AGENT]
+    managers = [u for u in team if u.role in (User.Role.ADMIN, User.Role.OWNER)]
+    available_agents = [u for u in agents if u.is_available_for_leads]
+
+    language = lead_language(conversation)
+    if language and language != WORKING_LANGUAGE:
+        label = language_label(language)
+        speaking_agents = [u for u in available_agents if language in (u.languages or [])]
+        if speaking_agents:
+            return _most_idle(speaking_agents, idle), f"speaks {label}, the lead's language"
+        speaking_managers = [u for u in managers if u.is_available_for_leads and language in (u.languages or [])]
+        if speaking_managers:
+            chosen = min(speaking_managers, key=lambda u: (u.role != User.Role.ADMIN, idle[u.id], u.id))
+            return chosen, f"speaks {label}, the lead's language"
+
+    if available_agents:
+        return _most_idle(available_agents, idle), "available and idle the longest"
+
+    # Nobody on the agent team can take it: the admin first, then the owner (Available ones first)
+    managers.sort(key=lambda u: (not u.is_available_for_leads, u.role != User.Role.ADMIN, u.id))
+    if managers:
+        chosen = managers[0]
+        reason = "no agents available" if agents else "no agents on the team yet"
+        return chosen, f"{reason}, so it goes to the {chosen.get_role_display().lower()}"
+    return None, ""
+
+
+def _apply_assignment(conversation: Conversation, chosen_user: User, body: str) -> User:
+    conversation.assigned_to = chosen_user
+    conversation.save(update_fields=["assigned_to"])
+
+    chosen_user.last_lead_assigned_at = timezone.now()
+    chosen_user.save(update_fields=["last_lead_assigned_at"])
 
     sys_msg = Message.objects.create(
         conversation=conversation,
-        organization=org,
+        organization=conversation.organization,
         sender_type=Message.SenderType.SYSTEM,
         direction=Message.Direction.OUTBOUND,
         status=Message.Status.DELIVERED,
-        body=f"Lead automatically assigned to {rep_name} via {strat_label} ({chosen_load} active chats).",
+        body=body,
     )
 
     # Real-time WebSocket lead assignment notification
@@ -243,4 +339,3 @@ def assign_qualified_lead(
         logger.warning("Failed to broadcast lead assignment alert for user %s: %s", chosen_user.id, exc)
 
     return chosen_user
-

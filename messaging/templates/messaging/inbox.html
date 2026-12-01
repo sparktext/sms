@@ -20,7 +20,7 @@
   <!-- LEFT PANE: CONTACTS & CONVERSATIONS LIST (WhatsApp style)    -->
   <!-- ============================================================ -->
   <div id="inbox-list-pane" class="w-full lg:w-80 2xl:w-96 border-r border-gray-200 flex-col shrink-0 bg-white {% if conversation %}hidden{% else %}flex{% endif %} lg:flex h-full">
-    
+
     <!-- Top Left Header & Filter Tabs -->
     <div class="p-3.5 border-b border-gray-100 bg-gray-50/70 shrink-0 space-y-2.5">
       <div class="flex items-center justify-between">
@@ -124,7 +124,7 @@
   <!-- Modal Content Box -->
   <div class="min-h-full flex items-center justify-center p-4">
     <div class="relative bg-white rounded-2xl shadow-2xl border border-gray-100 max-w-lg w-full overflow-hidden transform transition-all text-left z-10">
-      
+
       <!-- Modal Header -->
       <div class="p-4 border-b border-gray-100 bg-gray-50/70 flex items-center justify-between">
         <div class="flex items-center gap-2.5">
@@ -1822,6 +1822,7 @@
       wrapper.setAttribute("data-optimistic-body", m.body || "");
     }
     wrapper.className = "flex flex-col " + (isOutbound ? "items-end" : "items-start");
+    wrapper.setAttribute("data-translatable", "1");
 
     const bubble = document.createElement("div");
     bubble.className = "max-w-md sm:max-w-lg rounded-2xl px-4 py-2.5 text-xs sm:text-sm shadow-2xs leading-relaxed " +
@@ -1933,6 +1934,7 @@
     const wrapper = buildInboxMessageNode(m);
     chatWindow.appendChild(wrapper);
     chatWindow.scrollTop = chatWindow.scrollHeight;
+    scheduleChatTranslation();
 
     lastMsgId = Math.max(lastMsgId, parseInt(msgId, 10) || 0);
 
@@ -2073,6 +2075,7 @@
       if (convId !== currentConvId) return;
       const msgs = Array.isArray(data.messages) ? data.messages : [];
       prependOlderInboxMessages(convId, msgs, !!data.has_more, data.oldest_id || 0);
+      scheduleChatTranslation();
       if (hasOlderMessages) {
         if (labelEl) labelEl.textContent = "Scroll up to load older messages";
         if (dotEl) dotEl.classList.add("hidden");
@@ -2344,10 +2347,127 @@
   }
 
   // Initialize interactive controls for whatever conversation is active in the DOM
+  // ------------------------------------------------------------------
+  // Translate the chat for a team member who doesn't speak the lead's language.
+  // The AI translation shows under each text; only the viewer sees it, nothing sent changes.
+  // ------------------------------------------------------------------
+  const translatedConvs = new Set();
+  let translateTimer = null;
+  let translateInFlight = false;
+
+  function chatTranslationOn() {
+    return Boolean(currentConvId && translatedConvs.has(currentConvId));
+  }
+
+  function setTranslateButton(on, busy) {
+    const btn = document.getElementById("translate-btn");
+    const label = document.getElementById("translate-btn-label");
+    if (!btn || !label) return;
+    if (!btn.dataset.originalLabel) btn.dataset.originalLabel = label.textContent;
+    label.textContent = busy ? "Translating…" : (on ? "Hide translation" : btn.dataset.originalLabel);
+    btn.setAttribute("aria-pressed", on ? "true" : "false");
+  }
+
+  window.toggleChatTranslation = function() {
+    if (!currentConvId) return;
+    const on = !chatTranslationOn();
+    if (on) translatedConvs.add(currentConvId); else translatedConvs.delete(currentConvId);
+    try { sessionStorage.setItem("st-translate-" + currentConvId, on ? "1" : ""); } catch (e) {}
+    document.querySelectorAll("#chat-window .msg-translation").forEach(el => el.classList.toggle("hidden", !on));
+    setTranslateButton(on, false);
+    if (on) translateVisibleMessages(true);
+  };
+
+  function restoreChatTranslation() {
+    if (!currentConvId) return;
+    let saved = translatedConvs.has(currentConvId);
+    try { saved = saved || sessionStorage.getItem("st-translate-" + currentConvId) === "1"; } catch (e) {}
+    if (!saved) return;
+    translatedConvs.add(currentConvId);
+    setTranslateButton(true, false);
+    translateVisibleMessages(false);
+  }
+
+  function scheduleChatTranslation() {
+    if (!chatTranslationOn()) return;
+    clearTimeout(translateTimer);
+    translateTimer = setTimeout(() => translateVisibleMessages(false), 400);
+  }
+
+  function renderTranslation(el, t) {
+    const bubble = el.firstElementChild;
+    if (!bubble || bubble.querySelector(".msg-translation")) return;
+    const outbound = el.classList.contains("items-end");
+    const box = document.createElement("div");
+    box.className = "msg-translation mt-2 pt-2 border-t " + (outbound ? "border-white/30" : "border-amber-200");
+    const tag = document.createElement("div");
+    tag.className = "text-[10px] font-semibold mb-0.5 " + (outbound ? "text-white/80" : "text-amber-700");
+    tag.textContent = "🌐 Translated from " + (t.from_label || "another language");
+    const p = document.createElement("p");
+    p.className = "whitespace-pre-wrap break-words";
+    p.textContent = t.text;
+    box.append(tag, p);
+    bubble.appendChild(box);
+  }
+
+  async function translateVisibleMessages(announce) {
+    if (!chatTranslationOn() || translateInFlight) return;
+    const convId = currentConvId;
+    const pending = Array.from(document.querySelectorAll('#chat-window [data-translatable="1"]:not([data-translation-checked])'))
+      .map(el => el.getAttribute("data-msg-id"))
+      .filter(id => /^\d+$/.test(id || ""));
+    const ids = pending.slice(-40);
+    if (!ids.length) return;
+
+    translateInFlight = true;
+    setTranslateButton(true, true);
+    const csrfToken = document.querySelector('[name=csrfmiddlewaretoken]')?.value || '{{ csrf_token }}';
+    const formData = new FormData();
+    ids.forEach(id => formData.append("ids", id));
+    let ok = false;
+    try {
+      const resp = await fetch(`/inbox/${convId}/translate/`, {
+        method: "POST",
+        headers: { "X-CSRFToken": csrfToken, "X-Requested-With": "XMLHttpRequest" },
+        body: formData,
+      });
+      const data = await resp.json();
+      if (convId !== currentConvId) return;
+      if (!resp.ok || data.status !== "success") {
+        window.showAppToast(data.message || "Translation failed.", "error");
+        return;
+      }
+      const found = data.translations || {};
+      ids.forEach(id => {
+        const el = document.getElementById("msg-" + id);
+        if (!el) return;
+        // Texts that failed are tried again next time; the rest are done (translated, or already your language)
+        if (found[id] || !data.failed) el.setAttribute("data-translation-checked", "1");
+        if (found[id]) renderTranslation(el, found[id]);
+      });
+      if (data.failed) {
+        window.showAppToast(`${data.failed} text(s) couldn't be translated right now. Try again in a moment.`, "error");
+      } else {
+        ok = true;
+        if (announce && !Object.keys(found).length && pending.length === ids.length) {
+          window.showAppToast("Nothing to translate: these texts are already in your language.", "info");
+        }
+      }
+    } catch (err) {
+      window.showAppToast("Network error while translating.", "error");
+    } finally {
+      translateInFlight = false;
+      if (convId === currentConvId) setTranslateButton(chatTranslationOn(), false);
+      // Texts that arrived (or older ones still waiting) while this request ran; finds nothing when all done
+      if (ok) scheduleChatTranslation();
+    }
+  }
+
   function initChatPane(convId) {
     clearTimeout(olderMessagesTimer);
     isLoadingOlderMessages = false;
     currentConvId = convId ? parseInt(convId, 10) : null;
+    setTimeout(restoreChatTranslation, 0);
     const metaEl = document.getElementById("active-conversation-meta");
     if (metaEl) {
       const first = (metaEl.getAttribute("data-first-name") || "").trim();

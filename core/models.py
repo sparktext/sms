@@ -40,6 +40,7 @@ class Organization(models.Model):
         REJECTED = "rejected", "Rejected"
 
     class LeadRoutingStrategy(models.TextChoices):
+        SMART = "smart", "Smart Routing (Language Match, Then Most Idle)"
         DISABLED = "disabled", "Manual Team Queue (Off)"
         ROUND_ROBIN = "round_robin", "Round-Robin Rotation"
         WORKLOAD_BALANCED = "workload_balanced", "Workload-Balanced (Least Busy Rep)"
@@ -94,7 +95,7 @@ class Organization(models.Model):
     lead_routing_strategy = models.CharField(
         max_length=30,
         choices=LeadRoutingStrategy.choices,
-        default=LeadRoutingStrategy.WORKLOAD_BALANCED,
+        default=LeadRoutingStrategy.SMART,
     )
     max_leads_per_agent = models.PositiveIntegerField(
         default=5,
@@ -199,6 +200,11 @@ class User(AbstractUser):
         null=True,
         blank=True,
         help_text="Timestamp of when the user was last assigned a lead, used for fair tiebreaking",
+    )
+    available_since = models.DateTimeField(
+        null=True,
+        blank=True,
+        help_text="When the rep last switched to Available (smart routing: time on a break isn't idle time)",
     )
 
     # --- Auth enhancement fields (migration 0006) ---
