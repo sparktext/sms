@@ -1,9 +1,9 @@
 {% extends "messaging/base_app.html" %}
 
-{% block title %}{% if contact.first_name or contact.last_name %}{{ contact.first_name }} {{ contact.last_name }}{% else %}{{ contact.phone }}{% endif %} · Contacts · SparkText{% endblock %}
+{% block title %}{% if contact.first_name or contact.last_name %}{{ contact.first_name }} {{ contact.last_name }}{% else %}{{ contact.phone }}{% endif %} · Leads · SparkText{% endblock %}
 
 {% block global_breadcrumb %}
-<a href="{% url 'contacts:list' %}" class="font-medium text-gray-500 hover:text-gray-900 transition">Contacts</a>
+<a href="{% url 'contacts:list' %}" class="font-medium text-gray-500 hover:text-gray-900 transition">Leads</a>
 <span class="text-gray-300">/</span>
 <span class="font-semibold text-gray-800 truncate">{% if contact.first_name or contact.last_name %}{{ contact.first_name }} {{ contact.last_name }}{% else %}{{ contact.phone }}{% endif %}</span>
 {% endblock %}
@@ -44,7 +44,7 @@
         <svg class="w-3.5 h-3.5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
           <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 10h.01M12 10h.01M16 10h.01M21 12c0 4.418-4.03 8-9 8a9.863 9.863 0 01-4.255-.949L3 20l1.395-3.72C3.512 15.042 3 13.574 3 12c0-4.418 4.03-8 9-8s9 3.582 9 8z" />
         </svg>
-        <span>Message Contact</span>
+        <span>Message Lead</span>
       </a>
       <button
         type="button"
@@ -59,8 +59,8 @@
       <button
         type="button"
         onclick="confirmDeleteContact()"
-        title="Delete Contact"
-        aria-label="Delete Contact"
+        title="Delete Lead"
+        aria-label="Delete Lead"
         class="inline-flex items-center justify-center w-9 h-9 text-gray-400 hover:text-rose-600 bg-white hover:bg-rose-50 border border-gray-200 hover:border-rose-200 rounded-xl transition shadow-2xs cursor-pointer shrink-0"
       >
         <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -74,7 +74,7 @@
   <div class="min-w-0 pl-6">
     <div class="flex flex-wrap items-center gap-2.5">
       <h1 class="text-xl sm:text-2xl font-bold text-gray-900 leading-tight truncate">
-        {% if contact.first_name or contact.last_name %}{{ contact.first_name }} {{ contact.last_name }}{% else %}Contact Profile{% endif %}
+        {% if contact.first_name or contact.last_name %}{{ contact.first_name }} {{ contact.last_name }}{% else %}Lead Profile{% endif %}
       </h1>
       <button type="button" onclick="openAuditHistoryModal()" title="View consent history"
               class="group inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold border whitespace-nowrap shrink-0 cursor-pointer transition {% if contact.sms_status == 'opted_in' %}bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100{% elif contact.sms_status == 'opted_out' %}bg-rose-50 text-rose-700 border-rose-200 hover:bg-rose-100{% else %}bg-gray-100 text-gray-600 border-gray-200 hover:bg-gray-200{% endif %}">
@@ -201,7 +201,7 @@
 
   <div class="@container bg-white border border-gray-200 rounded-2xl p-5 shadow-xs min-w-0">
       <div class="flex items-center justify-between gap-3 pb-3 mb-4 border-b border-gray-100">
-        <h3 class="text-sm font-bold text-gray-900">Contact details</h3>
+        <h3 class="text-sm font-bold text-gray-900">Lead details</h3>
       </div>
 
       <form id="editContactForm" method="post" action="{% url 'contacts:edit' contact.id %}" class="space-y-4">
@@ -234,7 +234,7 @@
         <!-- Contact Lists Assignment -->
         <div class="pt-3 border-t border-gray-100">
           <input type="hidden" name="lists_submitted" value="1">
-          <label class="block text-[11px] font-semibold text-gray-600 mb-1.5">Contact lists</label>
+          <label class="block text-[11px] font-semibold text-gray-600 mb-1.5">Lead lists</label>
           <div id="detailListChips" class="flex flex-wrap gap-2">
             {% for cl in all_lists %}
             <label class="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl border text-xs font-medium cursor-pointer transition {% if cl.id in contact_list_ids %}bg-brand-50 border-brand-200 text-brand-900{% else %}bg-gray-50 border-gray-200 text-gray-700 hover:bg-gray-100{% endif %}">
@@ -248,7 +248,7 @@
               <span>{{ cl.name }}</span>
             </label>
             {% empty %}
-            <span data-ql-empty class="text-xs text-gray-400 italic">No contact lists created yet. Create your first one below.</span>
+            <span data-ql-empty class="text-xs text-gray-400 italic">No lead lists created yet. Create your first one below.</span>
             {% endfor %}
           </div>
           {% include "contacts/partials/list_quick_create.html" with chips_id="detailListChips" %}
@@ -764,7 +764,7 @@
           {% endif %}
         </div>
         <p class="text-[11px] mt-0.5 opacity-80">
-          {% if contact.sms_status == "opted_in" %}Marketing and campaign messages are permitted to this contact.{% elif contact.sms_status == "opted_out" %}Outbound messaging is blocked by system-wide compliance safeguards.{% else %}Contact was imported or created without prior express consent proof.{% endif %}
+          {% if contact.sms_status == "opted_in" %}Marketing and campaign messages are permitted to this lead.{% elif contact.sms_status == "opted_out" %}Outbound messaging is blocked by system-wide compliance safeguards.{% else %}Lead was imported or created without prior express consent proof.{% endif %}
           {% if consent_events %}{% with latest=consent_events.0 %}Last verified: {{ latest.get_source_display }} · {{ latest.created_at|date:"M d, Y" }}.{% endwith %}{% endif %}
         </p>
       </div>
@@ -836,9 +836,9 @@
   }
   async function confirmDeleteContact() {
     const confirmed = await window.showAppConfirm({
-      title: "Delete Contact",
-      message: "Are you sure you want to permanently delete this contact? This action cannot be undone.",
-      confirmText: "Delete Contact",
+      title: "Delete Lead",
+      message: "Are you sure you want to permanently delete this lead? This action cannot be undone.",
+      confirmText: "Delete Lead",
     });
     if (confirmed) {
       document.getElementById('deleteContactForm').submit();
@@ -1062,10 +1062,10 @@
       if (banner && data.can_send) {
         banner.innerHTML = '';
         const msg = document.createElement('div');
-        msg.innerHTML = '<strong class="font-bold block mb-0.5">This contact can receive messages again</strong>';
+        msg.innerHTML = '<strong class="font-bold block mb-0.5">This lead can receive messages again</strong>';
         const p = document.createElement('p');
         p.className = 'text-amber-800 leading-relaxed';
-        p.textContent = 'Save your contact changes, then refresh to reply.';
+        p.textContent = 'Save your lead changes, then refresh to reply.';
         const btn = document.createElement('button');
         btn.type = 'button';
         btn.className = 'mt-1.5 px-2.5 py-1 text-[11px] font-semibold text-white bg-brand-600 hover:bg-brand-700 rounded-lg cursor-pointer';
@@ -1074,7 +1074,7 @@
         msg.append(p, btn);
         banner.appendChild(msg);
       } else if (window.showAppToast) {
-        window.showAppToast(data.block_reason || 'Sending to this contact is now blocked. Refresh to update.', 'error');
+        window.showAppToast(data.block_reason || 'Sending to this lead is now blocked. Refresh to update.', 'error');
       }
     }
 

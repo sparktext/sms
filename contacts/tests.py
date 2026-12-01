@@ -1,3 +1,4 @@
+import json
 from unittest.mock import MagicMock, patch
 
 from django.contrib.admin.sites import AdminSite
@@ -326,27 +327,18 @@ class CSVImportTests(TestCase):
             })
         self.assertIn("is not an approved field", str(ctx.exception))
 
-        with self.assertRaises(ValidationError) as ctx:
-            validate_csv_mapping(self.org, headers, {
-                "Phone": {"decision": "map", "target": "phone"},
-                "ReservedKey": {"decision": "add", "target": "email"},
-            })
-        self.assertIn("reserved field name", str(ctx.exception))
-
-        with self.assertRaises(ValidationError) as ctx:
-            validate_csv_mapping(self.org, headers, {
-                "Phone": {"decision": "map", "target": "phone"},
-                "BadKey": {"decision": "add", "target": "1_bad_key"},
-            })
-        self.assertIn("must start with a letter", str(ctx.exception))
-
-        with self.assertRaises(ValidationError) as ctx:
-            validate_csv_mapping(self.org, headers, {
-                "Phone": {"decision": "map", "target": "phone"},
-                "BadKey": {"decision": "add", "target": "custom_score"},
-                "ReservedKey": {"decision": "add", "target": "custom_score"},
-            })
-        self.assertIn("Duplicate custom field key", str(ctx.exception))
+        # Kept columns ("add") never fail: a reserved, invalid or repeated name is made safe instead
+        from contacts.services import resolve_added_keys
+        mapping = {
+            "Phone": {"decision": "map", "target": "phone"},
+            "ReservedKey": {"decision": "add", "target": "email"},
+            "BadKey": {"decision": "add", "target": "1_bad_key"},
+            "Score": {"decision": "add", "target": "custom_score"},
+            "Score again": {"decision": "add", "target": "custom_score"},
+        }
+        validate_csv_mapping(self.org, headers, mapping)
+        self.assertEqual(resolve_added_keys(mapping), {"ReservedKey": "reservedkey", "BadKey": "badkey",
+                                                       "Score": "custom_score", "Score again": "score_again"})
 
     def test_import_batch_attestation_list_and_duplicate_phones(self):
         """Import tracks ImportBatch, handles duplicate in-file phones, attaches contact_list, and records consent attestation."""
@@ -1157,15 +1149,15 @@ class ContactsViewAndTemplateTests(TestCase):
         )
         # Name & metadata row sits below the top back arrow + right-side action toolbar
         self.assertLess(
-            html.index("Message Contact", main_idx),
+            html.index("Message Lead", main_idx),
             html.index("Liam", main_idx),
         )
         # Consent lives behind the status badge by the name (no separate Consent Status box)
         self.assertNotIn("Consent Status", html[main_idx:])
         self.assertIn('onclick="openAuditHistoryModal()" title="View consent history"', html[main_idx:])
         # Left column: Lead summary on top, then Contact details; the sticky right column is only the conversation
-        self.assertLess(html.index("Lead summary", main_idx), html.index("Contact details", main_idx))
-        self.assertLess(html.index("Contact details", main_idx), html.index("contact-conversation-card", main_idx))
+        self.assertLess(html.index("Lead summary", main_idx), html.index("Lead details", main_idx))
+        self.assertLess(html.index("Lead details", main_idx), html.index("contact-conversation-card", main_idx))
         self.assertIn("2xl:col-start-2 2xl:row-start-1 2xl:sticky", html[main_idx:])
         right_col = html.index("2xl:col-start-2 2xl:row-start-1 2xl:sticky", main_idx)
         self.assertLess(html.index('id="contact-summary-card"'), right_col)
@@ -1357,8 +1349,9 @@ class InlineListCreationAndNoTimezoneTests(TestCase):
         c = Contact.objects.create(organization=self.org, phone="+16502530000", source="Direct")
 
         html = self.client.get("/contacts/").content.decode()
-        for select_id in ("ac_list_id", "csvTargetList", "remote_list_id"):
+        for select_id in ("ac_list_id", "remote_list_id"):
             self.assertIn(f'data-select-id="{select_id}"', html)
+        self.assertNotIn('id="csvTargetList"', html)              # a file upload becomes its own list (no picker)
         self.assertIn("lists/new/", html)
 
         self.assertNotIn("{#", html)  # multi-line {# #} comments leak as visible text
@@ -1554,7 +1547,7 @@ class ImportColumnSuggestionTests(TestCase):
         self.assertEqual(s["Zip-Code"]["target"], "zip_code")
         self.assertEqual(s["current insurer"]["target"], "current_insurer")
         self.assertEqual((s["Phone"]["type"], s["Phone"]["target"]), ("core", "phone"))
-        self.assertEqual(s["notes"]["decision"], "skip")
+        self.assertEqual(s["notes"]["decision"], "add")                  # any other column is kept
 
 
 class RemoveFromListTests(TestCase):
@@ -1633,7 +1626,7 @@ class ListDetailPageTests(TestCase):
         self.assertEqual([c.first_name for c in r.context["page_obj"]], ["Ann", "Bob"])
         self.assertEqual([c.first_name for c in r.context["candidates"]], ["Cat"])     # not already in it
         html = r.content.decode()
-        for text in ("Add Contacts", "Rename", "Delete List", "Send Campaign", "Remove"):
+        for text in ("Add Leads", "Rename", "Delete List", "Send Campaign", "Remove"):
             self.assertIn(text, html)
 
     def test_search_and_consent_filters(self):
@@ -1686,6 +1679,17 @@ class ListDetailPageTests(TestCase):
     def test_another_workspaces_list_is_off_limits(self):
         theirs = ContactList.objects.create(organization=Organization.objects.create(name="Y", slug="y-lp"), name="T")
         self.assertEqual(self.client.get(f"/contacts/lists/{theirs.id}/").status_code, 404)
+        self.assertEqual(self.client.get(f"/contacts/lists/{theirs.id}/pick-leads/").status_code, 404)
+
+    def test_lists_page_fetches_the_add_leads_popup_only_when_opened(self):
+        html = self.client.get("/contacts/lists/").content.decode()
+        self.assertIn("Select Existing Leads (3)", html)
+        self.assertNotIn(self.cat.phone, html)          # leads are not written into the page (it got over a megabyte)
+        leads = self.client.get(f"/contacts/lists/{self.lst.id}/pick-leads/").json()["leads"]
+        self.assertEqual([(c["name"], c["member"], c["status"]) for c in leads],
+                         [("Ann", True, "opted_in"), ("Bob", True, "opted_out"), ("Cat", False, "unknown")])
+        Contact.objects.create(organization=Organization.objects.create(name="Z", slug="z-lp"), phone="+14155550599")
+        self.assertEqual(len(self.client.get(f"/contacts/lists/{self.lst.id}/pick-leads/").json()["leads"]), 3)
 
 
 class ListDetailLiveSearchTests(TestCase):
@@ -1853,3 +1857,286 @@ class AssignRepBeforeFirstTextTests(TestCase):
         self.assertIn("2xl:sticky", drawer)                               # ...the pinned column on big monitors
         self.assertIn('aria-label="Close conversation"', html)
         self.assertIn("window.toggleContactChat", html)
+
+
+class KeepEveryColumnTests(TestCase):
+    """CSV import keeps every column by default, as its own field, named safely: a real file had a "created_at"
+    column, and "Create new custom field" failed with "'created_at' is a reserved field name"."""
+
+    def setUp(self):
+        self.org = Organization.objects.create(name="Keep Org", slug="keep-org")
+
+    def test_safe_names(self):
+        from contacts.services import safe_field_key
+        taken = set()
+        self.assertEqual([safe_field_key(h, taken) for h in ("created_at", "eqLeadUUID", "cost", "cost", "2nd phone", "")],
+                         ["lead_created_at", "eqleaduuid", "cost", "cost_2", "field_2nd_phone", "field"])
+
+    def test_every_column_is_suggested_to_keep_except_time_zone(self):
+        s = suggest_column_mappings(self.org, ["phone", "created_at", "eqLeadUUID", "product", "cost", "Timezone"])
+        self.assertEqual(s["phone"]["target"], "phone")
+        self.assertEqual({h: s[h]["decision"] for h in ("created_at", "eqLeadUUID", "product", "cost", "Timezone")},
+                         {"created_at": "add", "eqLeadUUID": "add", "product": "add", "cost": "add", "Timezone": "skip"})
+
+    def test_a_file_like_the_real_one_imports_everything(self):
+        csv_data = ("phone,first_name,created_at,eqLeadUUID,product,cost,email" + chr(10) +
+                    "(650) 253-0000,Ana,08/31/2026 06:40,01a0568c-3a71,Preferred,303,ana@example.com" + chr(10))
+        headers = ["phone", "first_name", "created_at", "eqLeadUUID", "product", "cost", "email"]
+        mapping = {h: {"decision": "add", "label": h} for h in headers}
+        mapping["phone"] = {"decision": "map", "target": "phone"}
+        mapping["first_name"] = {"decision": "map", "target": "first_name"}
+        mapping["email"] = {"decision": "add", "target": "email", "label": "email"}     # kept, not the real email
+        report = import_contacts_csv(organization=self.org, file_or_content=csv_data, column_mapping=mapping)
+        self.assertEqual((report["created"], report["errors"]), (1, []))
+        c = Contact.objects.get(organization=self.org)
+        self.assertEqual(c.first_name, "Ana")
+        self.assertEqual(c.email or "", "")
+        for key, value in (("lead_created_at", "08/31/2026 06:40"), ("eqleaduuid", "01a0568c-3a71"),
+                           ("product", "Preferred"), ("cost", "303"), ("lead_email", "ana@example.com")):
+            self.assertEqual(c.custom_fields.get(key), value, key)
+        self.assertTrue(ContactField.objects.filter(organization=self.org, key="lead_created_at",
+                                                    label="created_at").exists())
+
+
+class PhoneColumnNamesTests(TestCase):
+    """Common phone headers are found by themselves, so the import doesn't have to ask."""
+
+    def test_common_phone_headers(self):
+        org = Organization.objects.create(name="Phone Hdr Org", slug="phone-hdr-org")
+        for header in ("Cell #", "Mobile Number", "Phone 1", "Primary Phone", "Contact Number", "phone_no", "TEL"):
+            s = suggest_column_mappings(org, [header])
+            self.assertEqual((s[header]["decision"], s[header]["target"]), ("map", "phone"), header)
+
+
+class ChoosePhoneColumnTests(TestCase):
+    """Files with "Phone - Main" / "Phone - Work" (no plain "Phone"): the import picks the phone column itself, from
+    the names and the sample rows, instead of asking. A real 125-column vendor file asked."""
+
+    def setUp(self):
+        self.org = Organization.objects.create(name="Phone Pick Org", slug="phone-pick-org")
+
+    def pick(self, headers, rows):
+        from contacts.services import choose_phone_column
+        s = suggest_column_mappings(self.org, headers)
+        choose_phone_column(headers, rows, s)
+        return [h for h, v in s.items() if v.get("decision") == "map" and v.get("target") == "phone"], s
+
+    def test_vendor_file_main_and_work(self):
+        headers = ["Vendor", "Last Status Date", "Is DNC", "First Name", "Email", "Phone - Main", "Phone - Work",
+                   "Phone Type"]
+        rows = [["Everquote - Live Cal", "10/16/2026 09:51:43", "NO", "Norma", "z@x.com", "19499731630", "", "Mobile"],
+                ["Everquote", "10/16/2026", "NO", "Ana", "a@x.com", "(949) 555-0101", "9495550102", "Landline"]]
+        picked, s = self.pick(headers, rows)
+        self.assertEqual(picked, ["Phone - Main"])
+        self.assertEqual(s["Phone - Work"]["decision"], "add")                # kept with the lead
+        self.assertNotEqual(s["Phone Type"].get("target"), "phone")
+
+    def test_mobile_first_and_only_columns_with_numbers(self):
+        headers = ["Home Phone", "Mobile Phone", "Phone"]
+        picked, _ = self.pick(headers, [["6505550101", "6505550102", "n/a"]])
+        self.assertEqual(picked, ["Mobile Phone"])
+        picked, _ = self.pick(["Phone", "Work Phone"], [["", "+1 650 555 0103"]])     # "Phone" is empty here
+        self.assertEqual(picked, ["Work Phone"])
+
+    def test_no_numbers_anywhere_leaves_it_to_ask(self):
+        picked, _ = self.pick(["Phone - Main", "Name"], [["", "Ana"]])
+        self.assertEqual(picked, [])
+
+    def test_the_upload_preview_picks_it(self):
+        from django.core.files.uploadedfile import SimpleUploadedFile
+
+        from core.models import User
+        user = User.objects.create_user(email="o@phonepick.test", password="pw-123456789", organization=self.org,
+                                        role=User.Role.OWNER)
+        self.client.force_login(user)
+        csv_file = SimpleUploadedFile("leads.csv", b"First Name,Phone - Main,Phone - Work\nNorma,19499731630,\n",
+                                      content_type="text/csv")
+        data = self.client.post("/contacts/import/preview/", {"file": csv_file}).json()
+        self.assertEqual(data["suggestions"]["Phone - Main"], {"type": "core", "target": "phone", "decision": "map"})
+        self.assertEqual(data["suggestions"]["Phone - Work"]["decision"], "add")
+
+
+class DncLeadsOptedOutOnImportTests(TestCase):
+    """A lead file's "Is DNC" / "Is DNT" / "Do Not Call" column: a YES opts that lead out on import (never texted),
+    even with the consent box ticked; everyone else is imported (and opted in) as usual."""
+
+    def setUp(self):
+        self.org = Organization.objects.create(name="DNC Org", slug="dnc-org")
+
+    def run_import(self, csv_data, consent=True):
+        headers = csv_data.split(chr(10))[0].split(",")
+        from contacts.services import choose_phone_column
+        rows = [r.split(",") for r in csv_data.split(chr(10))[1:] if r]
+        s = suggest_column_mappings(self.org, headers)
+        choose_phone_column(headers, rows, s)
+        mapping = {h: ({"decision": v["decision"], "target": v.get("target")} if v["decision"] == "map"
+                       else {"decision": v["decision"], "label": h}) for h, v in s.items()}
+        return import_contacts_csv(organization=self.org, file_or_content=csv_data, column_mapping=mapping,
+                                   consent_attestation=consent, filename="vendor.csv")
+
+    def status(self, phone):
+        return Contact.objects.get(organization=self.org, phone=phone).sms_status
+
+    def test_dnc_yes_is_opted_out_and_the_rest_opted_in(self):
+        report = self.run_import(chr(10).join([
+            "First Name,Phone - Main,Is DNC,Is DNT",
+            "Ana,6502530001,NO,NO",
+            "Ben,6502530002,YES,NO",
+            "Cy,6502530003,NO,Yes",
+            "Di,6502530004,,",
+        ]) + chr(10))
+        self.assertEqual((report["created"], report["dnc_opted_out"], report["dnc_columns"]),
+                         (4, 2, ["Is DNC", "Is DNT"]))
+        self.assertEqual([self.status(f"+165025300{i:02d}") for i in (1, 2, 3, 4)],
+                         ["opted_in", "opted_out", "opted_out", "opted_in"])
+        from compliance.models import ConsentEvent
+        event = ConsentEvent.objects.get(contact__phone="+16502530002")
+        self.assertEqual(event.event_type, "opt_out")
+        self.assertIn("'Is DNC' = YES", event.proof_text)
+
+    def test_an_opted_in_lead_marked_dnc_later_is_opted_out(self):
+        self.run_import("First Name,Phone,Do Not Call" + chr(10) + "Ana,6502530011,N" + chr(10))
+        self.assertEqual(self.status("+16502530011"), "opted_in")
+        self.run_import("First Name,Phone,Do Not Call" + chr(10) + "Ana,6502530011,Y" + chr(10))
+        self.assertEqual(self.status("+16502530011"), "opted_out")
+
+    def test_dnc_column_names(self):
+        from contacts.services import dnc_columns
+        self.assertEqual(dnc_columns(["Is DNC", "DNT", "Do Not Contact", "do_not_text", "Phone", "Do Not Email",
+                                      "Vendor"]), ["Is DNC", "DNT", "Do Not Contact", "do_not_text"])
+
+
+class StopWinsAndListPerUploadTests(TestCase):
+    """Someone who opted out stays opted out when a file is re-imported with the consent box ticked; a lead API
+    payload with a DNC flag opts the lead out; each upload becomes its own list ("Auto leads · Dec 1" by what the leads are)."""
+
+    def setUp(self):
+        from core.models import User
+        self.org = Organization.objects.create(name="Stop Org", slug="stop-org")
+        self.user = User.objects.create_user(email="o@stop.test", password="pw-123456789", organization=self.org,
+                                             role=User.Role.OWNER)
+
+    def import_file(self, content, name="vendor_leads.csv", **extra):
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        self.client.force_login(self.user)
+        mapping = {"First Name": {"decision": "map", "target": "first_name"},
+                   "Phone": {"decision": "map", "target": "phone"}}
+        return self.client.post("/contacts/import/process/", {
+            "file": SimpleUploadedFile(name, content.encode(), content_type="text/csv"),
+            "mapping": json.dumps(mapping), "consent_attested": "1", **extra}).json()
+
+    def test_stop_wins_on_reimport(self):
+        from compliance.models import ConsentEvent
+        from compliance.services import record_consent
+        self.import_file("First Name,Phone\nAna,6502530021\n")
+        ana = Contact.objects.get(organization=self.org, phone="+16502530021")
+        record_consent(contact=ana, event_type=ConsentEvent.EventType.OPT_OUT, source=ConsentEvent.Source.KEYWORD,
+                       proof_text="Texted STOP")
+        self.import_file("First Name,Phone\nAna,6502530021\n")
+        ana.refresh_from_db()
+        self.assertEqual(ana.sms_status, Contact.SMSStatus.OPTED_OUT)
+
+    def test_each_upload_is_its_own_list(self):
+        from django.utils import timezone
+        data = self.import_file("First Name,Phone\nAna,6502530022\nBen,6502530023\n")
+        today = timezone.localdate()
+        self.assertEqual(data["list_name"], f"Leads List · {today:%b} {today.day}")
+        lst = ContactList.objects.get(id=data["list_id"])
+        self.assertEqual(lst.contacts.count(), 2)
+        again = self.import_file("First Name,Phone\nCy,6502530024\n")
+        self.assertEqual(again["list_name"], f"Leads List · {today:%b} {today.day} (2)")
+
+    def test_a_picked_list_is_still_used_and_a_failed_upload_leaves_no_list(self):
+        mine = ContactList.objects.create(organization=self.org, name="Mine")
+        data = self.import_file("First Name,Phone\nAna,6502530025\n", contact_list_id=str(mine.id))
+        self.assertEqual(data["list_id"], mine.id)
+        before = ContactList.objects.filter(organization=self.org).count()
+        self.client.post("/contacts/import/process/", {
+            "file": __import__("django.core.files.uploadedfile", fromlist=["x"]).SimpleUploadedFile(
+                "bad.csv", b"First Name\nAna\n", content_type="text/csv"),
+            "mapping": json.dumps({"First Name": {"decision": "map", "target": "first_name"}})})   # no phone column
+        self.assertEqual(ContactList.objects.filter(organization=self.org).count(), before)
+
+    def test_api_dnc_flag_opts_out(self):
+        from contacts.services import ingest_lead_data
+        c1, _ = ingest_lead_data(self.org, {"phone": "6502530026", "first_name": "Ana", "is_dnc": True})
+        c2, _ = ingest_lead_data(self.org, {"phone": "6502530027", "person": {"firstName": "Ben", "DNC": "YES"}})
+        c3, _ = ingest_lead_data(self.org, {"phone": "6502530028", "first_name": "Cy", "is_dnc": "NO"})
+        self.assertEqual([c.sms_status for c in (c1, c2, c3)], ["opted_out", "opted_out", "opted_in"])
+
+
+class ImportTotalsAddUpTests(TestCase):
+    """Total = rows in the file = created + updated + skipped (a row with an error is one skipped row). The result
+    screen once showed Total 593 for 589 created + 2 errors."""
+
+    def test_totals(self):
+        org = Organization.objects.create(name="Totals Org", slug="totals-org")
+        Contact.objects.create(organization=org, phone="+16502530031", source="Direct")
+        csv_data = chr(10).join(["Phone", "6502530031", "6502530032", "6502530033", "6502530033", "123"]) + chr(10)
+        r = import_contacts_csv(organization=org, file_or_content=csv_data,
+                                column_mapping={"Phone": {"decision": "map", "target": "phone"}})
+        self.assertEqual((r["total"], r["created"], r["updated"], r["skipped"], len(r["errors"])), (5, 2, 1, 2, 2))
+        self.assertEqual(r["total"], r["created"] + r["updated"] + r["skipped"])
+
+
+class UploadListNamesTests(TestCase):
+    """An upload's list is named after what most of its leads are ("Auto leads · Dec 1"), not the vendor's file name
+    ("leads report 3619 1796068591 8VwjEBGE")."""
+
+    def test_named_by_kind_and_day(self):
+        from django.utils import timezone
+
+        from contacts.services import list_for_upload, name_upload_list
+        org = Organization.objects.create(name="Names Org", slug="names-org")
+        today = timezone.localdate()
+        day = f"{today:%b} {today.day}"
+
+        def upload(kinds):
+            lst = list_for_upload(org, "leads report 3619 1796068591 8VwjEBGE.csv")
+            for kind in kinds:
+                c = Contact.objects.create(organization=org, phone=f"+165025340{Contact.objects.count():02d}",
+                                           source="Direct", custom_fields={"vendor_campaign_cid": kind})
+                lst.contacts.add(c)
+            return name_upload_list(lst).name
+
+        self.assertEqual(upload(["Auto (Entire State)", "Auto", "Home"]), f"Auto Leads List · {day}")
+        self.assertEqual(upload(["Auto"]), f"Auto Leads List · {day} (2)")
+        self.assertEqual(upload(["Home", "Home"]), f"Home Leads List · {day}")
+        self.assertEqual(upload(["no_campaign"]), f"Leads List · {day}")
+
+
+class LeadStagesTests(TestCase):
+    """The stage list: call results added, Sold instead of Closed Won, no Closed Lost, Quoted - Not Interested after
+    Quote Sent; every picker shows it and the AI never overwrites what an agent set."""
+
+    def test_the_list(self):
+        from contacts.stages import AGENT_STAGES, STAGE_VALUES
+        self.assertEqual(STAGE_VALUES, ["New Lead", "Called", "No Answer", "Voicemail", "Talked", "Qualified",
+                                        "Not Qualified", "Quote Sent", "Quoted - Not Interested", "Sold"])
+        self.assertTrue({"Sold", "Quoted - Not Interested", "Quote Sent"} <= AGENT_STAGES)
+        from messaging.ai.pipeline import AGENT_PROTECTED_STAGES
+        self.assertIs(AGENT_PROTECTED_STAGES, AGENT_STAGES)
+
+    def test_pickers_show_it(self):
+        from core.models import User
+        from messaging.models import Conversation, PhoneNumber
+        org = Organization.objects.create(name="Stages Org", slug="stages-org")
+        user = User.objects.create_user(email="o@stages.test", password="pw-123456789", organization=org,
+                                        role=User.Role.OWNER)
+        c = Contact.objects.create(organization=org, phone="+16502530041", source="Direct",
+                                   custom_fields={"stage": "Lost"})                 # an older stage still shows
+        number = PhoneNumber.objects.create(organization=org, e164="+16502530042", is_active=True)
+        conv = Conversation.objects.create(organization=org, contact=c, phone_number=number)
+        self.client.force_login(user)
+        for url in (f"/contacts/{c.id}/", f"/inbox/{conv.id}/"):
+            page = self.client.get(url).content.decode()
+            for label in ("📞 Called", "📵 No Answer", "📨 Voicemail", "🗣️ Talked", "🙅 Quoted - Not Interested",
+                          "🏆 Sold"):
+                self.assertIn(label, page, url)
+            self.assertNotIn("Closed Won", page, url)
+            self.assertNotIn("Wrong Number", page, url)
+            self.assertNotIn("💬 Contacted", page, url)
+            self.assertLess(page.index("📵 No Answer"), page.index("🗣️ Talked"), url)
+            self.assertNotIn("Closed Lost", page, url)
+            self.assertLess(page.index("📄 Quote Sent"), page.index("🙅 Quoted - Not Interested"), url)
+            self.assertRegex(page, r'<option value="Lost" selected>Lost</option>', url)

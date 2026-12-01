@@ -1092,7 +1092,10 @@ RELATIVE_MAX = timedelta(hours=48)
 
 def _relative_delay(text: str) -> timedelta | None:
     """How long from now the lead asked for ("in 20 min" -> 20 minutes), or None if they didn't say it that way."""
-    m = _RELATIVE_RE.search(text or "")
+    # Typed together: "afteran hour", "inan hour", "aftera couple hours" (otherwise Gemma read "5:46 PM" for an
+    # "afteran hour" at 4:46 AM)
+    text = re.sub(r"\b(after|in|within)(an?)\b", r"\1 \2", text or "", flags=re.I)
+    m = _RELATIVE_RE.search(text)
     if not m:
         return None
     if m.group("half"):
@@ -1839,8 +1842,8 @@ def _clarify_reply(client, config, conversation, chat_messages, question: str, a
     return text or f"Was that {options[0]} or {options[1]}?"
 
 
-# Stages an agent moves a lead to after qualification; the AI never changes these
-AGENT_PROTECTED_STAGES = {"Quote Sent", "Won", "Lost"}
+# Stages an agent moves a lead to (Quote Sent, Sold...); the AI never changes these
+from contacts.stages import AGENT_STAGES as AGENT_PROTECTED_STAGES  # noqa: E402
 
 
 def _check_and_update_stage(conversation: Conversation, config: AIAssistantConfig):
@@ -1848,7 +1851,7 @@ def _check_and_update_stage(conversation: Conversation, config: AIAssistantConfi
     Applies the qualification outcome to the contact's stage:
     - a failed rule (e.g. current insurer is one we can't sell to) -> 'Not Qualified' + reason
     - every required question answered and no rule failed          -> 'Qualified' (+ auto-assign)
-    Stages an agent moved further along by hand (Quote Sent, Won, Lost) are never overwritten.
+    Stages an agent set by hand (Quote Sent, Quoted - Not Interested, Sold) are never overwritten.
     """
     from .qualification import FIT, NOT_FIT, effective_questions, evaluate_fit, questions_in_play
 
@@ -2300,6 +2303,28 @@ def _process_ai_job(job: AIJob) -> AIReply | None:
                 parsed_data["final_reply"] = reply_body
         except Exception as exc:
             logger.warning("Weekday check failed for conversation %s: %s", conversation.id, exc)
+
+        # A newer text from the lead arrived while this reply was being written (Gemma takes a few seconds): this
+        # reply answers an older message, so it's dropped (nothing sent, no call booked from it) and the newer
+        # message's own job answers. ("hh", then "call me right now": the "hh" reply "Just to confirm, is 7:25 AM?"
+        # went out, then the call-now job skipped, so the lead never heard an agent was calling.)
+        if conversation.messages.filter(direction=Message.Direction.INBOUND, sender_type=Message.SenderType.CUSTOMER,
+                                        created_at__gt=trigger_message.created_at).exists():
+            logger.info("AI job %d: a newer message from the lead arrived; that one gets the reply", job.id)
+            job.status = AIJob.Status.DONE
+            job.finished_at = timezone.now()
+            job.save(update_fields=["status", "finished_at"])
+            return AIReply.objects.create(
+                conversation=conversation,
+                trigger_message=trigger_message,
+                job=job,
+                status=AIReply.Status.SKIPPED,
+                skip_reason="A newer message from the lead arrived; that one gets the reply.",
+                model_name=model_name,
+                raw_output=raw_text,
+                parsed_output=parsed_data,
+                latency_ms=latency_ms,
+            )
 
         # Step 6: Check if model determined needs_human
         if parsed_data.get("needs_human"):

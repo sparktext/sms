@@ -5,6 +5,7 @@ from datetime import date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 from django.test import TestCase, override_settings
+from django.utils import timezone
 
 from campaigns import automations as auto
 from campaigns.models import Automation, AutomationSend, AutomationStep
@@ -472,7 +473,7 @@ class RepliesToAutomationTextsTests(AutomationTestCase):
 
 
 class StarterTemplatesTests(AutomationTestCase):
-    """Every account gets the same 12 starter templates (the pilot agency's, word for word), in the same categories:
+    """Every account gets the same 15 starter templates (the pilot agency's 12, word for word, plus Home Quote 1-3), in the same categories:
     new accounts when they're set up, existing ones from migration campaigns/0008."""
     BIRTHDAY = ["Birthday Wishes"]
     RENEWALS = ["Policy Renewal - 1 Week Before", "Policy Renewal - 30 Days Before", "Policy Renewal - Due Now"]
@@ -482,15 +483,15 @@ class StarterTemplatesTests(AutomationTestCase):
         qs = CampaignTemplate.objects.filter(organization=org)
         return sorted((qs.filter(category=category) if category else qs).values_list("name", flat=True))
 
-    def test_a_new_account_gets_the_12_in_the_same_categories(self):
+    def test_a_new_account_gets_the_15_in_the_same_categories(self):
         from campaigns.models import TemplateCategory
         from campaigns.services import DEFAULT_CAMPAIGN_TEMPLATES, ensure_default_campaign_templates
         ensure_default_campaign_templates(self.org)
-        self.assertEqual(len(self.names(self.org)), 12)
+        self.assertEqual(len(self.names(self.org)), 15)
         self.assertEqual(self.names(self.org), sorted(t["name"] for t in DEFAULT_CAMPAIGN_TEMPLATES))
         self.assertEqual(self.names(self.org, "birthday"), self.BIRTHDAY)
         self.assertEqual(self.names(self.org, "renewals"), self.RENEWALS)
-        self.assertEqual(len(self.names(self.org, "follow_up")), 3)                    # the 3 Auto Quote texts
+        self.assertEqual(len(self.names(self.org, "follow_up")), 6)                    # Auto + Home Quote 1-3
         self.assertEqual(list(TemplateCategory.objects.filter(organization=self.org).order_by("order")
                               .values_list("name", flat=True)),
                          ["Marketing & Broadcasts", "Quick Replies", "Lead Follow-up", "Transactional & Reminders",
@@ -705,3 +706,377 @@ class AutomationTestSendTests(AutomationTestCase):
         prompt = build_system_prompt(self.config, conv)
         self.assertIn('say who we are: e.g. "This is the team at Pacific Haven Insurance!"', prompt)
         self.assertIn("never thank or welcome them when they didn't thank us", prompt)
+
+
+class SimplerNewCampaignPageTests(AutomationTestCase):
+    """The New Campaign page has no summary panel or tag buttons, and the AI playbook opens in a popup that's still
+    part of the form."""
+
+    def page(self):
+        self.client.force_login(self.owner)
+        return self.client.get("/campaigns/new/")
+
+    def test_no_summary_or_tag_buttons_and_the_playbook_is_a_popup(self):
+        page = self.page()
+        self.assertEqual(page.status_code, 200)
+        self.assertNotContains(page, 'id="campaign-summary"')
+        self.assertNotContains(page, "Click tag to insert")
+        body = page.content.decode()
+        self.assertIn('id="aiPlaybookModal"', body)
+        self.assertIn('<span id="ai-mode-label">Default AI Assistant</span>', body)
+        form_start = body.index('id="campaign-form"')
+        form_end = body.index("</form>", form_start)
+        for field in ('name="ai_mode"', 'name="ai_campaign_goal"', 'name="ai_special_instructions"',
+                      'name="ai_qualification_questions_json"'):
+            self.assertTrue(form_start < body.index(field) < form_end, field)   # the popup's fields still submit
+
+    def test_a_custom_playbook_is_still_saved(self):
+        self.contact()
+        self.client.force_login(self.owner)
+        self.client.post("/campaigns/new/", {
+            "name": "Promo", "phone_number_id": self.number.id, "message_template": "Hi {{ first_name }}!",
+            "ai_mode": "custom", "ai_campaign_goal": "Book renewal calls", "ai_special_instructions": "Be brief",
+            "ai_qualification_questions_json": "[]", "timing": "now", "save_draft": "1"})
+        from campaigns.models import Campaign
+        c = Campaign.objects.get(name="Promo")
+        self.assertEqual((c.ai_mode, c.ai_campaign_goal, c.ai_special_instructions),
+                         ("custom", "Book renewal calls", "Be brief"))
+
+
+class AddLeadsFromCampaignPageTests(AutomationTestCase):
+    """Leads can be uploaded (CSV / Excel) or added one by one right on the New Campaign page, with the same popups as
+    the Contacts page; they sit outside the campaign form (they have their own form)."""
+
+    def test_campaign_page_has_the_add_leads_popups_outside_its_form(self):
+        ContactList.objects.create(organization=self.org, name="Renewals Dec")
+        self.client.force_login(self.owner)
+        body = self.client.get("/campaigns/new/").content.decode()
+        self.assertIn('onclick="openCsvModal()"', body)
+        self.assertIn('onclick="openAddContactModal()"', body)
+        self.assertIn('id="campaign-lists"', body)
+        form_start = body.index('id="campaign-form"')
+        form_end = body.index("</form>", form_start)
+        for popup in ('id="csvImportModal"', 'id="addContactModal"'):
+            self.assertGreater(body.index(popup), form_end, popup)
+        self.assertIn(">Renewals Dec</option>", body)                   # lists to add the new leads to
+        self.assertIn("window.onLeadsAdded = ", body)
+
+    def test_contacts_page_keeps_them(self):
+        self.client.force_login(self.owner)
+        page = self.client.get("/contacts/")
+        self.assertEqual(page.status_code, 200)
+        for bit in ('id="csvImportModal"', 'id="addContactModal"', "Done & View Contacts", "function processCsvImport"):
+            self.assertContains(page, bit)
+        self.assertNotContains(page, "window.onLeadsAdded = ")            # there it reloads the page as before
+
+
+class CampaignSuggestionTests(AutomationTestCase):
+    """New campaign: the newest 3 leads it goes to say what they asked a quote for (auto / home...), which gives the
+    name ("Auto Campaign", then "Auto Campaign 2"...) and the template to start from. Never the list's name."""
+
+    def lead(self, detail, **kw):
+        c = self.contact(**kw)
+        c.custom_fields = {**c.custom_fields, "detail": json.dumps(detail) if detail is not None else ""}
+        c.save()
+        return c
+
+    def test_what_a_lead_asked_for(self):
+        from campaigns.services import lead_kind
+        self.assertEqual(lead_kind(self.lead({"vertical": "Auto"})), "auto")
+        self.assertEqual(lead_kind(self.lead({"homePolicy": {"yearBuilt": 1990}, "autoPolicy": {}})), "home")
+        self.assertIsNone(lead_kind(self.lead({"autoPolicy": {}, "homePolicy": {}})))
+        self.assertIsNone(lead_kind(self.lead(None)))
+
+    def test_name_numbering_and_template(self):
+        from campaigns.models import Campaign, CampaignTemplate
+        from campaigns.services import suggest_campaign
+        intro = CampaignTemplate.objects.create(organization=self.org, name="Auto Quote 1 - Intro", body="Hi",
+                                                category="follow_up")
+        CampaignTemplate.objects.create(organization=self.org, name="Home & Auto Bundle", body="Hi", category="marketing")
+        for _ in range(3):
+            self.lead({"vertical": "auto"})
+        leads = Contact.objects.filter(organization=self.org)
+        s = suggest_campaign(self.org, leads)
+        self.assertEqual((s["kind"], s["name"], s["template_id"]), ("auto", "Auto Campaign", intro.id))
+        self.assertEqual(s["reason"], "all 3 leads asked for auto quotes, all 1-7 days old")
+        Campaign.objects.create(organization=self.org, name="auto campaign", phone_number=self.number,
+                                message_template="Hi")
+        self.assertEqual(suggest_campaign(self.org, leads)["name"], "Auto Campaign 2")
+        Campaign.objects.create(organization=self.org, name="Auto Campaign 2", phone_number=self.number,
+                                message_template="Hi")
+        self.assertEqual(suggest_campaign(self.org, leads)["name"], "Auto Campaign 3")
+
+    def test_most_of_the_audience_decides_not_the_newest(self):
+        from campaigns.services import suggest_campaign
+        for _ in range(4):
+            self.lead({"vertical": "auto"})
+        for _ in range(2):
+            self.lead({"vertical": "home"})                              # newest, but fewer
+        self.lead(None)                                                  # kind unknown: not counted
+        s = suggest_campaign(self.org, Contact.objects.filter(organization=self.org))
+        self.assertEqual((s["kind"], s["name"]), ("auto", "Auto Campaign"))
+        self.assertEqual(s["reason"], "4 of 6 leads asked for auto quotes, all 1-7 days old")
+
+    def test_a_tie_goes_to_the_newest_and_unknown_gives_nothing(self):
+        from campaigns.services import suggest_campaign
+        for _ in range(3):
+            self.lead({"vertical": "auto"})
+        for _ in range(3):
+            self.lead({"vertical": "home"})                              # newer: these decide
+        s = suggest_campaign(self.org, Contact.objects.filter(organization=self.org))
+        self.assertEqual((s["kind"], s["name"], s["template_id"]), ("home", "Home Campaign", None))
+        self.assertIsNone(suggest_campaign(self.org, Contact.objects.filter(organization=self.org, first_name="nobody")))
+
+    def test_only_sent_when_the_new_campaign_page_asks(self):
+        self.lead({"vertical": "auto"})
+        self.client.force_login(self.owner)
+        self.assertIsNone(self.client.get("/campaigns/api/audience-preview/").json()["suggestion"])
+        self.assertEqual(self.client.get("/campaigns/api/audience-preview/?suggest=1").json()["suggestion"]["name"],
+                         "Auto Campaign")
+        page = self.client.get("/campaigns/new/").content.decode()
+        self.assertIn('params.append("suggest", "1")', page)
+        self.assertIn('id="campaign-suggestion"', page)
+
+
+class QuoteTemplateByLeadAgeTests(AutomationTestCase):
+    """The lead's age picks the quote template: Quote 1 (1-7 days), Quote 2 (8-30 days), Quote 3 (over 30 days), for
+    auto and home alike. Age comes from the quote request's receivedAt, else a date column, else when it was added."""
+
+    def setUp(self):
+        super().setUp()
+        from campaigns.services import ensure_default_campaign_templates
+        ensure_default_campaign_templates(self.org)
+        self.today = timezone.localdate()
+
+    def lead(self, kind="auto", received=None, column=None):
+        detail = {"vertical": kind}
+        if received is not None:
+            detail["receivedAt"] = f"{received.isoformat()}T05:30:40.000Z"
+        fields = {"detail": json.dumps(detail)}
+        if column is not None:
+            fields["lead_created_at"] = column
+        return self.contact(**fields)
+
+    def ago(self, days):
+        return self.today - timedelta(days=days)
+
+    def test_age_stages(self):
+        from campaigns.services import lead_age_stage
+        for days, stage in ((0, 1), (1, 1), (7, 1), (8, 2), (30, 2), (31, 3), (90, 3)):
+            self.assertEqual(lead_age_stage(self.lead(received=self.ago(days)), self.today)[0], stage, days)
+
+    def test_where_the_date_comes_from(self):
+        from campaigns.services import lead_received_on
+        self.assertEqual(lead_received_on(self.lead(received=date(2026, 8, 31))), date(2026, 8, 31))
+        self.assertEqual(lead_received_on(self.lead(column="08/30/2026 19:28")), date(2026, 8, 30))
+        self.assertEqual(lead_received_on(self.lead()), self.today)                # just added, no dates in the file
+
+    def test_template_follows_kind_and_age(self):
+        from campaigns.services import suggest_campaign
+        cases = (("auto", 3, "Auto Quote 1 - New lead (1-7 days)"), ("auto", 15, "Auto Quote 2 - Follow-up (8-30 days)"),
+                 ("auto", 60, "Auto Quote 3 - Older lead (30+ days)"), ("home", 2, "Home Quote 1 - New lead (1-7 days)"),
+                 ("home", 20, "Home Quote 2 - Follow-up (8-30 days)"), ("home", 45, "Home Quote 3 - Older lead (30+ days)"))
+        for kind, days, template in cases:
+            Contact.objects.filter(organization=self.org).delete()
+            for _ in range(3):
+                self.lead(kind, received=self.ago(days))
+            s = suggest_campaign(self.org, Contact.objects.filter(organization=self.org))
+            self.assertEqual(s["template_name"], template, (kind, days))
+        self.assertEqual(s["reason"], "all 3 leads asked for home quotes, all 30+ days old")
+
+    def test_most_of_the_leads_decide_the_age(self):
+        from campaigns.services import suggest_campaign
+        for _ in range(4):
+            self.lead(received=self.ago(20))
+        self.lead(received=self.ago(2))
+        s = suggest_campaign(self.org, Contact.objects.filter(organization=self.org))
+        self.assertEqual((s["stage"], s["template_name"]), (2, "Auto Quote 2 - Follow-up (8-30 days)"))
+        self.assertEqual(s["reason"], "all 5 leads asked for auto quotes, 4 of them 8-30 days old")
+
+    def test_home_templates_are_starters_with_the_auto_wording(self):
+        from campaigns.services import DEFAULT_CAMPAIGN_TEMPLATES
+        bodies = {t["name"]: t["body"] for t in DEFAULT_CAMPAIGN_TEMPLATES}
+        self.assertIn("requesting a home insurance quote!", bodies["Home Quote 1 - New lead (1-7 days)"])
+        self.assertIn("Many homeowners find discounts", bodies["Home Quote 3 - Older lead (30+ days)"])
+        self.assertEqual(bodies["Auto Quote 2 - Follow-up (8-30 days)"].replace("auto", "home"),
+                         bodies["Home Quote 2 - Follow-up (8-30 days)"])
+
+
+class CampaignAutosaveTests(AutomationTestCase):
+    """Going back from the New Campaign page lost everything: the page now keeps it as a draft by itself (autosave)."""
+
+    def autosave(self, url, **fields):
+        self.client.force_login(self.owner)
+        data = {"name": "", "phone_number_id": self.number.id, "message_template": "", "timing": "immediate",
+                "ai_mode": "default", "ai_qualification_questions_json": "[]", "save_draft": "1", "autosave": "1",
+                **fields}
+        return self.client.post(url, data)
+
+    def test_first_autosave_makes_a_draft_then_updates_it(self):
+        from campaigns.models import Campaign
+        r = self.autosave("/campaigns/new/", name="Renewals", message_template="Hi {{ first_name }}")
+        data = r.json()
+        self.assertEqual(data["status"], "saved")
+        c = Campaign.objects.get(id=data["id"])
+        self.assertEqual((c.name, c.status, c.message_template), ("Renewals", Campaign.Status.DRAFT, "Hi {{ first_name }}"))
+        self.assertEqual(data["edit_url"], f"/campaigns/{c.id}/edit/")
+        again = self.autosave(data["edit_url"], name="Renewals Dec", message_template="Hi again").json()
+        self.assertEqual(again["id"], c.id)
+        c.refresh_from_db()
+        self.assertEqual((c.name, c.message_template), ("Renewals Dec", "Hi again"))
+        self.assertEqual(Campaign.objects.filter(organization=self.org).count(), 1)
+        page = self.client.get("/campaigns/")                       # no "Draft saved" banner left over for later
+        self.assertNotContains(page, "saved successfully")
+
+    def test_never_stopped_by_a_missing_name_or_number(self):
+        from campaigns.models import Campaign
+        data = self.autosave("/campaigns/new/", phone_number_id="", message_template="Hi").json()
+        c = Campaign.objects.get(id=data["id"])
+        self.assertEqual((c.name, c.phone_number_id), ("Untitled draft", self.number.id))
+
+    def test_a_scheduled_campaign_is_never_turned_into_a_draft(self):
+        from django.utils import timezone
+
+        from campaigns.models import Campaign
+        c = Campaign.objects.create(organization=self.org, name="Later", phone_number=self.number,
+                                    message_template="Hi", status=Campaign.Status.SCHEDULED,
+                                    scheduled_at=timezone.now() + timedelta(days=1))
+        self.assertEqual(self.autosave(f"/campaigns/{c.id}/edit/", name="Changed").json(), {"status": "skipped"})
+        c.refresh_from_db()
+        self.assertEqual((c.name, c.status), ("Later", Campaign.Status.SCHEDULED))
+
+    def test_the_page_autosaves_new_campaigns_and_drafts_only(self):
+        from django.utils import timezone
+
+        from campaigns.models import Campaign
+        self.client.force_login(self.owner)
+        self.assertContains(self.client.get("/campaigns/new/"), "window.campaignAutosave = ")
+        draft = Campaign.objects.create(organization=self.org, name="D", phone_number=self.number, message_template="Hi")
+        self.assertContains(self.client.get(f"/campaigns/{draft.id}/edit/"), "window.campaignAutosave = ")
+        later = Campaign.objects.create(organization=self.org, name="S", phone_number=self.number, message_template="Hi",
+                                        status=Campaign.Status.SCHEDULED, scheduled_at=timezone.now() + timedelta(days=1))
+        self.assertNotContains(self.client.get(f"/campaigns/{later.id}/edit/"), "window.campaignAutosave = ")
+
+
+class LeadKindFromFileColumnsTests(AutomationTestCase):
+    """Leads uploaded from a vendor file have no quote request: their kind comes from the file's own columns
+    ("Vendor Campaign (CID)" = "Auto (Entire State)" / "Home"), else their details (vehicles / year built)."""
+
+    def kind(self, **fields):
+        from campaigns.services import lead_kind
+        return lead_kind(self.contact(**fields))
+
+    def test_kind_columns(self):
+        self.assertEqual(self.kind(vendor_campaign_cid="Auto (Entire State)"), "auto")
+        self.assertEqual(self.kind(vendor_campaign_cid="Home", field_1st_vehicle_make="TOYOTA"), "home")   # column wins
+        self.assertEqual(self.kind(vertical="Life Insurance"), "life")
+        self.assertIsNone(self.kind(vendor_campaign_cid="no_campaign"))
+        self.assertIsNone(self.kind(phone_type="Home", address_type="Home"))            # not about the quote
+        self.assertIsNone(self.kind(product="Premium"))
+        self.assertIsNone(self.kind(vendor_campaign_cid="Automatic renewals"))          # a whole word only
+
+    def test_details(self):
+        self.assertEqual(self.kind(field_1st_vehicle_make="HONDA"), "auto")
+        self.assertEqual(self.kind(year_built="1975"), "home")
+        self.assertIsNone(self.kind(field_3rd_vehicle_year="0"))
+
+    def test_vendor_date_with_seconds_and_am_pm(self):
+        from campaigns.services import lead_received_on
+        self.assertEqual(lead_received_on(self.contact(lead_created_at="10/08/2026 11:05:46 PM")), date(2026, 10, 8))
+
+
+class SuggestionsOnDraftsTests(AutomationTestCase):
+    """An autosaved draft saved before it had a name ("Untitled draft") still gets the suggested name on its edit
+    page; a scheduled campaign's page asks for no suggestion."""
+
+    def test_draft_pages_ask_for_suggestions(self):
+        from django.utils import timezone
+
+        from campaigns.models import Campaign
+        self.client.force_login(self.owner)
+        draft = Campaign.objects.create(organization=self.org, name="Untitled draft", phone_number=self.number,
+                                        message_template="")
+        page = self.client.get(f"/campaigns/{draft.id}/edit/").content.decode()
+        self.assertIn('params.append("suggest", "1")', page)
+        self.assertIn('nameInput.value === "Untitled draft"', page)
+        self.assertIn('<form id="campaign-form" method="post" autocomplete="off"', page)   # no stale values restored
+        later = Campaign.objects.create(organization=self.org, name="S", phone_number=self.number, message_template="Hi",
+                                        status=Campaign.Status.SCHEDULED, scheduled_at=timezone.now() + timedelta(days=1))
+        self.assertNotIn('params.append("suggest", "1")', self.client.get(f"/campaigns/{later.id}/edit/").content.decode())
+
+
+class AudienceFirstAndDraftSuggestionTests(AutomationTestCase):
+    """The page asks who gets it first (the name and template come from those leads); a draft opened again still
+    follows the audience for the name / template it filled in itself, and doesn't count itself when numbering."""
+
+    def test_audience_card_comes_first(self):
+        self.client.force_login(self.owner)
+        page = self.client.get("/campaigns/new/").content.decode()
+        self.assertLess(page.index("</span>Audience</h2>"), page.index("</span>Message</h2>"))
+        self.assertLess(page.index("</span>Message</h2>"), page.index("</span>Name</h2>"))      # one number: just Name
+        self.assertNotIn("recogniseOwnSuggestions", page)                 # a new page has nothing to recognise
+
+    def test_draft_page_recognises_its_own_suggestions_and_sends_its_id(self):
+        from campaigns.models import Campaign
+        self.client.force_login(self.owner)
+        draft = Campaign.objects.create(organization=self.org, name="Home Campaign 2", phone_number=self.number,
+                                        message_template="Hi")
+        page = self.client.get(f"/campaigns/{draft.id}/edit/").content.decode()
+        self.assertIn("recogniseOwnSuggestions", page)
+        self.assertIn(f'params.append("campaign", "{draft.id}")', page)
+
+    def test_numbering_leaves_out_the_campaign_being_edited(self):
+        from campaigns.models import Campaign
+        from campaigns.services import _next_campaign_name
+        Campaign.objects.create(organization=self.org, name="Home Campaign", phone_number=self.number, message_template="x")
+        mine = Campaign.objects.create(organization=self.org, name="Home Campaign 2", phone_number=self.number,
+                                       message_template="x")
+        self.assertEqual(_next_campaign_name(self.org, "Home Campaign"), "Home Campaign 3")
+        self.assertEqual(_next_campaign_name(self.org, "Home Campaign", exclude_id=mine.id), "Home Campaign 2")
+
+
+class KeepOwnSuggestedNameTests(AutomationTestCase):
+    """Reopening "Auto Campaign 6" while "Auto Campaign 7" exists renamed it "Auto Campaign 8" with the same audience:
+    a campaign already named for the kind keeps its name; another kind still renames it."""
+
+    def test_keeps_its_name_while_the_kind_is_the_same(self):
+        from campaigns.models import Campaign
+        from campaigns.services import _next_campaign_name
+        mk = lambda n: Campaign.objects.create(organization=self.org, name=n, phone_number=self.number,  # noqa: E731
+                                               message_template="x")
+        for n in ("Auto Campaign", "Auto Campaign 7"):
+            mk(n)
+        mine = mk("Auto Campaign 6")
+        self.assertEqual(_next_campaign_name(self.org, "Auto Campaign", exclude_id=mine.id), "Auto Campaign 6")
+        self.assertEqual(_next_campaign_name(self.org, "Home Campaign", exclude_id=mine.id), "Home Campaign")
+        twin = mk("Auto Campaign 7")                                    # a name another campaign also has: renumbered
+        self.assertEqual(_next_campaign_name(self.org, "Auto Campaign", exclude_id=twin.id), "Auto Campaign 8")
+        self.assertEqual(_next_campaign_name(self.org, "Auto Campaign"), "Auto Campaign 8")          # a new campaign
+
+
+class SendFromOnlyWithSeveralNumbersTests(AutomationTestCase):
+    """The "Send from" picker shows only when there's more than one number to choose from; with one, the campaign
+    simply sends from it."""
+
+    def test_one_number_no_picker(self):
+        self.client.force_login(self.owner)
+        page = self.client.get("/campaigns/new/").content.decode()
+        self.assertNotIn('<select id="phone-number-id"', page)
+        self.assertIn(f'<input type="hidden" id="phone-number-id" name="phone_number_id" value="{self.number.id}">', page)
+        self.assertNotIn("Send from", page)
+
+    def test_two_numbers_picker(self):
+        PhoneNumber.objects.create(organization=self.org, e164="+16505550198", is_active=True)
+        self.client.force_login(self.owner)
+        page = self.client.get("/campaigns/new/").content.decode()
+        self.assertIn('<select id="phone-number-id"', page)
+        self.assertIn("</span>Name &amp; number</h2>", page)
+
+    def test_saving_with_one_number_uses_it(self):
+        from campaigns.models import Campaign
+        self.client.force_login(self.owner)
+        self.client.post("/campaigns/new/", {"name": "One number", "phone_number_id": str(self.number.id),
+                                             "message_template": "Hi", "ai_mode": "default",
+                                             "ai_qualification_questions_json": "[]", "timing": "immediate",
+                                             "save_draft": "1"})
+        self.assertEqual(Campaign.objects.get(name="One number").phone_number, self.number)

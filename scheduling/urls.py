@@ -20,4 +20,8 @@ urlpatterns = [
     path("calls/hot/", views.hot_leads, name="hot_leads"),
     path("calls/hot/<int:event_id>/answer/", views.answer_hot_lead, name="answer_hot_lead"),
     path("calls/hot/<int:event_id>/ignore/", views.ignore_hot_lead, name="ignore_hot_lead"),
+    path("calls/<int:event_id>/outcome/", views.call_outcome, name="call_outcome"),
+    path("calls/<int:event_id>/transcript/", views.call_transcript, name="call_transcript"),
+    path("calls/<int:event_id>/transcript/save/", views.save_call_transcript, name="save_call_transcript"),
+    path("calls/<int:event_id>/transcript/skip/", views.skip_call_transcript, name="skip_call_transcript"),
 ]

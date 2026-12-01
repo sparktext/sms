@@ -41,7 +41,7 @@
       if ([...sel.options].some((o) => o.value === String(id))) return;
       const opt = document.createElement('option');
       opt.value = String(id);
-      opt.textContent = sel.id === 'remote_list_id' ? name + ' (0 contacts)' : name;
+      opt.textContent = sel.id === 'remote_list_id' ? name + ' (0 leads)' : name;
       sel.appendChild(opt);
     });
     const target = selectedId && document.getElementById(selectedId);
@@ -79,7 +79,7 @@
     const lower = name.toLowerCase();
     if (selectId) {
       const sel = document.getElementById(selectId);
-      const hit = sel && [...sel.options].find((o) => o.value && o.textContent.replace(/\s*\(\d+ contacts?\)\s*$/, '').trim().toLowerCase() === lower);
+      const hit = sel && [...sel.options].find((o) => o.value && o.textContent.replace(/\s*\(\d+ (contacts?|leads?)\)\s*$/, '').trim().toLowerCase() === lower);
       if (hit) { sel.value = hit.value; closeRow(w); return; }
     }
     if (chips) {

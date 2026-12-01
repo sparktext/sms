@@ -18,9 +18,13 @@ from .lead_dossier import extract_contact_lead_details, label_for
 from .lead_editor import apply_lead_edits, contact_lead_editor
 from .models import Contact, ContactField, ContactList
 from .services import (
+    choose_phone_column,
+    dnc_columns,
     fetch_and_import_remote_leads,
     import_contacts_csv,
     ingest_lead_data,
+    list_for_upload,
+    name_upload_list,
     preview_csv,
     save_contact,
     suggest_column_mappings,
@@ -317,7 +321,7 @@ def add_contact(request):
                 "first_name": contact.first_name,
                 "last_name": contact.last_name,
             })
-        messages.success(request, f"Contact {contact.phone} saved successfully.")
+        messages.success(request, f"Lead {contact.phone} saved successfully.")
         return redirect("contacts:list")
 
     except ValidationError as ve:
@@ -352,6 +356,8 @@ def import_preview(request):
             return JsonResponse({"status": "error", "message": "The uploaded file appears to be empty."}, status=400)
 
         suggestions = suggest_column_mappings(org, preview["headers"])
+        # "Phone - Main" / "Phone - Work" / several phone columns: pick THE phone column so nobody has to
+        choose_phone_column(preview["headers"], preview["rows"], suggestions)
         approved_fields = list(ContactField.objects.filter(organization=org).values("key", "label"))
 
         return JsonResponse({
@@ -361,6 +367,7 @@ def import_preview(request):
             "duplicate_headers": preview["duplicate_headers"],
             "warning": preview["warning"],
             "suggestions": suggestions,
+            "dnc_columns": dnc_columns(preview["headers"]),     # leads marked YES there are opted out on import
             "approved_fields": approved_fields,
         })
     except ValidationError as ve:
@@ -400,6 +407,12 @@ def import_process(request):
         except ContactList.DoesNotExist:
             pass
 
+    made_list = target_list is None
+    if made_list:
+        # No list picked: the upload becomes its own list ("Auto Leads List · Dec 1"), so a campaign can go to exactly
+        # these leads
+        target_list = list_for_upload(org, uploaded_file.name)
+
     consent_attested = request.POST.get("consent_attested", "").lower() in ("true", "1", "yes", "on")
     attestation_text = request.POST.get("attestation_text", "").strip()
     default_source = (request.POST.get("default_source") or request.POST.get("default_vendor") or "").strip() or "Direct"
@@ -415,14 +428,25 @@ def import_process(request):
             attestation_text=attestation_text,
             filename=uploaded_file.name,
         )
+        if made_list and not target_list.contacts.exists():
+            target_list.delete()                           # nothing came in: no empty list left behind
+            target_list = None
+        elif made_list:
+            name_upload_list(target_list)                  # "Auto Leads List · Dec 1", from what the leads are
         return JsonResponse({
             "status": "success",
             "report": report,
+            "list_id": target_list.id if target_list else None,
+            "list_name": target_list.name if target_list else "",
         })
     except ValidationError as ve:
+        if made_list and not target_list.contacts.exists():
+            target_list.delete()
         err_msg = "; ".join(ve.messages) if hasattr(ve, "messages") else str(ve)
         return JsonResponse({"status": "error", "message": err_msg}, status=400)
     except Exception as exc:
+        if made_list and not target_list.contacts.exists():
+            target_list.delete()
         return JsonResponse({"status": "error", "message": f"Import failed: {str(exc)}"}, status=400)
 
 
@@ -545,7 +569,8 @@ def contact_detail(request, contact_id):
     org_members = list(
         User.objects.filter(organization=org, is_active=True).order_by("first_name", "email")
     )
-    standard_stages = ["New Lead", "Contacted", "Qualified", "Not Qualified", "Quote Sent", "Won", "Lost"]
+    from .stages import STAGE_VALUES
+    standard_stages = STAGE_VALUES
 
     if not active_phones and not active_conv:
         can_send = False
@@ -951,7 +976,7 @@ def edit_contact(request, contact_id):
                 "first_name": updated.first_name,
                 "last_name": updated.last_name,
             })
-        messages.success(request, "Contact updated successfully.")
+        messages.success(request, "Lead updated successfully.")
         return redirect("contacts:detail", contact_id=updated.id)
 
     except ValidationError as ve:
@@ -993,8 +1018,8 @@ def delete_contact(request, contact_id):
         return redirect("contacts:list")
 
     if _is_ajax(request):
-        return JsonResponse({"status": "success", "message": f"Contact {phone} deleted."})
-    messages.success(request, f"Contact {phone} deleted.")
+        return JsonResponse({"status": "success", "message": f"Lead {phone} deleted."})
+    messages.success(request, f"Lead {phone} deleted.")
     return redirect("contacts:list")
 
 
@@ -1023,7 +1048,7 @@ def contacts_bulk_action(request):
             contact_ids_raw = []
 
     if not contact_ids_raw:
-        return JsonResponse({"status": "error", "message": "No contacts selected."}, status=400)
+        return JsonResponse({"status": "error", "message": "No leads selected."}, status=400)
 
     contacts_qs = Contact.objects.filter(id__in=contact_ids_raw, organization=org)
     count = contacts_qs.count()
@@ -1090,16 +1115,6 @@ def lists_index(request):
         .order_by("name")
     )
 
-    all_contacts = Contact.objects.filter(organization=org).order_by("first_name", "last_name", "phone")
-
-    # Fetch all list memberships in a single query for modal status badges
-    memberships = {cl.id: [] for cl in lists}
-    if lists:
-        for cl_id, c_id in ContactList.contacts.through.objects.filter(
-            contactlist_id__in=list(memberships.keys())
-        ).values_list("contactlist_id", "contact_id"):
-            memberships[cl_id].append(c_id)
-
     total_memberships = sum(cl.contact_count for cl in lists)
     total_opted_in = sum(cl.opted_in_count for cl in lists)
 
@@ -1109,10 +1124,28 @@ def lists_index(request):
         "total_lists": len(lists),
         "total_memberships": total_memberships,
         "total_opted_in": total_opted_in,
-        "all_contacts": all_contacts,
-        "memberships_json": json.dumps(memberships),
+        # the "Add Leads" popup fetches its leads only when it opens (list_pick_leads): writing every lead into
+        # this page made it over a megabyte, so the page and every delete/rename (which reloads it) were slow
+        "total_leads": Contact.objects.filter(organization=org).count(),
     }
     return render(request, "contacts/lists_index.html", context)
+
+
+@login_required
+def list_pick_leads(request, list_id):
+    """The leads the "Add Leads" popup on the lists page offers for one list, with who is already in it."""
+    org = request.user.organization
+    if not org:
+        return JsonResponse({"leads": []})
+    cl = get_object_or_404(ContactList, id=list_id, organization=org)
+    member_ids = set(cl.contacts.values_list("id", flat=True))
+    leads = [
+        {"id": cid, "name": f"{first} {last}".strip(), "phone": phone, "status": status, "member": cid in member_ids}
+        for cid, first, last, phone, status in Contact.objects.filter(organization=org)
+        .order_by("first_name", "last_name", "phone")
+        .values_list("id", "first_name", "last_name", "phone", "sms_status")
+    ]
+    return JsonResponse({"leads": leads})
 
 
 def _member_search(qs, q: str):
@@ -1299,7 +1332,7 @@ def create_list(request):
     if is_json:
         return JsonResponse({"status": "success", "id": cl.id, "name": cl.name})
 
-    messages.success(request, f"Contact list '{cl.name}' created successfully.")
+    messages.success(request, f"Lead list '{cl.name}' created successfully.")
     return redirect("contacts:lists")
 
 
@@ -1339,7 +1372,7 @@ def edit_list(request, list_id):
     if is_json:
         return JsonResponse({"status": "success", "id": cl.id, "name": cl.name})
 
-    messages.success(request, f"Contact list renamed to '{cl.name}'.")
+    messages.success(request, f"Lead list renamed to '{cl.name}'.")
     return redirect("contacts:lists")
 
 
@@ -1366,7 +1399,7 @@ def delete_list(request, list_id):
     if is_json:
         return JsonResponse({"status": "success", "message": f"List '{name}' deleted."})
 
-    messages.success(request, f"Contact list '{name}' deleted.")
+    messages.success(request, f"Lead list '{name}' deleted.")
     return redirect("contacts:lists")
 
 

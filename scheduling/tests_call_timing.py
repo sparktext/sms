@@ -3,7 +3,7 @@ as a call request, and booked calls nobody marked as called: owners/admins are t
 from datetime import datetime, timedelta
 from unittest.mock import patch
 
-from django.test import override_settings
+from django.test import TestCase, override_settings
 from django.utils import timezone
 
 from messaging.ai.fake_client import FakeAIClient
@@ -237,3 +237,13 @@ class MissedCallTests(ClockTestCase):
         self.assertIn("✓ Mark called", page)
         CalendarEvent.objects.filter(pk=event.pk).update(answered_at=timezone.now())
         self.assertIn("✓ Called</button>", self.client.get(f"/inbox/{conv.id}/").content.decode())
+
+
+class RunTogetherRelativeTimesTests(TestCase):
+    """"can you schedule it for afteran hour" (typed together) is read as an hour from now, like "after an hour"."""
+
+    def test_run_together(self):
+        from messaging.ai.pipeline import _relative_delay
+        for text in ("can you schedule it for afteran hour", "inan hour", "afteran hour pls"):
+            self.assertEqual(_relative_delay(text), timedelta(hours=1), text)
+        self.assertIsNone(_relative_delay("whatever works"))

@@ -9,7 +9,7 @@
             <input type="checkbox" id="selectAllMembers" onchange="toggleAllMembers(this.checked)" title="Select everyone on this page"
                    class="rounded border-gray-300 text-brand-600 focus:ring-brand-500 cursor-pointer">
           </th>
-          <th class="py-3 px-3">Contact</th>
+          <th class="py-3 px-3">Lead</th>
           <th class="py-3 px-3">Phone</th>
           <th class="py-3 px-3">Email</th>
           <th class="py-3 pl-3 pr-5 text-right"><span class="sr-only">Actions</span></th>
@@ -49,7 +49,7 @@
             <button type="button"
                     onclick="removeMembers(['{{ c.id }}'], '{% if c.first_name or c.last_name %}{{ c.first_name|escapejs }} {{ c.last_name|escapejs }}{% else %}{{ c.phone|escapejs }}{% endif %}')"
                     class="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-gray-500 hover:text-rose-700 bg-white hover:bg-rose-50 border border-gray-200 hover:border-rose-200 rounded-lg transition cursor-pointer"
-                    title="Take this contact out of the list (they stay in your contacts)">
+                    title="Take this lead out of the list (they stay in your leads)">
               <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 7a4 4 0 11-8 0 4 4 0 018 0zM9 14a6 6 0 00-6 6v1h12v-1a6 6 0 00-6-6zM21 12h-6"/></svg>
               <span>Remove</span>
             </button>
@@ -114,8 +114,8 @@
       <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d="M18 9v3m0 0v3m0-3h3m-3 0h-3m-2-5a4 4 0 11-8 0 4 4 0 018 0zM3 20a6 6 0 0112 0v1H3v-1z"/></svg>
     </div>
     <p class="text-sm font-semibold text-gray-800">This list has no members yet</p>
-    <p class="text-xs text-gray-400 mt-1 mb-4">Add existing contacts or create a new one.</p>
-    <button type="button" onclick="openAddContactsModal()" class="px-4 py-2 text-xs font-semibold text-white bg-brand-600 hover:bg-brand-700 rounded-xl shadow-xs cursor-pointer">Add Contacts</button>
+    <p class="text-xs text-gray-400 mt-1 mb-4">Add existing leads or create a new one.</p>
+    <button type="button" onclick="openAddContactsModal()" class="px-4 py-2 text-xs font-semibold text-white bg-brand-600 hover:bg-brand-700 rounded-xl shadow-xs cursor-pointer">Add Leads</button>
   </div>
 {% endif %}
 </div>

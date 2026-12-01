@@ -344,6 +344,186 @@ class HotLeadTests(TeamCallTestCase):
                         .values_list("body", flat=True))
 
 
+    def test_called_then_the_lead_stage(self, _):
+        """The hot lead card says Called (not Call now): it takes the lead, then asks the lead's stage."""
+        conv = self.conv("CA")
+        self.now_call(conv)
+        event = CalendarEvent.objects.get(conversation=conv)
+        self.client.force_login(self.agent2)
+        self.assertEqual(self.client.post(f"/calls/hot/{event.id}/answer/").status_code, 200)
+        r = self.client.post(f"/calls/{event.id}/outcome/", {"stage": "No Answer"})
+        self.assertEqual(r.json(), {"status": "success", "stage": "No Answer", "chat_url": f"/inbox/{conv.id}/"})
+        event.refresh_from_db()
+        conv.contact.refresh_from_db()
+        self.assertEqual(conv.contact.custom_fields["stage"], "No Answer")
+        self.assertEqual(event.status, CalendarEvent.Status.SCHEDULED)              # not done: they didn't pick up
+        self.assertIn("Called: No Answer", event.notes)
+        self.assertIn("called · stage: No Answer", self.call_notes_any(conv))
+        self.client.post(f"/calls/{event.id}/outcome/", {"stage": "Quote Sent"})  # any stage from the list
+        event.refresh_from_db()
+        conv.contact.refresh_from_db()
+        self.assertEqual((event.status, conv.contact.custom_fields["stage"]), (CalendarEvent.Status.COMPLETED, "Quote Sent"))
+        self.assertEqual(self.client.post(f"/calls/{event.id}/outcome/", {"stage": "Closed Lost"}).status_code, 400)
+
+    def test_the_stage_question_follows_the_caller_until_answered(self, _):
+        """Going to another page lost the "Lead stage?" question: the server now keeps asking until it's answered."""
+        conv = self.conv("CA")
+        self.now_call(conv)
+        event = CalendarEvent.objects.get(conversation=conv)
+        self.client.force_login(self.agent2)
+        self.client.post(f"/calls/hot/{event.id}/answer/")
+        feed = self.client.get("/calls/hot/").json()
+        self.assertEqual([a["id"] for a in feed["ask_stage"]], [event.id])          # on any page that loads
+        self.client.force_login(self.agent)
+        self.assertEqual(self.client.get("/calls/hot/").json()["ask_stage"], [])   # only the person who called
+        self.client.force_login(self.agent2)
+        self.client.post(f"/calls/{event.id}/outcome/", {"stage": "Talked"})
+        self.assertEqual(self.client.get("/calls/hot/").json()["ask_stage"], [])   # answered: gone everywhere
+        event.refresh_from_db()
+        self.assertIsNotNone(event.stage_asked_at)
+
+    def test_picked_up_again_asks_again(self, _):
+        """A call already given a stage, then picked up again after the lead asked again, asks for the stage again
+        (the question vanished a second after Called)."""
+        conv = self.conv("CA")
+        self.now_call(conv)
+        event = CalendarEvent.objects.get(conversation=conv)
+        self.client.force_login(self.agent2)
+        self.client.post(f"/calls/hot/{event.id}/answer/")
+        self.client.post(f"/calls/{event.id}/outcome/", {"stage": "No Answer"})
+        self.assertEqual(self.client.get("/calls/hot/").json()["ask_stage"], [])
+        CalendarEvent.objects.filter(id=event.id).update(answered_at=timezone.now() + timedelta(seconds=1))   # again
+        self.assertEqual([a["id"] for a in self.client.get("/calls/hot/").json()["ask_stage"]], [event.id])
+
+    def test_stops_asking_after_12_hours(self, _):
+        conv = self.conv("CA")
+        self.now_call(conv)
+        event = CalendarEvent.objects.get(conversation=conv)
+        self.client.force_login(self.agent2)
+        self.client.post(f"/calls/hot/{event.id}/answer/")
+        CalendarEvent.objects.filter(id=event.id).update(answered_at=timezone.now() - timedelta(hours=13))
+        self.assertEqual(self.client.get("/calls/hot/").json()["ask_stage"], [])
+
+    def talked_call(self):
+        conv = self.conv("CA")
+        self.now_call(conv)
+        event = CalendarEvent.objects.get(conversation=conv)
+        self.client.force_login(self.agent2)
+        self.client.post(f"/calls/hot/{event.id}/answer/")
+        self.client.post(f"/calls/{event.id}/outcome/", {"stage": "Talked"})
+        return conv, event
+
+    def test_transcript_pasted_or_from_a_file(self, _):
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        nl = chr(10)
+        conv, event = self.talked_call()
+        r = self.client.post(f"/calls/{event.id}/transcript/save/", {"text": "Agent: hi Ana. Lead: hi, about my quote"})
+        self.assertEqual(r.json()["url"], f"/calls/{event.id}/transcript/")
+        event.refresh_from_db()
+        self.assertEqual((event.transcript, event.transcript_by), ("Agent: hi Ana. Lead: hi, about my quote", self.agent2))
+        self.assertIn("📝 Call transcript added by", self.call_notes_any(conv))
+        self.assertIn(f" · /calls/{event.id}/transcript/", self.call_notes_any(conv))
+        vtt = nl.join(["WEBVTT", "", "1", "00:00:01.000 --> 00:00:03.500", "Hello, this is Bea.", "",
+                       "2", "00:00:04.000 --> 00:00:06.000", "Hi Bea!", ""]).encode()
+        self.client.post(f"/calls/{event.id}/transcript/save/",
+                         {"file": SimpleUploadedFile("call.vtt", vtt, content_type="text/vtt")})
+        event.refresh_from_db()
+        self.assertEqual((event.transcript, event.transcript_filename), ("Hello, this is Bea." + nl + "Hi Bea!", "call.vtt"))
+        page = self.client.get(f"/calls/{event.id}/transcript/")
+        self.assertContains(page, "Hello, this is Bea.")
+        self.assertContains(page, "from call.vtt")
+
+    def test_word_files_and_bad_uploads(self, _):
+        import io
+        import zipfile
+
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        _conv, event = self.talked_call()
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as z:
+            z.writestr("word/document.xml", '<w:document><w:body><w:p><w:r><w:t>Lead &amp; agent</w:t></w:r></w:p>'
+                                            '<w:p><w:r><w:t xml:space="preserve">talked </w:t><w:t>renewal</w:t></w:r></w:p>'
+                                            '</w:body></w:document>')
+        self.client.post(f"/calls/{event.id}/transcript/save/", {"file": SimpleUploadedFile("call.docx", buf.getvalue())})
+        event.refresh_from_db()
+        self.assertEqual(event.transcript, "Lead & agent" + chr(10) + "talked renewal")
+        bad = self.client.post(f"/calls/{event.id}/transcript/save/", {"file": SimpleUploadedFile("call.mp3", b"ID3...")})
+        self.assertEqual((bad.status_code, bad.json()["message"]), (400, "Upload a .txt, .vtt, .srt, .md, .docx or .pdf file."))
+        self.assertEqual(self.client.post(f"/calls/{event.id}/transcript/save/", {"text": "  "}).status_code, 400)
+
+    def test_pdf_transcript(self, _):
+        import io
+
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        from pypdf import PdfWriter
+        from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
+        _conv, event = self.talked_call()
+        writer = PdfWriter()
+        page = writer.add_blank_page(width=300, height=200)
+        font = DictionaryObject({NameObject("/Type"): NameObject("/Font"), NameObject("/Subtype"): NameObject("/Type1"),
+                                 NameObject("/BaseFont"): NameObject("/Helvetica")})
+        page[NameObject("/Resources")] = DictionaryObject({NameObject("/Font"): DictionaryObject({NameObject("/F1"): font})})
+        stream = DecodedStreamObject()
+        stream.set_data(b"BT /F1 12 Tf 20 150 Td (Agent: Hi Ana, about your renewal.) Tj ET")
+        page[NameObject("/Contents")] = writer._add_object(stream)
+        buf = io.BytesIO()
+        writer.write(buf)
+        self.client.post(f"/calls/{event.id}/transcript/save/", {"file": SimpleUploadedFile("call.pdf", buf.getvalue())})
+        event.refresh_from_db()
+        self.assertEqual((event.transcript, event.transcript_filename), ("Agent: Hi Ana, about your renewal.", "call.pdf"))
+        bad = self.client.post(f"/calls/{event.id}/transcript/save/",
+                               {"file": SimpleUploadedFile("broken.pdf", b"%PDF-1.4 not really a pdf")})
+        self.assertEqual(bad.status_code, 400)
+
+    def test_the_transcript_question_follows_the_caller_until_saved_or_skipped(self, _):
+        _conv, event = self.talked_call()
+        feed = lambda: [a["id"] for a in self.client.get("/calls/hot/").json()["ask_transcript"]]  # noqa: E731
+        self.assertEqual(feed(), [event.id])                                       # on any page that loads
+        self.client.post(f"/calls/{event.id}/transcript/skip/")
+        self.assertEqual(feed(), [])                                               # skipped: gone everywhere
+        self.client.post(f"/calls/{event.id}/outcome/", {"stage": "Quote Sent"})  # talked again later
+        self.assertEqual(feed(), [event.id])
+        self.client.post(f"/calls/{event.id}/transcript/save/", {"text": "Sent the quote."})
+        self.assertEqual(feed(), [])                                               # saved: gone
+
+    def test_no_transcript_asked_when_nobody_talked(self, _):
+        conv = self.conv("CA")
+        self.now_call(conv)
+        event = CalendarEvent.objects.get(conversation=conv)
+        self.client.force_login(self.agent2)
+        self.client.post(f"/calls/hot/{event.id}/answer/")
+        for stage in ("No Answer", "Voicemail", "Called"):
+            self.client.post(f"/calls/{event.id}/outcome/", {"stage": stage})
+            self.assertEqual(self.client.get("/calls/hot/").json()["ask_transcript"], [], stage)
+
+    def test_transcript_is_for_this_workspace_only(self, _):
+        _conv, event = self.talked_call()
+        self.client.post(f"/calls/{event.id}/transcript/save/", {"text": "private"})
+        other = Organization.objects.create(name="Elsewhere T", slug="elsewhere-transcript")
+        stranger = User.objects.create_user(email="t@elsewhere.test", password="pw-123456789", organization=other,
+                                            role=User.Role.OWNER)
+        self.client.force_login(stranger)
+        self.assertEqual(self.client.get(f"/calls/{event.id}/transcript/").status_code, 404)
+        self.assertEqual(self.client.post(f"/calls/{event.id}/transcript/save/", {"text": "x"}).status_code, 404)
+
+    def test_outcome_is_only_for_this_workspace(self, _):
+        conv = self.conv("CA")
+        self.now_call(conv)
+        event = CalendarEvent.objects.get(conversation=conv)
+        other = Organization.objects.create(name="Elsewhere", slug="elsewhere-outcome")
+        stranger = User.objects.create_user(email="x@elsewhere.test", password="pw-123456789", organization=other,
+                                            role=User.Role.OWNER)
+        self.client.force_login(stranger)
+        self.assertEqual(self.client.post(f"/calls/{event.id}/outcome/", {"stage": "Talked"}).status_code, 404)
+
+    def test_the_card_says_called(self, _):
+        self.client.force_login(self.agent)
+        page = self.client.get("/inbox/").content.decode()
+        self.assertIn("<span>Called</span>", page)
+        self.assertNotIn("<span>Call now</span>", page)
+        self.assertIn("Lead stage?", page)
+        self.assertIn('id="lead-stages"', page)
+
 class NobodyCanCallNowTests(TeamCallTestCase):
     @patch("scheduling.calls.can_call_now", return_value=(False, "our agents aren't available to call right now"))
     def test_the_lead_hears_the_truth_and_the_next_opening(self, _):
@@ -359,3 +539,22 @@ class NobodyCanCallNowTests(TeamCallTestCase):
     def call_notes_any(self, conv):
         return " ".join(Message.objects.filter(conversation=conv, sender_type=Message.SenderType.SYSTEM)
                         .values_list("body", flat=True))
+
+
+class TranscriptLayoutTests(HotLeadTests.__mro__[1]):
+    """PDF lines broken by the page width are joined back into sentences; the chat draws a new transcript note as a
+    link at once (not only after a reload)."""
+
+    def test_wrapped_pdf_lines_are_joined(self):
+        from scheduling.transcripts import _join_wrapped_lines
+        nl = chr(10)
+        text = nl.join(["using Pacific Haven as our calling", "partner. Our rate is 30%", "2. Pilot model", "• Intake: classify",
+                        "temperature, assign Lead ID."])
+        self.assertEqual(_join_wrapped_lines(text), nl.join(["using Pacific Haven as our calling partner. Our rate is 30%",
+                                                             "2. Pilot model", "• Intake: classify temperature, assign Lead ID."]))
+
+    def test_live_chat_draws_the_link(self):
+        self.client.force_login(self.agent)
+        page = self.client.get("/inbox/").content.decode()
+        self.assertIn('includes("📝 Call transcript added")', page)
+        self.assertIn(">Read transcript</a>", page)

@@ -28,6 +28,7 @@ urlpatterns = [
     path("contacts/lists/<int:list_id>/edit/", views.edit_list, name="edit_list"),
     path("contacts/lists/<int:list_id>/delete/", views.delete_list, name="delete_list"),
     path("contacts/lists/<int:list_id>/add-contacts/", views.add_contacts_to_list, name="add_contacts_to_list"),
+    path("contacts/lists/<int:list_id>/pick-leads/", views.list_pick_leads, name="list_pick_leads"),
 
     # Custom Contact Fields Management
     path("contacts/fields/", views.fields_index, name="fields"),

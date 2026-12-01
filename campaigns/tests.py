@@ -445,7 +445,7 @@ class CampaignsTestSuite(TestCase):
         self.client.force_login(self.user_a)
         get_resp = self.client.get(reverse("campaigns:create"))
         self.assertEqual(get_resp.status_code, 200)
-        self.assertContains(get_resp, "Save as Draft")
+        self.assertContains(get_resp, "Save draft")
         self.assertContains(get_resp, "name=\"save_draft\"")
 
         post_resp = self.client.post(
@@ -603,7 +603,7 @@ class CampaignTemplateViewTests(TestCase):
         # Search filter
         resp_search = self.client.get("/campaigns/templates/?q=Auto Quote")
         self.assertEqual(resp_search.status_code, 200)
-        self.assertContains(resp_search, "Auto Quote 1 - Intro (call offer)")
+        self.assertContains(resp_search, "Auto Quote 1 - New lead (1-7 days)")
         self.assertNotContains(resp_search, "Office Hours")
 
     def test_template_crud_workflow(self):
@@ -1477,7 +1477,7 @@ class CampaignTestSendTests(TestCase):
 
     def test_refuses_numbers_without_consent_or_confirmation(self):
         self.assertIn("confirm", self.send(confirm_own="").json()["message"])
-        self.assertIn("isn't in your contacts", self.send(to_phone="+14155559999").json()["message"])
+        self.assertIn("isn't in your leads", self.send(to_phone="+14155559999").json()["message"])
         self.me.sms_status = Contact.SMSStatus.OPTED_OUT
         self.me.save()
         self.assertIn("opted out", self.send().json()["message"])

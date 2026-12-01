@@ -290,8 +290,8 @@ class SettingsAndTeamTests(TestCase):
             ("/dashboard/", "Dashboard"),
             ("/inbox/", "Inbox"),
             ("/ai-assistant/", "AI Assistant"),
-            ("/contacts/", "Contacts"),
-            ("/contacts/lists/", "Contact Lists"),
+            ("/contacts/", "Leads"),
+            ("/contacts/lists/", "Lead Lists"),
             ("/contacts/fields/", "Custom Fields"),
             ("/campaigns/", "Campaigns"),
             ("/campaigns/new/", "New Campaign"),
@@ -343,7 +343,7 @@ class SettingsAndTeamTests(TestCase):
         # Campaign create & detail pages use icon-only back arrows inline in the Page Header
         create_html = self.client.get("/campaigns/new/").content.decode("utf-8")
         create_main = create_html.index("<main")
-        self.assertIn("max-w-4xl", create_html[create_main:])
+        self.assertIn("max-w-3xl", create_html[create_main:])      # header and form share one narrow column
         self.assertIn('aria-label="Back"', create_html[create_main:])
         self.assertLess(
             create_html.index("Create SMS Campaign", create_main),

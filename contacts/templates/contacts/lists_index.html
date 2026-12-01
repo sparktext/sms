@@ -1,12 +1,12 @@
 {% extends "messaging/base_app.html" %}
 
-{% block title %}Contact Lists · SparkText{% endblock %}
+{% block title %}Lead Lists · SparkText{% endblock %}
 {% block global_breadcrumb %}
-<a href="{% url 'contacts:list' %}" class="font-medium text-gray-500 hover:text-gray-900 transition">Contacts</a>
+<a href="{% url 'contacts:list' %}" class="font-medium text-gray-500 hover:text-gray-900 transition">Leads</a>
 <span class="text-gray-300">/</span>
-<span class="font-semibold text-gray-800 truncate">Contact Lists</span>
+<span class="font-semibold text-gray-800 truncate">Lead Lists</span>
 {% endblock %}
-{% block header_title %}Contact Lists & Segments{% endblock %}
+{% block header_title %}Lead Lists & Segments{% endblock %}
 {% block header_subtitle %}Organize your subscribers into targeted lists for broadcast campaigns and outreach{% endblock %}
 
 {% block header_actions %}
@@ -14,7 +14,7 @@
   <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4" />
   </svg>
-  New Contact List
+  New Lead List
 </button>
 {% endblock %}
 
@@ -24,10 +24,10 @@
 <!-- Sub-navigation Tabs -->
 <div class="flex flex-wrap items-center gap-2 border-b border-gray-200 pb-3 mb-6">
   <a href="{% url 'contacts:list' %}" class="px-3.5 py-1.5 text-xs font-semibold text-gray-500 hover:text-gray-900 rounded-lg hover:bg-gray-100 transition whitespace-nowrap shrink-0">
-    All Contacts
+    All Leads
   </a>
   <a href="{% url 'contacts:lists' %}" class="px-3.5 py-1.5 text-xs font-semibold text-brand-700 bg-brand-50 rounded-lg border border-brand-200 whitespace-nowrap shrink-0">
-    Contact Lists ({{ total_lists }})
+    Lead Lists ({{ total_lists }})
   </a>
   <a href="{% url 'contacts:fields' %}" class="px-3.5 py-1.5 text-xs font-semibold text-gray-500 hover:text-gray-900 rounded-lg hover:bg-gray-100 transition whitespace-nowrap shrink-0">
     Custom Fields
@@ -73,7 +73,7 @@
       type="text"
       id="listSearchInput"
       oninput="filterContactLists(this.value)"
-      placeholder="Search contact lists by name..."
+      placeholder="Search lead lists by name..."
       class="w-full pl-10 pr-8 py-2 text-xs sm:text-sm bg-white border border-gray-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-brand-500/20 focus:border-brand-500 shadow-2xs transition"
     >
     <button
@@ -144,12 +144,12 @@
                 type="button"
                 onclick="openAddContactsModal('{{ cl.id }}', '{{ cl.name|escapejs }}')"
                 class="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-brand-700 bg-brand-50 hover:bg-brand-100 border border-brand-200 rounded-lg transition cursor-pointer"
-                title="Add contacts to this list"
+                title="Add leads to this list"
               >
                 <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                   <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4" />
                 </svg>
-                <span>Add Contacts</span>
+                <span>Add Leads</span>
               </button>
               
               <button
@@ -181,7 +181,7 @@
   </div>
 
   <div id="listsNoSearchMatches" class="hidden text-center py-10 px-6">
-    <p class="text-sm font-semibold text-gray-700">No contact lists match your search</p>
+    <p class="text-sm font-semibold text-gray-700">No lead lists match your search</p>
     <p class="text-xs text-gray-400 mt-1">Try a different keyword or <button type="button" onclick="clearListSearch()" class="text-brand-600 font-semibold hover:underline cursor-pointer">clear search</button>.</p>
   </div>
 </div>
@@ -192,8 +192,8 @@
       <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d="M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0z" />
     </svg>
   </div>
-  <h3 class="text-base font-bold text-gray-900 mb-1">No contact lists created yet</h3>
-  <p class="text-xs text-gray-500 max-w-sm mx-auto mb-6">Create lists to group your contacts by tags, campaigns, or lead source.</p>
+  <h3 class="text-base font-bold text-gray-900 mb-1">No lead lists created yet</h3>
+  <p class="text-xs text-gray-500 max-w-sm mx-auto mb-6">Create lists to group your leads by tags, campaigns, or lead source.</p>
   <button type="button" onclick="openCreateListModal()" class="px-4 py-2 text-xs font-semibold text-white bg-brand-600 hover:bg-brand-700 rounded-xl transition shadow-xs cursor-pointer">
     + Create First List
   </button>
@@ -205,7 +205,7 @@
   <div class="fixed inset-0 bg-slate-900/60 backdrop-blur-xs transition-opacity" onclick="closeCreateListModal()"></div>
   <div class="flex min-h-full items-center justify-center p-4">
     <div class="relative bg-white rounded-2xl max-w-md w-full p-6 text-left shadow-2xl border border-gray-100">
-      <h3 class="text-base font-bold text-gray-900 mb-1">New Contact List</h3>
+      <h3 class="text-base font-bold text-gray-900 mb-1">New Lead List</h3>
       <p class="text-xs text-gray-500 mb-4">Enter a descriptive name for your subscriber segment.</p>
 
       <form method="post" action="{% url 'contacts:create_list' %}" class="space-y-4">
@@ -239,7 +239,7 @@
   <div class="fixed inset-0 bg-slate-900/60 backdrop-blur-xs transition-opacity" onclick="closeRenameModal()"></div>
   <div class="flex min-h-full items-center justify-center p-4">
     <div class="relative bg-white rounded-2xl max-w-md w-full p-6 text-left shadow-2xl border border-gray-100">
-      <h3 class="text-base font-bold text-gray-900 mb-1">Rename Contact List</h3>
+      <h3 class="text-base font-bold text-gray-900 mb-1">Rename Lead List</h3>
       <p class="text-xs text-gray-500 mb-4">Update the display name of this list.</p>
 
       <form id="renameListForm" method="post" action="" class="space-y-4">
@@ -278,9 +278,9 @@
       <div class="flex items-start justify-between border-b border-gray-100 pb-3">
         <div>
           <h3 class="text-base font-bold text-gray-900 leading-tight">
-            Add Contacts to <span id="modalTargetListName" class="text-brand-600">List</span>
+            Add Leads to <span id="modalTargetListName" class="text-brand-600">List</span>
           </h3>
-          <p class="text-xs text-gray-500 mt-0.5">Select existing contacts or create a new one</p>
+          <p class="text-xs text-gray-500 mt-0.5">Select existing leads or create a new one</p>
         </div>
         <button type="button" onclick="closeAddContactsModal()" class="w-7 h-7 rounded-lg text-gray-400 hover:text-gray-700 hover:bg-gray-100 flex items-center justify-center transition cursor-pointer">
           ✕
@@ -290,10 +290,10 @@
       <!-- Mode Tabs -->
       <div class="flex border-b border-gray-100 text-xs font-semibold gap-4">
         <button type="button" id="tabBtnSelectExisting" onclick="switchAddContactTab('existing')" class="pb-2 border-b-2 border-brand-600 text-brand-600 font-bold transition cursor-pointer">
-          Select Existing Contacts ({{ all_contacts|length }})
+          Select Existing Leads ({{ total_leads }})
         </button>
         <button type="button" id="tabBtnCreateNew" onclick="switchAddContactTab('new')" class="pb-2 border-b-2 border-transparent text-gray-500 hover:text-gray-800 transition cursor-pointer">
-          + Quick Create Contact
+          + Quick Create Lead
         </button>
       </div>
 
@@ -305,7 +305,7 @@
             type="text"
             id="modalContactSearch"
             oninput="filterModalContacts(this.value)"
-            placeholder="Search contacts by name or phone..."
+            placeholder="Search leads by name or phone..."
             class="w-full pl-8 pr-3 py-1.5 text-xs bg-gray-50 border border-gray-200 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-brand-500/20 focus:border-brand-500 text-gray-800"
           />
           <svg class="w-3.5 h-3.5 text-gray-400 absolute left-2.5 top-2.5 pointer-events-none" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -314,7 +314,7 @@
         </div>
 
         <div class="flex items-center justify-between text-[11px] text-gray-500 px-1">
-          <span id="selectedCountNotice">0 contacts selected</span>
+          <span id="selectedCountNotice">0 leads selected</span>
           <div class="space-x-2">
             <button type="button" onclick="selectAllFilteredContacts(true)" class="text-brand-600 hover:underline font-semibold cursor-pointer">Select All</button>
             <span>·</span>
@@ -326,43 +326,7 @@
         <form id="addExistingContactsForm" method="post" action="">
           {% csrf_token %}
           <div id="contactsCheckboxContainer" class="max-h-60 overflow-y-auto space-y-1.5 p-1 border border-gray-100 rounded-xl bg-gray-50/50">
-            {% for c in all_contacts %}
-            <label
-              class="contact-select-row flex items-center justify-between p-2 rounded-xl bg-white border border-gray-200 hover:border-brand-300 transition cursor-pointer text-xs"
-              data-search="{{ c.first_name }} {{ c.last_name }} {{ c.phone }}"
-              data-contact-id="{{ c.id }}"
-            >
-              <div class="flex items-center gap-2.5 min-w-0">
-                <input
-                  type="checkbox"
-                  name="contact_ids"
-                  value="{{ c.id }}"
-                  onchange="updateSelectedCount()"
-                  class="rounded border-gray-300 text-brand-600 focus:ring-brand-500 cursor-pointer"
-                />
-                <div class="min-w-0">
-                  <div class="font-bold text-gray-900 truncate">
-                    {% if c.first_name or c.last_name %}{{ c.first_name }} {{ c.last_name }}{% else %}{{ c.phone }}{% endif %}
-                  </div>
-                  <div class="text-[11px] text-gray-400 font-mono">{{ c.phone }}</div>
-                </div>
-              </div>
-              <div class="flex items-center gap-1.5 shrink-0">
-                <span class="membership-badge hidden px-2 py-0.5 rounded-full text-[10px] font-semibold bg-gray-100 text-gray-600 border border-gray-200">
-                  Already in list
-                </span>
-                {% if c.sms_status == "opted_in" %}
-                  <span class="px-1.5 py-0.5 rounded text-[9px] font-semibold bg-emerald-50 text-emerald-700">Opted In</span>
-                {% elif c.sms_status == "opted_out" %}
-                  <span class="px-1.5 py-0.5 rounded text-[9px] font-semibold bg-rose-50 text-rose-700">Opted Out</span>
-                {% endif %}
-              </div>
-            </label>
-            {% empty %}
-            <div class="p-6 text-center text-xs text-gray-400">
-              No contacts available.
-            </div>
-            {% endfor %}
+            <div id="pickLeadsStatus" class="p-6 text-center text-xs text-gray-400">Loading leads…</div>
           </div>
 
           <div class="pt-4 border-t border-gray-100 flex items-center justify-end gap-2.5 mt-3">
@@ -370,7 +334,7 @@
               Cancel
             </button>
             <button type="submit" id="btnAddSelectedSubmit" class="px-4 py-2 text-xs font-semibold text-white bg-brand-600 hover:bg-brand-700 rounded-xl shadow-xs cursor-pointer flex items-center gap-1.5">
-              <span>Add Selected Contacts</span>
+              <span>Add Selected Leads</span>
             </button>
           </div>
         </form>
@@ -413,7 +377,7 @@
           <div class="p-3 bg-brand-50/70 border border-brand-100 rounded-xl text-xs text-brand-900">
             <label class="flex items-center gap-2 cursor-pointer font-medium">
               <input type="checkbox" name="new_sms_status" value="opted_in" checked class="rounded border-gray-300 text-brand-600 focus:ring-brand-500" />
-              <span>Contact has provided express opt-in consent for SMS</span>
+              <span>Lead has provided express opt-in consent for SMS</span>
             </label>
           </div>
           <div class="pt-3 border-t border-gray-100 flex items-center justify-end gap-2.5">
@@ -440,7 +404,6 @@
 
 {% block extra_js %}
 <script>
-  const LIST_MEMBERSHIPS = {{ memberships_json|default:"{}"|safe }};
   let currentActiveListId = null;
 
   function openCreateListModal() {
@@ -462,8 +425,8 @@
 
   async function confirmDeleteList(listId, listName) {
     const confirmed = await window.showAppConfirm({
-      title: "Delete Contact List",
-      message: `Are you sure you want to delete the list "${listName}"? Contacts within this list will NOT be deleted.`,
+      title: "Delete Lead List",
+      message: `Are you sure you want to delete the list "${listName}"? Leads within this list will NOT be deleted.`,
       confirmText: "Delete List",
     });
     if (confirmed) {
@@ -471,6 +434,33 @@
       form.action = `/contacts/lists/${listId}/delete/`;
       form.submit();
     }
+  }
+
+  function escapePick(v) {
+    return String(v == null ? '' : v).replace(/[&<>"']/g, ch => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[ch]));
+  }
+
+  function pickLeadRow(c) {
+    const member = c.member;
+    const badge = c.status === 'opted_in'
+      ? '<span class="px-1.5 py-0.5 rounded text-[9px] font-semibold bg-emerald-50 text-emerald-700">Opted In</span>'
+      : c.status === 'opted_out'
+        ? '<span class="px-1.5 py-0.5 rounded text-[9px] font-semibold bg-rose-50 text-rose-700">Opted Out</span>' : '';
+    return `<label class="contact-select-row flex items-center justify-between p-2 rounded-xl bg-white border border-gray-200 hover:border-brand-300 transition cursor-pointer text-xs${member ? ' opacity-60 bg-gray-50' : ''}"
+        data-search="${escapePick(c.name + ' ' + c.phone)}" data-contact-id="${c.id}">
+      <div class="flex items-center gap-2.5 min-w-0">
+        <input type="checkbox" name="contact_ids" value="${c.id}" onchange="updateSelectedCount()"${member ? ' checked disabled' : ''}
+               class="rounded border-gray-300 text-brand-600 focus:ring-brand-500 cursor-pointer" />
+        <div class="min-w-0">
+          <div class="font-bold text-gray-900 truncate">${escapePick(c.name || c.phone)}</div>
+          <div class="text-[11px] text-gray-400 font-mono">${escapePick(c.phone)}</div>
+        </div>
+      </div>
+      <div class="flex items-center gap-1.5 shrink-0">
+        ${member ? '<span class="membership-badge px-2 py-0.5 rounded-full text-[10px] font-semibold bg-gray-100 text-gray-600 border border-gray-200">Already in list</span>' : ''}
+        ${badge}
+      </div>
+    </label>`;
   }
 
   function openAddContactsModal(listId, listName) {
@@ -490,29 +480,30 @@
       filterModalContacts('');
     }
 
-    // Set membership markers
-    const existingMemberIds = new Set(LIST_MEMBERSHIPS[listId] || []);
-    const rows = document.querySelectorAll('.contact-select-row');
-    rows.forEach(row => {
-      const cid = parseInt(row.getAttribute('data-contact-id'), 10);
-      const isMember = existingMemberIds.has(cid);
-      const checkbox = row.querySelector('input[type="checkbox"]');
-      const badge = row.querySelector('.membership-badge');
-
-      if (checkbox) {
-        checkbox.checked = isMember;
-        checkbox.disabled = isMember;
-      }
-      if (badge) {
-        if (isMember) {
-          badge.classList.remove('hidden');
-          row.classList.add('opacity-60', 'bg-gray-50');
-        } else {
-          badge.classList.add('hidden');
-          row.classList.remove('opacity-60', 'bg-gray-50');
-        }
-      }
-    });
+    // The leads are fetched now, not written into the page (that made the page over a megabyte)
+    const box = document.getElementById('contactsCheckboxContainer');
+    box.querySelectorAll('.contact-select-row').forEach(r => r.remove());
+    let status = document.getElementById('pickLeadsStatus');
+    if (!status) {
+      status = document.createElement('div');
+      status.id = 'pickLeadsStatus';
+      status.className = 'p-6 text-center text-xs text-gray-400';
+      box.appendChild(status);
+    }
+    status.textContent = 'Loading leads…';
+    status.classList.remove('hidden');
+    fetch(`/contacts/lists/${listId}/pick-leads/`, { headers: { 'X-Requested-With': 'XMLHttpRequest' } })
+      .then(r => r.json())
+      .then(data => {
+        if (currentActiveListId !== listId) return;   // another list's popup was opened meanwhile
+        const leads = data.leads || [];
+        status.textContent = 'No leads available.';
+        status.classList.toggle('hidden', leads.length > 0);
+        box.insertAdjacentHTML('beforeend', leads.map(pickLeadRow).join(''));
+        filterModalContacts(document.getElementById('modalContactSearch')?.value || '');
+        updateSelectedCount();
+      })
+      .catch(() => { status.textContent = "Couldn't load the leads. Close this and try again."; });
 
     updateSelectedCount();
     switchAddContactTab('existing');
@@ -565,7 +556,7 @@
       notice.textContent = `${count} new contact${count === 1 ? '' : 's'} selected`;
     }
     if (btn) {
-      btn.innerHTML = `<span>Add Selected Contacts (${count})</span>`;
+      btn.innerHTML = `<span>Add Selected Leads (${count})</span>`;
       btn.disabled = count === 0;
     }
   }

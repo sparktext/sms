@@ -468,6 +468,27 @@ class MessagingTests(TestCase):
         self.assertEqual(conv.organization, self.org_a)
         self.assertEqual(conv.contact, contact)
 
+    def test_start_new_chat_with_consent_ticked(self):
+        """Ticking 'Opted In' records the opt-in (new number and existing lead) instead of crashing."""
+        from compliance.models import ConsentEvent
+        self.client.force_login(self.user_a)
+        res = self.client.post(
+            "/inbox/new/",
+            {"phone": "+16505559111", "first_name": "Arjun", "source": "Direct", "consent": "1"},
+            HTTP_X_REQUESTED_WITH="XMLHttpRequest",
+        )
+        self.assertEqual((res.status_code, res.json()["status"]), (200, "success"))
+        contact = Contact.objects.get(organization=self.org_a, phone="+16505559111")
+        self.assertEqual(contact.sms_status, Contact.SMSStatus.OPTED_IN)
+        self.assertTrue(ConsentEvent.objects.filter(contact=contact, source=ConsentEvent.Source.MANUAL).exists())
+
+        lead = Contact.objects.create(organization=self.org_a, phone="+16505559112", first_name="Bea")
+        res = self.client.post("/inbox/new/", {"contact_id": lead.id, "consent": "1"},
+                               HTTP_X_REQUESTED_WITH="XMLHttpRequest")
+        self.assertEqual(res.status_code, 200)
+        lead.refresh_from_db()
+        self.assertEqual(lead.sms_status, Contact.SMSStatus.OPTED_IN)
+
     def test_start_new_chat_cross_org_isolation(self):
         """Starting chat with another organization's contact raises 404."""
         contact_b = Contact.objects.create(

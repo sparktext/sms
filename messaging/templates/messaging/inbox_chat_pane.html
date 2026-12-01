@@ -1,4 +1,4 @@
-{% load static %}
+{% load static contact_tags %}
 {% if conversation %}
 <div id="active-conversation-meta"
      data-conv-id="{{ conversation.id }}"
@@ -41,7 +41,7 @@
         <!-- Contact Avatar (matches sidebar circle avatar style) -->
         <a href="{% url 'contacts:detail' conversation.contact.id %}"
            class="w-10 h-10 rounded-full bg-brand-50 text-brand-700 font-bold text-sm flex items-center justify-center shrink-0 border border-brand-200/70 hover:border-brand-300 transition"
-           title="View Contact Profile">
+           title="View Lead Profile">
           {% if conversation.contact.first_name %}{{ conversation.contact.first_name|slice:":1"|upper }}{% elif conversation.contact.last_name %}{{ conversation.contact.last_name|slice:":1"|upper }}{% else %}#FF{% endif %}
         </a>
 
@@ -49,7 +49,7 @@
           <div class="flex items-center gap-2 min-w-0">
             <a href="{% url 'contacts:detail' conversation.contact.id %}"
                class="group/profile inline-flex items-center gap-1 min-w-0 font-semibold text-[15px] text-gray-900 hover:text-brand-600 transition leading-tight"
-               title="Open Contact Profile">
+               title="Open Lead Profile">
               <span class="truncate">
                 {% if conversation.contact.first_name or conversation.contact.last_name %}
                   {{ conversation.contact.first_name }} {{ conversation.contact.last_name }}
@@ -230,6 +230,13 @@
                 <span class="text-amber-600">🤝</span>
                 <span>Handed off: <strong>{{ msg.body|cut:"Conversation handed off to team member: " }}</strong></span>
               </span>
+            {% elif "📝 Call transcript added" in msg.body %}
+              {% with parts=msg.body|note_link %}
+              <span class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-semibold bg-sky-50 text-sky-900 border border-sky-200/90 shadow-2xs text-center max-w-lg">
+                <span>{{ parts.0 }}</span>
+                {% if parts.1 %}<a href="{{ parts.1 }}" class="underline font-bold text-sky-700 hover:text-sky-900">Read transcript</a>{% endif %}
+              </span>
+              {% endwith %}
             {% elif "took over" in msg.body|lower %}
               <span class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-semibold bg-purple-50 text-purple-900 border border-purple-200/90 shadow-2xs text-center max-w-lg">
                 <span class="text-purple-600">👤</span>
@@ -422,7 +429,7 @@
       </div>
       <h3 class="text-base font-bold text-gray-900 mb-1">SparkText Inbox</h3>
       <p class="text-xs text-gray-500 max-w-sm mx-auto mb-6 leading-relaxed">
-        Select a contact from the left pane to view message history, check compliance status, and send text messages.
+        Select a lead from the left pane to view message history, check compliance status, and send text messages.
       </p>
       <button type="button" onclick="openNewChatModal()" class="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-xl transition shadow-xs cursor-pointer">
         Start a Conversation ⚡
@@ -518,13 +525,13 @@
         <span id="stage-status-indicator" class="text-[10px] text-emerald-600 font-semibold hidden">Saved ✓</span>
       </div>
       <select id="dossier-stage-select" onchange="updateLeadStage(this.value)" class="w-full text-xs font-semibold px-3 py-1.5 rounded-xl border border-gray-200 bg-white text-gray-800 focus:outline-none focus:ring-2 focus:ring-brand-500/20 cursor-pointer">
-        <option value="New Lead" {% if conversation.contact.custom_fields.stage == "New Lead" or not conversation.contact.custom_fields.stage %}selected{% endif %}>🟢 New Lead</option>
-        <option value="Contacted" {% if conversation.contact.custom_fields.stage == "Contacted" %}selected{% endif %}>💬 Contacted</option>
-        <option value="Qualified" {% if conversation.contact.custom_fields.stage == "Qualified" %}selected{% endif %}>⭐ Qualified</option>
-        <option value="Not Qualified" {% if conversation.contact.custom_fields.stage == "Not Qualified" %}selected{% endif %}>🚫 Not Qualified</option>
-        <option value="Quote Sent" {% if conversation.contact.custom_fields.stage == "Quote Sent" %}selected{% endif %}>📄 Quote Sent</option>
-        <option value="Won" {% if conversation.contact.custom_fields.stage == "Won" %}selected{% endif %}>🏆 Closed Won</option>
-        <option value="Lost" {% if conversation.contact.custom_fields.stage == "Lost" %}selected{% endif %}>❌ Closed Lost</option>
+        {% lead_stages as stages %}{% lead_stage_values as standard_stage_values %}
+        {% with current=conversation.contact.custom_fields.stage|default:"New Lead" %}
+        {% for st in stages %}
+        <option value="{{ st.value }}" {% if current == st.value %}selected{% endif %}>{{ st.label }}</option>
+        {% endfor %}
+        {% if current not in standard_stage_values %}<option value="{{ current }}" selected>{{ current }}</option>{% endif %}
+        {% endwith %}
       </select>
     </div>
 
@@ -566,7 +573,7 @@
         <span>📅</span> Schedule a call
       </button>
       <a href="{% url 'contacts:detail' conversation.contact.id %}" class="w-full inline-flex items-center justify-center gap-2 px-3 py-2 text-xs font-semibold text-brand-700 bg-brand-50 hover:bg-brand-100 border border-brand-200 rounded-xl transition cursor-pointer shadow-2xs">
-        <span>↗</span> Open Full Contact Record
+        <span>↗</span> Open Full Lead Record
       </a>
     </div>
   </div>

@@ -9,6 +9,7 @@ from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.core.validators import validate_email
 from django.db import transaction
+from django.utils import timezone
 from django.utils.translation import gettext_lazy as _
 
 from .models import KEY_REGEX, RESERVED_FIELD_NAMES, Contact, ContactField, ContactList, ImportBatch
@@ -30,6 +31,45 @@ MAX_REPORTED_ERRORS = getattr(settings, "CSV_IMPORT_MAX_REPORTED_ERRORS", 500)
 def _canonical_header(header: str) -> str:
     """Normalize string by removing spaces, underscores, hyphens and lowercasing."""
     return re.sub(r"[\s_\-]+", "", str(header).strip().lower())
+
+
+# Columns never imported by default: the lead's time zone is worked out from their phone / state, not a file
+_NEVER_IMPORT_HEADERS = {"timezone", "tz", "timezonename"}
+
+
+def safe_field_key(header: str, taken: set[str] | None = None) -> str:
+    """A custom-field key for a file column that always works: "eqLeadUUID" -> "eqleaduuid", a reserved name gets a
+    prefix ("created_at" -> "lead_created_at"), one that doesn't start with a letter too ("2nd phone" ->
+    "field_2nd_phone"), and a second column with the same name gets "_2". `taken` (keys already used in this file)
+    is updated."""
+    key = re.sub(r"[^a-z0-9_]+", "_", str(header or "").strip().lower()).strip("_")[:56]
+    if not key or not key[0].isalpha():
+        key = f"field_{key}".rstrip("_")
+    if key in RESERVED_FIELD_NAMES:
+        key = f"lead_{key}"
+    base, n = key, 2
+    while taken is not None and key in taken:
+        key, n = f"{base}_{n}", n + 1
+    if taken is not None:
+        taken.add(key)
+    return key
+
+
+def resolve_added_keys(column_mapping: dict[str, dict[str, Any]]) -> dict[str, str]:
+    """{header: key} for every column kept as its own field ("add"), named safely and uniquely (see safe_field_key).
+    A key asked for is used when it's valid and free; otherwise the column's own name is made safe."""
+    taken: set[str] = set()
+    keys: dict[str, str] = {}
+    for header, info in column_mapping.items():
+        if (info or {}).get("decision") != "add":
+            continue
+        wanted = str(info.get("target") or "").strip().lower()
+        if wanted and KEY_REGEX.match(wanted) and wanted not in RESERVED_FIELD_NAMES and wanted not in taken:
+            taken.add(wanted)
+            keys[header] = wanted
+        else:
+            keys[header] = safe_field_key(header, taken)
+    return keys
 
 
 def decode_csv_content(raw_bytes: bytes) -> tuple[str, str | None]:
@@ -516,7 +556,9 @@ def suggest_column_mappings(organization, headers: list[str]) -> dict[str, dict[
     Recognizes standard core fields: phone, name, email, source.
     """
     core_fields = {
-        "phone": ["phone", "phonenumber", "mobile", "cell", "tel", "telephone"],
+        "phone": ["phone", "phonenumber", "mobile", "cell", "tel", "telephone", "phoneno", "phone1", "cellphone",
+                  "cellnumber", "mobilenumber", "mobilephone", "primaryphone", "contactnumber", "contactphone",
+                  "homephone", "cellno", "mobileno"],
         "source": ["source", "leadsource", "lead_source", "vendor", "leadvendor", "sourcevendor", "provider", "channel"],
         "vendor": ["vendor", "leadvendor", "sourcevendor", "provider", "leadsource", "source"],
         "first_name": ["firstname", "first", "fname", "givenname"],
@@ -534,10 +576,11 @@ def suggest_column_mappings(organization, headers: list[str]) -> dict[str, dict[
             continue
 
         canon = _canonical_header(header)
+        bare = re.sub(r"[^a-z0-9]", "", canon)          # "Cell #", "Phone (1)" -> "cell", "phone1"
         matched = False
 
         for field_name, aliases in core_fields.items():
-            if canon in aliases:
+            if canon in aliases or bare in aliases:
                 suggestions[header] = {
                     "type": "core",
                     "target": field_name,
@@ -560,13 +603,118 @@ def suggest_column_mappings(organization, headers: list[str]) -> dict[str, dict[
         if matched:
             continue
 
-        suggestions[header] = {
-            "type": "unmapped",
-            "target": None,
-            "decision": "skip",
-        }
+        if canon in _NEVER_IMPORT_HEADERS:
+            suggestions[header] = {"type": "unmapped", "target": None, "decision": "skip"}
+            continue
+        # Any other column is kept as it is (its own field on the contact), so nothing in the file is lost
+        suggestions[header] = {"type": "new", "target": None, "decision": "add", "label": header.strip()}
 
     return suggestions
+
+
+# Which of several phone-ish columns is THE phone: mobile/cell first, then main/primary/plain, then home, then work
+_PHONE_WORDS = ("phone", "mobile", "cell", "tel")
+_NOT_A_NUMBER_WORDS = ("type", "verified", "valid", "dnc", "dnt", "status", "carrier", "ext", "count", "date", "line",
+                       "consent", "optin", "opt", "country", "source")
+_PHONE_RANK = ((("mobile", "cell", "wireless", "sms", "text"), 0), (("main", "primary", "best", "preferred"), 1),
+               (("home", "landline", "residence"), 3), (("work", "office", "business", "fax"), 4))
+
+
+# Do-not-contact columns from lead files ("Is DNC", "Is DNT", "Do Not Call"...): a YES opts that lead out on import
+_DNC_WORDS = ("dnc", "dnt", "donotcall", "donotcontact", "donottext", "donotsms")
+_YES_VALUES = {"yes", "y", "true", "t", "1", "x", "dnc", "dnt", "on"}
+
+
+def dnc_columns(headers: list[str]) -> list[str]:
+    """The file's do-not-call / do-not-text columns ("Is DNC", "Is DNT", "Do Not Contact"...)."""
+    return [h for h in headers
+            if any(w in re.sub(r"[^a-z0-9]", "", str(h).lower()) for w in _DNC_WORDS)]
+
+
+def _says_yes(value) -> bool:
+    return str(value or "").strip().lower() in _YES_VALUES
+
+
+def _free_list_name(organization, base: str, exclude_id: int | None = None) -> str:
+    """base, or "base (2)", "(3)"... if this workspace already has a list with that name."""
+    name, n = base, 2
+    while ContactList.objects.filter(organization=organization, name=name).exclude(id=exclude_id or 0).exists():
+        name, n = f"{base} ({n})", n + 1
+    return name
+
+
+def list_for_upload(organization, filename: str) -> ContactList:
+    """Each uploaded file becomes its own list (named for now; name_upload_list gives it its real name once the leads
+    are in)."""
+    today = timezone.localdate()
+    return ContactList.objects.create(organization=organization,
+                                      name=_free_list_name(organization, f"Leads List · {today:%b} {today.day}"))
+
+
+def name_upload_list(contact_list: ContactList) -> ContactList:
+    """Name an upload's list after what most of its leads asked a quote for, and the day: "Auto Leads List · Dec 1",
+    "Home Leads List · Dec 1" ("(2)" for a second one that day); "Leads List · Dec 1" when it can't be told. A vendor's file
+    name ("leads report 3619 1796068591 8VwjEBGE") says nothing, so it isn't used."""
+    from collections import Counter
+
+    from campaigns.services import lead_kind
+    kinds = Counter(k for k in (lead_kind(c) for c in contact_list.contacts.all()[:5000]) if k)
+    today = timezone.localdate(contact_list.created_at) if contact_list.created_at else timezone.localdate()
+    base = f"{kinds.most_common(1)[0][0].title()} Leads List" if kinds else "Leads List"
+    name = _free_list_name(contact_list.organization, f"{base} · {today:%b} {today.day}", exclude_id=contact_list.id)
+    if name != contact_list.name:
+        ContactList.objects.filter(id=contact_list.id).update(name=name)
+        contact_list.name = name
+    return contact_list
+
+
+def dnc_flag_in(data, depth: int = 0) -> str | None:
+    """A do-not-contact flag set to yes anywhere in a lead's data ({"is_dnc": true}, {"person": {"DNC": "YES"}}...):
+    the key, else None."""
+    if not isinstance(data, dict) or depth > 3:
+        return None
+    for key, value in data.items():
+        if isinstance(value, dict):
+            found = dnc_flag_in(value, depth + 1)
+            if found:
+                return found
+        elif dnc_columns([str(key)]) and (value is True or _says_yes(value)):
+            return str(key)
+    return None
+
+
+def _looks_like_phone(value) -> bool:
+    """10 digits, 1 + 10 digits, or an international +number."""
+    digits = re.sub(r"\D", "", str(value or ""))
+    if len(digits) == 10 or (len(digits) == 11 and digits.startswith("1")):
+        return True
+    return 11 <= len(digits) <= 15 and str(value).strip().startswith("+")
+
+
+def choose_phone_column(headers: list[str], rows: list[list[str]], suggestions: dict[str, dict[str, Any]]) -> None:
+    """Files often have no plain "Phone" column but "Phone - Main", "Phone - Work", "Mobile Phone"... (or several
+    phone columns). Pick THE phone column from the names and the sample rows (it must hold phone numbers), so the
+    import doesn't have to ask; the other phone columns stay with the lead as their own fields. Changes
+    `suggestions` in place; leaves it as it is when no column holds phone numbers."""
+    candidates = []
+    for idx, header in enumerate(headers):
+        bare = re.sub(r"[^a-z0-9]", "", str(header).lower())
+        if not bare or not any(w in bare for w in _PHONE_WORDS):
+            continue
+        if any(w in bare for w in _NOT_A_NUMBER_WORDS):
+            continue
+        filled = sum(1 for row in rows if idx < len(row) and _looks_like_phone(row[idx]))
+        if not filled:
+            continue
+        rank = next((r for words, r in _PHONE_RANK if any(w in bare for w in words)), 2)   # plain "phone": 2
+        candidates.append((rank, -filled, idx, header))
+    if not candidates:
+        return
+    best = min(candidates)[3]
+    for header, sug in suggestions.items():
+        if sug.get("decision") == "map" and sug.get("target") == "phone" and header != best:
+            suggestions[header] = {"type": "new", "target": None, "decision": "add", "label": header.strip()}
+    suggestions[best] = {"type": "core", "target": "phone", "decision": "map"}
 
 
 def validate_csv_mapping(organization, headers: list[str], column_mapping: dict[str, dict[str, Any]]) -> None:
@@ -576,7 +724,6 @@ def validate_csv_mapping(organization, headers: list[str], column_mapping: dict[
     phone_targets = 0
     approved_keys = set(ContactField.objects.filter(organization=organization).values_list("key", flat=True))
     core_targets = {"phone", "first_name", "last_name", "name", "email", "source", "vendor"}
-    added_keys = set()
 
     for header, mapping in column_mapping.items():
         decision = mapping.get("decision", "skip")
@@ -592,28 +739,7 @@ def validate_csv_mapping(organization, headers: list[str], column_mapping: dict[
             elif target not in approved_keys:
                 raise ValidationError(_("Target '%(target)s' for column '%(header)s' is not an approved field.") % {"target": target, "header": header})
 
-        elif decision == "add":
-            target_key = mapping.get("target") or re.sub(r"[^a-z0-9_]+", "_", header.strip().lower()).strip("_")
-            if not target_key:
-                raise ValidationError(_("Target key for column '%(header)s' cannot be empty.") % {"header": header})
-
-            target_key = target_key.strip().lower()
-            if not KEY_REGEX.match(target_key):
-                raise ValidationError(
-                    _("Invalid key '%(key)s' for column '%(header)s'. Key must start with a letter and contain only lowercase letters, digits, and underscores.")
-                    % {"key": target_key, "header": header}
-                )
-
-            if target_key in RESERVED_FIELD_NAMES:
-                raise ValidationError(
-                    _("Cannot add custom field '%(key)s' because it is a reserved field name.") % {"key": target_key}
-                )
-
-            if target_key in added_keys:
-                raise ValidationError(
-                    _("Duplicate custom field key '%(key)s' specified across multiple 'add' columns.") % {"key": target_key}
-                )
-            added_keys.add(target_key)
+        # "add" (keep the column as its own field) never fails: resolve_added_keys names it safely
 
     if phone_targets == 0:
         raise ValidationError(_("CSV mapping must include exactly one 'phone' column."))
@@ -657,11 +783,11 @@ def import_contacts_csv(
 
     # Handle "add" decisions: Create new ContactFields upfront
     resolved_custom_fields = {}
+    added_keys = resolve_added_keys(column_mapping)
     for header, map_info in column_mapping.items():
         decision = map_info.get("decision")
         if decision == "add":
-            target_key = map_info.get("target") or re.sub(r"[^a-z0-9_]+", "_", header.strip().lower()).strip("_")
-            target_key = target_key.strip().lower()
+            target_key = added_keys[header]
             target_label = map_info.get("label") or header.strip() or target_key
             field_obj, _created = ContactField.objects.get_or_create(
                 organization=organization,
@@ -695,6 +821,8 @@ def import_contacts_csv(
         rows.append((line_idx, row))
 
     processed_contacts: list[Contact] = []
+    dnc_headers = dnc_columns(headers)
+    dnc_opted_out = 0
 
     # Process in transactional batches
     for i in range(0, len(rows), batch_size):
@@ -720,7 +848,8 @@ def import_contacts_csv(
                     if decision == "skip":
                         continue
 
-                    target = mapping.get("target")
+                    # Core fields only for columns mapped to them; a kept column ("add") is always its own field
+                    target = mapping.get("target") if decision == "map" else None
                     if target == "phone":
                         phone_val = cell_value
                     elif target == "first_name":
@@ -787,8 +916,23 @@ def import_contacts_csv(
                             updated_count += 1
                         processed_contacts.append(contact)
 
-                        # Handle consent attestation if requested
-                        if consent_attestation:
+                        dnc_hit = next((h for h in dnc_headers if _says_yes(row_dict.get(h))), None)
+                        if dnc_hit:
+                            # The file says do not contact (e.g. "Is DNC" = YES): opted out, never texted, even when
+                            # the consent box was ticked for the file
+                            dnc_opted_out += 1
+                            if contact.sms_status != Contact.SMSStatus.OPTED_OUT:
+                                from compliance.models import ConsentEvent
+                                from compliance.services import record_consent
+                                record_consent(
+                                    contact=contact,
+                                    event_type=ConsentEvent.EventType.OPT_OUT,
+                                    source=ConsentEvent.Source.CSV_ATTESTATION,
+                                    proof_text=f"Lead file {filename} marks this lead '{dnc_hit}' = "
+                                               f"{str(row_dict.get(dnc_hit)).strip()}: opted out on import.",
+                                )
+                        # Handle consent attestation if requested (someone who opted out stays out: STOP wins)
+                        elif consent_attestation and contact.sms_status != Contact.SMSStatus.OPTED_OUT:
                             from compliance.models import ConsentEvent
                             from compliance.services import record_consent
                             proof = attestation_text.strip() or f"CSV Import Attestation for {filename}"
@@ -832,11 +976,14 @@ def import_contacts_csv(
 
     return {
         "import_batch_id": import_batch.id,
+        "total": len(rows),                            # data rows in the file (each one created, updated or skipped)
         "created": created_count,
         "updated": updated_count,
         "skipped": skipped_count,
         "errors": errors,
         "warning": warning,
+        "dnc_opted_out": dnc_opted_out,
+        "dnc_columns": dnc_headers,
     }
 
 
@@ -1111,6 +1258,16 @@ def ingest_lead_data(
             has_consent = bool(raw_consent)
         elif isinstance(raw_consent, str):
             has_consent = raw_consent.strip().lower() in ("true", "1", "yes", "opt_in", "on")
+
+    dnc_key = dnc_flag_in(raw_dict)
+    if dnc_key:
+        # The vendor marks this lead do-not-contact: opted out, never texted
+        has_consent = False
+        if contact.sms_status != Contact.SMSStatus.OPTED_OUT:
+            from compliance.models import ConsentEvent
+            from compliance.services import record_consent
+            record_consent(contact=contact, event_type=ConsentEvent.EventType.OPT_OUT, source=ConsentEvent.Source.API,
+                           proof_text=f"Lead data marks this lead '{dnc_key}' = yes: opted out on arrival.")
 
     if has_consent and contact.sms_status != Contact.SMSStatus.OPTED_OUT:
         from compliance.models import ConsentEvent

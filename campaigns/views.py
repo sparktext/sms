@@ -29,6 +29,7 @@ from .services import (
     process_campaign_batch,
     render_campaign_message,
     resolve_campaign_contacts,
+    suggest_campaign,
 )
 from .ws_broadcast import broadcast_campaign_list_update
 
@@ -206,6 +207,15 @@ def _render_campaign_form(request, org, *, campaign=None, is_edit=False, list_id
     return render(request, "campaigns/campaign_create.html", context)
 
 
+def _autosaved(campaign):
+    """The answer to an autosave: where the draft now lives (the page switches to editing it) and when it was saved."""
+    from django.urls import reverse
+    saved = timezone.localtime(timezone.now(), _workspace_zone(campaign.organization))
+    return JsonResponse({"status": "saved", "id": campaign.id,
+                         "edit_url": reverse("campaigns:edit", kwargs={"campaign_id": campaign.id}),
+                         "saved_at": saved.strftime("%I:%M %p").lstrip("0")})
+
+
 @login_required
 @never_cache
 @manager_required
@@ -265,8 +275,15 @@ def campaign_create(request):
                 pass
 
         save_draft_only = request.POST.get("save_draft") == "1"
+        # Autosave (the page saves a draft by itself while you work, and when you leave it): always a draft, never
+        # stopped by a missing name or number, answered with JSON
+        autosave = request.POST.get("autosave") == "1"
+        if autosave:
+            save_draft_only = True
 
         def fail(text):
+            if autosave:
+                return JsonResponse({"status": "error", "message": text}, status=400)
             # Show the form again with everything they typed (a redirect used to wipe it)
             messages.error(request, text)
             typed = Campaign(organization=org, name=name, message_template=message_template, ai_mode=ai_mode,
@@ -276,6 +293,8 @@ def campaign_create(request):
                                          questions=ai_qualification_questions)
 
         # Validation (a draft only needs a name)
+        if autosave and not name:
+            name = "Untitled draft"
         if not name:
             return fail("Please enter a campaign name.")
 
@@ -283,6 +302,8 @@ def campaign_create(request):
             return fail("Please enter message text for the campaign.")
 
         phone_num = phone_numbers.filter(id=phone_number_id).first() if str(phone_number_id).isdigit() else None
+        if autosave and not phone_num:
+            phone_num = phone_numbers.first()
         if not phone_num:
             return fail("Please choose the phone number to send from.")
 
@@ -343,6 +364,8 @@ def campaign_create(request):
         # Broadcast live event to connected users / tabs on /campaigns/
         broadcast_campaign_list_update(campaign, action="created")
 
+        if autosave:
+            return _autosaved(campaign)
         if save_draft_only:
             messages.success(
                 request,
@@ -645,6 +668,9 @@ def campaign_edit(request, campaign_id):
         return redirect("campaigns:detail", campaign_id=campaign.id)
 
     phone_numbers = PhoneNumber.objects.filter(organization=org, is_active=True)
+    if request.method == "POST" and request.POST.get("autosave") == "1" and campaign.status != Campaign.Status.DRAFT:
+        # A scheduled campaign is only changed by its Save / Schedule buttons, never turned back into a draft
+        return JsonResponse({"status": "skipped"})
     if request.method == "POST":
         name = request.POST.get("name", "").strip()
         phone_number_id = request.POST.get("phone_number_id")
@@ -652,6 +678,11 @@ def campaign_edit(request, campaign_id):
         timing = request.POST.get("timing", "immediate").strip().lower()
         scheduled_at_str = request.POST.get("scheduled_at", "").strip()
         save_draft_only = request.POST.get("save_draft") == "1"
+        # Autosave (the page saves a draft by itself while you work, and when you leave it): always a draft, never
+        # stopped by a missing name or number, answered with JSON
+        autosave = request.POST.get("autosave") == "1"
+        if autosave:
+            save_draft_only = True
 
         # Multi-selected list IDs
         selected_list_ids = request.POST.getlist("lists")
@@ -686,6 +717,8 @@ def campaign_edit(request, campaign_id):
                 pass
 
         def fail(text):
+            if autosave:
+                return JsonResponse({"status": "error", "message": text}, status=400)
             # Show the form again with everything they typed (unsaved); a redirect used to wipe their changes
             messages.error(request, text)
             campaign.name, campaign.message_template, campaign.ai_mode = name, message_template, ai_mode
@@ -696,6 +729,8 @@ def campaign_edit(request, campaign_id):
                                          questions=ai_qualification_questions)
 
         # Validation (a draft only needs a name, like on the create page)
+        if autosave and not name:
+            name = "Untitled draft"
         if not name:
             return fail("Please enter a campaign name.")
 
@@ -703,6 +738,8 @@ def campaign_edit(request, campaign_id):
             return fail("Please enter message text for the campaign.")
 
         phone_num = phone_numbers.filter(id=phone_number_id).first() if str(phone_number_id).isdigit() else None
+        if autosave and not phone_num:
+            phone_num = phone_numbers.first()
         if not phone_num:
             return fail("Please choose the phone number to send from.")
 
@@ -761,6 +798,8 @@ def campaign_edit(request, campaign_id):
         # Broadcast update to active browser tabs viewing /campaigns/
         broadcast_campaign_list_update(campaign, action="updated")
 
+        if autosave:
+            return _autosaved(campaign)
         if save_draft_only:
             messages.success(request, f"Campaign draft '{campaign.name}' saved successfully ({_recipients(eligible)}).")
         elif timing == "immediate":
@@ -824,13 +863,13 @@ def campaign_test_send(request):
 
     contact = Contact.objects.filter(organization=org, phone=to_phone).first()
     if not contact:
-        return JsonResponse({"status": "error", "message": f"{to_phone} isn't in your contacts yet. Add it under "
-                             "Contacts (tick the SMS consent box), then send the test again."}, status=400)
+        return JsonResponse({"status": "error", "message": f"{to_phone} isn't in your leads yet. Add it under "
+                             "Leads (tick the SMS consent box), then send the test again."}, status=400)
     if contact.sms_status == Contact.SMSStatus.OPTED_OUT:
         return JsonResponse({"status": "error", "message": f"{to_phone} has opted out (replied STOP), so we can't "
                              "text it, not even a test. Text START from that phone to opt back in."}, status=400)
     if contact.sms_status != Contact.SMSStatus.OPTED_IN:
-        return JsonResponse({"status": "error", "message": f"{to_phone} doesn't have SMS consent yet. Open the contact "
+        return JsonResponse({"status": "error", "message": f"{to_phone} doesn't have SMS consent yet. Open the lead "
                              "and use Update Consent, then send the test again."}, status=400)
 
     since = timezone.now() - timedelta(hours=1)
@@ -926,6 +965,10 @@ def audience_preview_ajax(request):
         "no_consent": no_consent,
         "will_send": opted_in,
         "will_skip": total - opted_in,
+        # New campaigns: a name and template from what these leads asked a quote for ("Auto Campaign 2")
+        "suggestion": (suggest_campaign(org, contacts, exclude_id=int(request.GET.get("campaign") or 0) or None)
+                       if request.GET.get("suggest") == "1" and str(request.GET.get("campaign") or "0").isdigit()
+                       else None),
     })
 
 
