@@ -630,12 +630,18 @@ def toggle_agent_availability(request, user_id=None):
             return JsonResponse({"status": "error", "message": "Permission denied."}, status=403)
         target_user = get_object_or_404(User, id=user_id, organization=org)
 
+    was_available = target_user.is_available_for_leads
     if "is_available" in request.POST:
         raw_val = request.POST.get("is_available")
         target_user.is_available_for_leads = str(raw_val).lower() in ("true", "1", "yes")
     else:
         target_user.is_available_for_leads = not target_user.is_available_for_leads
-    target_user.save(update_fields=["is_available_for_leads"])
+    fields = ["is_available_for_leads"]
+    if target_user.is_available_for_leads and not was_available:
+        # Smart routing measures idle time from here: time spent Away doesn't count.
+        target_user.available_since = timezone.now()
+        fields.append("available_since")
+    target_user.save(update_fields=fields)
 
     new_state = target_user.is_available_for_leads
     label = "Available for Leads" if new_state else "Away / Paused"

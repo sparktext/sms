@@ -644,8 +644,11 @@ def conversation_detail(request, conversation_id):
     except Exception:
         upcoming_call = None
 
+    from .translation import translation_hint
+
     context = {
         "upcoming_call": upcoming_call,
+        "translation": translation_hint(conversation, request.user),
         "conversation": conversation,
         "chat_messages": message_list,
         "has_older_messages": has_older_messages,
@@ -1809,6 +1812,34 @@ def update_contact_stage(request, contact_id):
         "status": "success",
         "stage": new_stage,
         "contact_id": contact.id,
+    })
+
+
+@login_required
+@require_POST
+def translate_conversation_messages(request, conversation_id):
+    """Translate texts in this chat into the viewer's language (for an agent who doesn't speak the lead's)."""
+    from .translation import MAX_PER_REQUEST, reading_language, translate_messages
+
+    org = request.user.organization
+    if not org:
+        raise PermissionDenied("User is not associated with an organization.")
+    conversation = get_object_or_404(Conversation, id=conversation_id, organization=org)
+
+    ids = [int(i) for i in request.POST.getlist("ids") if str(i).isdigit()][:MAX_PER_REQUEST]
+    target = reading_language(request.user)
+    msgs = list(Message.objects.filter(conversation=conversation, id__in=ids))
+    translations, failed = translate_messages(msgs, target)
+    if failed and not translations:
+        return JsonResponse({
+            "status": "error",
+            "message": "Translation isn't available right now (the AI server didn't answer). Try again in a moment.",
+        }, status=503)
+    return JsonResponse({
+        "status": "success",
+        "target": target,
+        "translations": {str(k): v for k, v in translations.items()},
+        "failed": failed,
     })
 
 

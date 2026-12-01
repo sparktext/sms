@@ -26,6 +26,7 @@ urlpatterns = [
     path("inbox/<int:conversation_id>/resume-ai/", views.resume_ai_conversation, name="resume_ai"),
     path("inbox/<int:conversation_id>/ai-mode/", views.update_conversation_ai_mode, name="update_ai_mode"),
     path("inbox/<int:conversation_id>/assign/", views.update_conversation_assigned_to, name="update_assigned_to"),
+    path("inbox/<int:conversation_id>/translate/", views.translate_conversation_messages, name="translate_messages"),
     path("contacts/<int:contact_id>/stage/", views.update_contact_stage, name="update_contact_stage"),
 
     # Settings & Phone Numbers

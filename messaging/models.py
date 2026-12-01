@@ -255,6 +255,8 @@ class Message(models.Model):
         default="",
     )
     num_segments = models.PositiveSmallIntegerField(null=True, blank=True)
+    # AI translations for team members who don't speak the lead's language: {"en": "...", "es": "..."}
+    translations = models.JSONField(default=dict, blank=True)
     is_ai_assisted = models.BooleanField(
         default=False,
         help_text=_("Whether this outbound message was drafted or suggested by AI"),
@@ -461,4 +463,3 @@ class AIReply(models.Model):
 
     def __str__(self):
         return f"AIReply #{self.id} [{self.status}] conv={self.conversation_id}"
-
