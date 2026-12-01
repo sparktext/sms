@@ -923,9 +923,14 @@ class LeadLinkedQualificationTests(TestCase):
         self.assertIn("'timeline'", prompt.split("Still needed", 1)[1])
         self.assertNotIn("timeline: 09/2026", prompt)
 
-    def test_each_role_can_set_questions_and_lead_fields(self):
+    def test_owner_and_admin_can_set_questions_and_lead_fields(self):
         self._conv(self.LEAD)  # gives the org lead fields to choose from
-        for role in (User.Role.OWNER, User.Role.ADMIN, User.Role.AGENT):
+        agent = User.objects.create_user(email="agent@qq.com", password="pw-123456789", organization=self.org,
+                                         role=User.Role.AGENT)
+        c = Client()
+        c.force_login(agent, backend="django.contrib.auth.backends.ModelBackend")
+        self.assertEqual(c.get("/ai-assistant/").status_code, 302)       # agents don't configure the AI
+        for role in (User.Role.OWNER, User.Role.ADMIN):
             user = User.objects.create_user(email=f"{role}@qq.com", password="pw-123456789",
                                             organization=self.org, role=role)
             client = Client()
@@ -1061,9 +1066,9 @@ class FitRuleTests(TestCase):
         conv.save(update_fields=["last_campaign"])
         self.assertIn("THIS LEAD IS NOT A FIT", build_system_prompt(self.config, conv))
 
-    def test_agent_can_save_rules_and_message(self):
-        user = User.objects.create_user(email="agent@fit.com", password="pw-123456789", organization=self.org,
-                                        role=User.Role.AGENT)
+    def test_admin_can_save_rules_and_message(self):
+        user = User.objects.create_user(email="admin@fit.com", password="pw-123456789", organization=self.org,
+                                        role=User.Role.ADMIN)
         c = Client()
         c.force_login(user, backend="django.contrib.auth.backends.ModelBackend")
         qs = [{"key": "current_insurer", "question": "Insurer?", "required": True,
@@ -1425,7 +1430,7 @@ class FollowUpQuestionTests(TestCase):
 
     def test_settings_save_keeps_follow_ups_and_drops_bad_ones(self):
         user = User.objects.create_user(email="fu@fu.com", password="pw-123456789", organization=self.org,
-                                        role=User.Role.AGENT)
+                                        role=User.Role.ADMIN)
         c = Client()
         c.force_login(user, backend="django.contrib.auth.backends.ModelBackend")
         qs = [

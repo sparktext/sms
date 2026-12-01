@@ -170,3 +170,34 @@ def _send_password_changed_email_sync(user) -> None:
         user=user,
     )
 
+
+
+def send_team_invite_email(invite, invite_url: str) -> None:
+    """Email a team invitation link (background thread, like the other emails). Never raises."""
+    import threading
+
+    def _dispatch():
+        try:
+            inviter = invite.invited_by
+            inviter_name = ""
+            if inviter:
+                inviter_name = (f"{inviter.first_name} {inviter.last_name}").strip() or inviter.email
+            _send_email_now(
+                email_type="team_invite",
+                to_address=invite.email,
+                subject=f"You're invited to join {invite.organization.name} on SparkText",
+                html_template="accounts/emails/team_invite_email.html",
+                txt_template="accounts/emails/team_invite_email.txt",
+                context={
+                    "invite": invite,
+                    "org_name": invite.organization.name,
+                    "role_display": invite.get_role_display(),
+                    "inviter_name": inviter_name or "Your team",
+                    "invite_url": invite_url,
+                    "expires_at": invite.expires_at,
+                },
+            )
+        except Exception as exc:
+            logger.warning("Could not send team invite email: %s", exc)
+
+    threading.Thread(target=_dispatch, daemon=True).start()

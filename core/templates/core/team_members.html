@@ -294,6 +294,13 @@
                     {% endif %}
                   </div>
                   <div class="text-[11px] text-gray-400 font-mono">{{ m.email }}</div>
+                  {% if m.language_labels %}
+                  <div class="flex flex-wrap gap-1 mt-1">
+                    {% for lang in m.language_labels %}
+                    <span class="px-1.5 py-0.5 rounded text-[10px] font-medium bg-slate-100 text-slate-600 border border-slate-200">{{ lang }}</span>
+                    {% endfor %}
+                  </div>
+                  {% endif %}
                 </div>
               </div>
             </td>
@@ -304,7 +311,7 @@
                 {% elif m.role == 'admin' %}bg-blue-50 text-blue-700 border border-blue-200
                 {% else %}bg-emerald-50 text-emerald-700 border border-emerald-200{% endif %}">
                 {% if m.role == 'owner' %}👑{% elif m.role == 'admin' %}🛡️{% else %}💬{% endif %}
-                {{ m.get_role_display }}
+                {{ m.get_role_display }}{% if m.role == 'owner' and owner_holds_admin_seat %} · Admin{% endif %}
               </span>
             </td>
 
@@ -353,25 +360,34 @@
             {% if is_admin %}
             <td class="py-3.5 px-5 text-right whitespace-nowrap">
               <div class="inline-flex items-center gap-2">
-                <!-- Change Role -->
-                {% if request.user.role == 'owner' or m.role != 'owner' %}
-                <button
-                  type="button"
-                  onclick="openChangeRoleModal('{{ m.id }}', '{{ m.email|escapejs }}', '{{ m.role }}')"
-                  class="px-2.5 py-1 text-[11px] font-semibold text-gray-700 hover:text-brand-600 hover:bg-gray-100 rounded-lg transition cursor-pointer"
-                >
-                  Change Role
+                {% if is_owner and m.role == 'agent' %}
+                <button type="button"
+                  onclick="changeRole('{{ m.id }}', 'admin', '{{ m.email|escapejs }}', '{{ admin_user.email|default:''|escapejs }}')"
+                  class="px-2.5 py-1 text-[11px] font-semibold text-blue-700 hover:bg-blue-50 rounded-lg transition cursor-pointer">
+                  Make admin
+                </button>
+                {% elif is_owner and m.role == 'admin' %}
+                <button type="button"
+                  onclick="changeRole('{{ m.id }}', 'agent', '{{ m.email|escapejs }}', '')"
+                  class="px-2.5 py-1 text-[11px] font-semibold text-amber-700 hover:bg-amber-50 rounded-lg transition cursor-pointer"
+                  title="This admin becomes an agent and you hold the admin role yourself">
+                  Remove admin role
                 </button>
                 {% endif %}
 
-                <!-- Remove Member -->
-                {% if m.id != request.user.id %}
-                  {% if request.user.role == 'owner' or m.role != 'owner' %}
-                  <button
-                    type="button"
+                {% if is_owner or m.role == 'agent' or m.id == request.user.id %}
+                <button type="button"
+                  onclick="openLanguagesModal('{{ m.id }}', '{{ m.email|escapejs }}', '{{ m.languages|join:',' }}')"
+                  class="px-2.5 py-1 text-[11px] font-semibold text-gray-700 hover:text-brand-600 hover:bg-gray-100 rounded-lg transition cursor-pointer">
+                  Languages
+                </button>
+                {% endif %}
+
+                {% if m.id != request.user.id and m.role != 'owner' %}
+                  {% if is_owner or m.role == 'agent' %}
+                  <button type="button"
                     onclick="removeMember('{{ m.id }}', '{{ m.email|escapejs }}')"
-                    class="px-2.5 py-1 text-[11px] font-semibold text-rose-600 hover:text-rose-800 hover:bg-rose-50 rounded-lg transition cursor-pointer"
-                  >
+                    class="px-2.5 py-1 text-[11px] font-semibold text-rose-600 hover:text-rose-800 hover:bg-rose-50 rounded-lg transition cursor-pointer">
                     Remove
                   </button>
                   {% endif %}
@@ -426,6 +442,7 @@
                 {% else %}bg-emerald-50 text-emerald-700 border border-emerald-200{% endif %}">
                 {{ inv.get_role_display }}
               </span>
+              {% if inv.language_labels %}<div class="text-[10px] text-gray-500 mt-1">{{ inv.language_labels|join:", " }}</div>{% endif %}
             </td>
             <td class="py-3 px-4 text-gray-500">
               {{ inv.invited_by.first_name|default:inv.invited_by.email }}
@@ -435,6 +452,7 @@
             </td>
             {% if is_admin %}
             <td class="py-3 px-5 text-right whitespace-nowrap">
+              {% if is_owner or inv.role == 'agent' %}
               <div class="inline-flex items-center gap-1.5">
                 <button
                   type="button"
@@ -452,6 +470,7 @@
                   Revoke
                 </button>
               </div>
+              {% endif %}
             </td>
             {% endif %}
           </tr>
@@ -499,13 +518,19 @@
               name="role"
               class="w-full px-3 py-2 text-xs bg-white border border-gray-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-brand-500/20 focus:border-brand-500 text-gray-900 font-medium"
             >
-              <option value="agent" selected>Agent (Two-way chat &amp; Lead assignment)</option>
-              <option value="admin">Admin (Manage campaigns, phone numbers &amp; staff)</option>
-              {% if request.user.role == 'owner' %}
-              <option value="owner">Owner (Full organization ownership &amp; billing)</option>
+              <option value="agent" selected>Agent (works their leads: inbox, contacts, calendar)</option>
+              {% if can_invite_admin %}
+              <option value="admin">Admin (campaigns, AI assistant &amp; manages agents)</option>
               {% endif %}
             </select>
+            {% if is_owner and not can_invite_admin %}
+            <p class="text-[11px] text-gray-500 mt-1">There is already an admin (or a pending admin invite). Only one admin per workspace: use "Make admin" on an agent instead.</p>
+            {% endif %}
           </div>
+
+          <p class="text-[11px] text-gray-500">
+            We'll email them an invitation. They fill in their own name, the languages they speak and a password when they accept.
+          </p>
 
           <div class="flex items-center justify-end gap-2 pt-2 border-t border-gray-100">
             <button type="button" onclick="closeInviteModal()" class="px-3.5 py-1.5 text-xs text-gray-600 hover:bg-gray-100 rounded-xl cursor-pointer">
@@ -516,7 +541,7 @@
               id="btn-send-invite"
               class="px-4 py-2 text-xs font-semibold text-white bg-brand-600 hover:bg-brand-700 rounded-xl transition cursor-pointer shadow-2xs"
             >
-              Generate Invite Link
+              Send Invite
             </button>
           </div>
         </form>
@@ -526,10 +551,10 @@
       <div id="invite-result-container" class="hidden space-y-3 pt-1">
         <div class="p-3 bg-emerald-50 border border-emerald-200 rounded-xl text-emerald-900 text-xs">
           <div class="font-bold flex items-center gap-1.5 mb-1">
-            <span>✅</span> Invitation Created!
+            <span>✅</span> Invitation sent!
           </div>
           <p class="text-[11px] text-emerald-800">
-            Share this link with your team member. When they open it, they can set their password and join your workspace immediately.
+            We emailed the invitation. If it doesn't arrive, share this link directly. They'll set their own password and join your workspace.
           </p>
         </div>
 
@@ -567,44 +592,29 @@
   </div>
 </div>
 
-<!-- Modal: Change Role -->
-<div id="roleModal" class="fixed inset-0 z-50 hidden overflow-y-auto" role="dialog" aria-modal="true">
-  <div class="fixed inset-0 bg-slate-900/60 backdrop-blur-xs transition-opacity" onclick="closeRoleModal()"></div>
+<!-- Modal: Edit Languages -->
+<div id="languagesModal" class="fixed inset-0 z-50 hidden overflow-y-auto" role="dialog" aria-modal="true">
+  <div class="fixed inset-0 bg-slate-900/60 backdrop-blur-xs transition-opacity" onclick="closeLanguagesModal()"></div>
   <div class="min-h-full flex items-center justify-center p-4">
     <div class="relative bg-white rounded-2xl shadow-2xl border border-gray-100 max-w-sm w-full overflow-hidden transform transition-all text-left z-10 p-5 space-y-3.5">
       <div class="flex items-center justify-between border-b border-gray-100 pb-2.5">
-        <h3 class="text-xs font-bold text-gray-900">Change Member Role</h3>
-        <button type="button" onclick="closeRoleModal()" class="text-gray-400 hover:text-gray-700 text-xs cursor-pointer">✕</button>
+        <h3 class="text-xs font-bold text-gray-900">Languages spoken</h3>
+        <button type="button" onclick="closeLanguagesModal()" class="text-gray-400 hover:text-gray-700 text-xs cursor-pointer">✕</button>
       </div>
-
-      <form id="roleForm" onsubmit="submitRoleChange(event)" class="space-y-3">
-        {% csrf_token %}
-        <input type="hidden" id="role-user-id" />
-        <p class="text-xs text-gray-600">
-          Updating role for: <strong id="role-user-email" class="font-mono text-gray-900"></strong>
-        </p>
-
-        <div>
-          <label class="block text-xs font-bold text-gray-700 mb-1">New Role</label>
-          <select
-            id="role-select"
-            class="w-full px-3 py-2 text-xs bg-white border border-gray-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-brand-500/20 focus:border-brand-500 text-gray-900 font-medium"
-          >
-            <option value="agent">Agent (Two-way chat &amp; Lead assignment)</option>
-            <option value="admin">Admin (Manage campaigns, phone numbers &amp; staff)</option>
-            {% if request.user.role == 'owner' %}
-            <option value="owner">Owner (Full organization ownership &amp; billing)</option>
-            {% endif %}
-          </select>
+      <form id="languagesForm" onsubmit="submitLanguages(event)" class="space-y-3">
+        <input type="hidden" id="lang-user-id" />
+        <p class="text-xs text-gray-600">For: <strong id="lang-user-email" class="font-mono text-gray-900"></strong></p>
+        <div id="lang-options" class="grid grid-cols-2 gap-x-3 gap-y-1.5 p-2.5 border border-gray-200 rounded-xl max-h-56 overflow-y-auto">
+          {% for code, label in language_choices %}
+          <label class="flex items-center gap-2 text-xs text-gray-700 cursor-pointer">
+            <input type="checkbox" name="languages" value="{{ code }}" class="rounded text-brand-600 focus:ring-brand-500">
+            <span>{{ label }}</span>
+          </label>
+          {% endfor %}
         </div>
-
         <div class="flex items-center justify-end gap-2 pt-2">
-          <button type="button" onclick="closeRoleModal()" class="px-3 py-1.5 text-xs text-gray-600 hover:bg-gray-100 rounded-xl cursor-pointer">
-            Cancel
-          </button>
-          <button type="submit" class="px-4 py-1.5 text-xs font-semibold text-white bg-brand-600 hover:bg-brand-700 rounded-xl transition cursor-pointer">
-            Update Role
-          </button>
+          <button type="button" onclick="closeLanguagesModal()" class="px-3 py-1.5 text-xs text-gray-600 hover:bg-gray-100 rounded-xl cursor-pointer">Cancel</button>
+          <button type="submit" class="px-4 py-1.5 text-xs font-semibold text-white bg-brand-600 hover:bg-brand-700 rounded-xl transition cursor-pointer">Save</button>
         </div>
       </form>
     </div>
@@ -632,7 +642,7 @@
     if (!email) return;
 
     btn.disabled = true;
-    btn.textContent = "Creating...";
+    btn.textContent = "Sending...";
 
     const csrfToken = document.querySelector('[name=csrfmiddlewaretoken]')?.value;
     const formData = new FormData();
@@ -661,7 +671,7 @@
       window.showAppToast("Network error creating invitation.", "error");
     } finally {
       btn.disabled = false;
-      btn.textContent = "Generate Invite Link";
+      btn.textContent = "Send Invite";
     }
   }
 
@@ -724,44 +734,78 @@
     }
   }
 
-  function openChangeRoleModal(userId, email, currentRole) {
-    document.getElementById("role-user-id").value = userId;
-    document.getElementById("role-user-email").textContent = email;
-    document.getElementById("role-select").value = currentRole;
-    document.getElementById("roleModal").classList.remove("hidden");
-  }
-  function closeRoleModal() {
-    document.getElementById("roleModal").classList.add("hidden");
-  }
-
-  async function submitRoleChange(e) {
-    e.preventDefault();
-    const userId = document.getElementById("role-user-id").value;
-    const newRole = document.getElementById("role-select").value;
+  async function changeRole(userId, newRole, email, currentAdminEmail) {
+    let message;
+    if (newRole === "admin") {
+      message = currentAdminEmail
+        ? `Make ${email} the admin? ${currentAdminEmail} will become an agent (only one admin per workspace).`
+        : `Make ${email} the admin? They'll manage campaigns, the AI assistant and the agents.`;
+    } else {
+      message = `Remove the admin role from ${email}? They become an agent, and you hold the admin role yourself (owner + admin).`;
+    }
+    const confirmed = await window.showAppConfirm({
+      title: newRole === "admin" ? "Make admin" : "Remove admin role",
+      message,
+      confirmText: newRole === "admin" ? "Make admin" : "Remove admin role",
+    });
+    if (!confirmed) return;
     const csrfToken = document.querySelector('[name=csrfmiddlewaretoken]')?.value;
-
     const formData = new FormData();
     formData.append("csrfmiddlewaretoken", csrfToken);
     formData.append("role", newRole);
-
     try {
       const resp = await fetch(`/settings/team/members/${userId}/role/`, {
         method: "POST",
-        headers: {
-          "X-Requested-With": "XMLHttpRequest",
-          "X-CSRFToken": csrfToken,
-        },
+        headers: { "X-Requested-With": "XMLHttpRequest", "X-CSRFToken": csrfToken },
         body: formData,
       });
       const data = await resp.json();
       if (resp.ok && data.status === "success") {
-        closeRoleModal();
         window.location.reload();
       } else {
         window.showAppToast(data.message || "Failed to update role.", "error");
       }
     } catch (err) {
       window.showAppToast("Error updating role.", "error");
+    }
+  }
+
+  function openLanguagesModal(userId, email, codesCsv) {
+    const selected = new Set((codesCsv || "").split(",").filter(Boolean));
+    document.getElementById("lang-user-id").value = userId;
+    document.getElementById("lang-user-email").textContent = email;
+    document.querySelectorAll('#lang-options input[name="languages"]').forEach(el => { el.checked = selected.has(el.value); });
+    document.getElementById("languagesModal").classList.remove("hidden");
+  }
+  function closeLanguagesModal() {
+    document.getElementById("languagesModal").classList.add("hidden");
+  }
+  async function submitLanguages(e) {
+    e.preventDefault();
+    const userId = document.getElementById("lang-user-id").value;
+    const languages = Array.from(document.querySelectorAll('#lang-options input[name="languages"]:checked')).map(el => el.value);
+    if (!languages.length) {
+      window.showAppToast("Choose at least one language.", "error");
+      return;
+    }
+    const csrfToken = document.querySelector('[name=csrfmiddlewaretoken]')?.value;
+    const formData = new FormData();
+    formData.append("csrfmiddlewaretoken", csrfToken);
+    languages.forEach(code => formData.append("languages", code));
+    try {
+      const resp = await fetch(`/settings/team/members/${userId}/languages/`, {
+        method: "POST",
+        headers: { "X-Requested-With": "XMLHttpRequest", "X-CSRFToken": csrfToken },
+        body: formData,
+      });
+      const data = await resp.json();
+      if (resp.ok && data.status === "success") {
+        window.location.reload();
+      } else {
+        window.showAppToast(data.message || "Failed to update languages.", "error");
+      }
+    } catch (err) {
+      window.showAppToast("Error updating languages.", "error");
     }
   }
 

@@ -12,6 +12,7 @@ from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_POST
 
 from core.models import Organization
+from core.permissions import manager_required
 
 from .lead_dossier import extract_contact_lead_details, label_for
 from .lead_editor import apply_lead_edits, contact_lead_editor
@@ -44,6 +45,7 @@ def _is_ajax(request) -> bool:
 
 
 @login_required
+@manager_required
 def export_contacts_csv(request):
     """
     Exports organization contacts as a CSV file.
@@ -328,6 +330,7 @@ def add_contact(request):
 
 @login_required
 @require_POST
+@manager_required
 def import_preview(request):
     """
     CSV Step 1: Takes uploaded CSV file, decodes it, returns column headers,
@@ -369,6 +372,7 @@ def import_preview(request):
 
 @login_required
 @require_POST
+@manager_required
 def import_process(request):
     """
     CSV Step 3: Takes file and user's finalized column_mapping decisions,
@@ -965,6 +969,7 @@ def edit_contact(request, contact_id):
 
 @login_required
 @require_POST
+@manager_required
 def delete_contact(request, contact_id):
     """
     Permanently deletes a contact.
@@ -995,6 +1000,7 @@ def delete_contact(request, contact_id):
 
 @login_required
 @require_POST
+@manager_required
 def contacts_bulk_action(request):
     """
     Handles bulk operations on selected contacts:
@@ -1178,6 +1184,7 @@ def list_detail(request, list_id):
 
 @login_required
 @require_POST
+@manager_required
 def add_contacts_to_list(request, list_id):
     """
     Directly adds selected existing contacts or a newly created contact into a ContactList.
@@ -1253,6 +1260,7 @@ def add_contacts_to_list(request, list_id):
 
 @login_required
 @require_POST
+@manager_required
 def create_list(request):
     """
     Create a new ContactList for the organization.
@@ -1290,13 +1298,14 @@ def create_list(request):
 
     if is_json:
         return JsonResponse({"status": "success", "id": cl.id, "name": cl.name})
-    
+
     messages.success(request, f"Contact list '{cl.name}' created successfully.")
     return redirect("contacts:lists")
 
 
 @login_required
 @require_POST
+@manager_required
 def edit_list(request, list_id):
     """
     Rename an existing ContactList.
@@ -1329,13 +1338,14 @@ def edit_list(request, list_id):
 
     if is_json:
         return JsonResponse({"status": "success", "id": cl.id, "name": cl.name})
-    
+
     messages.success(request, f"Contact list renamed to '{cl.name}'.")
     return redirect("contacts:lists")
 
 
 @login_required
 @require_POST
+@manager_required
 def delete_list(request, list_id):
     """
     Delete a ContactList. Contacts themselves remain in the database.
@@ -1355,7 +1365,7 @@ def delete_list(request, list_id):
 
     if is_json:
         return JsonResponse({"status": "success", "message": f"List '{name}' deleted."})
-    
+
     messages.success(request, f"Contact list '{name}' deleted.")
     return redirect("contacts:lists")
 
@@ -1385,6 +1395,7 @@ def fields_index(request):
 
 @login_required
 @require_POST
+@manager_required
 def create_field(request):
     """
     Create a new approved custom field for the organization.
@@ -1431,6 +1442,7 @@ def create_field(request):
 
 @login_required
 @require_POST
+@manager_required
 def edit_field(request, field_id):
     """
     Update the display label of an approved custom field (key is read-only).
@@ -1457,13 +1469,14 @@ def edit_field(request, field_id):
 
     if is_json:
         return JsonResponse({"status": "success", "id": field.id, "label": field.label})
-    
+
     messages.success(request, f"Custom field '{field.label}' updated.")
     return redirect("contacts:fields")
 
 
 @login_required
 @require_POST
+@manager_required
 def delete_field(request, field_id):
     """
     Delete an approved custom field from the organization.
@@ -1483,7 +1496,7 @@ def delete_field(request, field_id):
 
     if is_json:
         return JsonResponse({"status": "success", "message": f"Field '{key}' deleted."})
-    
+
     messages.success(request, f"Custom field '{key}' deleted.")
     return redirect("contacts:fields")
 
@@ -1662,6 +1675,7 @@ def lead_ingest_api(request, api_key=None):
 
 @login_required
 @require_POST
+@manager_required
 def fetch_remote_leads_view(request):
     """
     Imports leads by pulling from a remote API URL (e.g. JSON feed, webhook endpoint, external CRM).
@@ -1705,6 +1719,7 @@ def fetch_remote_leads_view(request):
 
 @login_required
 @require_POST
+@manager_required
 def regenerate_api_key_view(request):
     """
     Regenerates the organization's unique API key.
@@ -1722,5 +1737,3 @@ def regenerate_api_key_view(request):
         "webhook_url": f"{base_url}/api/v1/leads/{new_key}/",
         "message": "New API key generated successfully.",
     })
-
-

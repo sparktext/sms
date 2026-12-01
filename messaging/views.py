@@ -17,6 +17,7 @@ from campaigns.models import Campaign, CampaignTemplate
 from campaigns.services import ensure_default_campaign_templates
 from contacts.models import Contact
 from core.models import User
+from core.permissions import is_manager, manager_required
 
 from .models import Conversation, Message, PhoneNumber
 from .services import can_send_manual, send_message
@@ -1383,6 +1384,7 @@ def _lead_field_options(org, config, sample_size=300):
 
 
 @login_required
+@manager_required
 def ai_assistant_settings(request):
     """
     Per-organization AI Assistant settings page.
@@ -1417,6 +1419,7 @@ def ai_assistant_settings(request):
 
 @login_required
 @require_POST
+@manager_required
 def ai_assistant_sandbox_test(request):
     """Simulate an inbound customer SMS against the current (or unsaved form) AI Assistant settings."""
     org = request.user.organization
@@ -1691,11 +1694,11 @@ def phone_numbers_settings(request):
     if not org:
         raise PermissionDenied("User is not associated with an organization.")
 
-    is_admin = request.user.role in [User.Role.OWNER, User.Role.ADMIN]
+    is_admin = is_manager(request.user)        # template flag: owner or admin can edit
 
     if request.method == "POST":
         if not is_admin:
-            messages.error(request, "Only Organization Owners and Admins can add or configure phone numbers.")
+            messages.error(request, "Only the workspace owner or admin can add or configure phone numbers.")
             return redirect("messaging:phone_numbers_settings")
 
         action = request.POST.get("action", "").strip()
@@ -1754,8 +1757,8 @@ def phone_number_action(request, phone_id):
     if not org:
         raise PermissionDenied("User is not associated with an organization.")
 
-    if request.user.role not in [User.Role.OWNER, User.Role.ADMIN]:
-        messages.error(request, "Only Organization Owners and Admins can modify phone numbers.")
+    if not is_manager(request.user):
+        messages.error(request, "Only the workspace owner or admin can modify phone numbers.")
         return redirect("messaging:phone_numbers_settings")
 
     phone_number = get_object_or_404(PhoneNumber, id=phone_id, organization=org)

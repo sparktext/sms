@@ -169,7 +169,7 @@ class UserManager(BaseUserManager):
 
     def create_superuser(self, email, password=None, **extra):
         extra.setdefault("role", "owner")
-        extra.setdefault("is_staff", True) 
+        extra.setdefault("is_staff", True)
         extra.setdefault("is_superuser", True)
         return self.create_user(email, password, **extra)
 
@@ -229,6 +229,8 @@ class User(AbstractUser):
     # Consent
     terms_version = models.CharField(max_length=20, blank=True, default='1.0')
     marketing_opt_in = models.BooleanField(default=False)
+    # Languages this team member speaks (codes from core.languages), asked when the account is created
+    languages = models.JSONField(default=list, blank=True)
 
     USERNAME_FIELD = "email"
     REQUIRED_FIELDS = []
@@ -237,9 +239,28 @@ class User(AbstractUser):
     def __str__(self):
         return self.email
 
+    class Meta(AbstractUser.Meta):
+        constraints = [
+            # One admin per workspace. The owner can hold the admin seat themselves (no admin row).
+            models.UniqueConstraint(
+                fields=["organization"],
+                condition=models.Q(role="admin"),
+                name="core_user_one_admin_per_org",
+            ),
+        ]
+
     @property
     def is_admin_or_owner(self) -> bool:
         return self.role in [self.Role.OWNER, self.Role.ADMIN]
+
+    @property
+    def is_owner(self) -> bool:
+        return self.role == self.Role.OWNER
+
+    @property
+    def language_labels(self) -> list[str]:
+        from core.languages import language_labels
+        return language_labels(self.languages)
 
 
 class OrganizationInvite(models.Model):
@@ -276,6 +297,8 @@ class OrganizationInvite(models.Model):
         blank=True,
         related_name="sent_invites",
     )
+    # Languages the invited person speaks (codes from core.languages); copied to the user on accept
+    languages = models.JSONField(default=list, blank=True)
     status = models.CharField(
         max_length=15,
         choices=Status.choices,
@@ -298,6 +321,11 @@ class OrganizationInvite(models.Model):
     @property
     def is_valid(self) -> bool:
         return self.status == self.Status.PENDING and self.expires_at > timezone.now()
+
+    @property
+    def language_labels(self) -> list[str]:
+        from core.languages import language_labels
+        return language_labels(self.languages)
 
     def __str__(self):
         return f"Invite for {self.email} to {self.organization.name} ({self.role})"

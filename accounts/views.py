@@ -219,7 +219,7 @@ def onboarding(request):
                 )
                 ensure_default_campaign_templates(org)
                 user.organization = org
-                user.role = "admin"
+                user.role = "owner"   # the person who creates a workspace owns it (full access)
                 user.marketing_opt_in = cd.get("marketing_opt_in", False)
                 user.save(update_fields=["organization", "role", "marketing_opt_in"])
             else:

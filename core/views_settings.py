@@ -12,7 +12,9 @@ from django.urls import reverse
 from django.utils import timezone
 from django.views.decorators.http import require_http_methods, require_POST
 
+from .languages import LANGUAGE_CHOICES, clean_languages
 from .models import Organization, OrganizationInvite, User
+from .permissions import is_manager, is_owner, manager_required, owner_required
 from .timezones import is_valid_timezone, org_timezone, timezone_choices, timezone_label
 
 
@@ -90,11 +92,11 @@ def company_profile(request):
         messages.error(request, "No organization associated with this account.")
         return redirect("messaging:dashboard")
 
-    is_admin = request.user.role in [User.Role.OWNER, User.Role.ADMIN]
+    is_admin = is_manager(request.user)        # template flag: owner or admin can edit
 
     if request.method == "POST":
         if not is_admin:
-            messages.error(request, "Only Owners and Admins can update Company Profile settings.")
+            messages.error(request, "Only the workspace owner or admin can update the company profile.")
             return redirect("company_profile")
 
         name = request.POST.get("name", "").strip()
@@ -226,6 +228,21 @@ def _team_calendar_context(org, workspace_tz):
 # TEAM MEMBERS & PERMISSIONS
 # =========================================================================
 
+def _json_or_redirect(request, ok: bool, message: str, status: int = 200, **extra):
+    """AJAX callers get JSON; normal form posts get a flash message and go back to the team page."""
+    if _is_ajax(request):
+        payload = {"status": "success" if ok else "error", "message": message}
+        payload.update(extra)
+        return JsonResponse(payload, status=status)
+    (messages.success if ok else messages.error)(request, message)
+    return redirect("team_members")
+
+
+def _admin_seat(org):
+    """The workspace's admin user, or None when the owner holds the admin seat."""
+    return User.objects.filter(organization=org, role=User.Role.ADMIN, is_active=True).first()
+
+
 @login_required
 def team_members(request):
     org = request.user.organization
@@ -233,7 +250,7 @@ def team_members(request):
         messages.error(request, "No organization associated with this account.")
         return redirect("messaging:dashboard")
 
-    is_admin = request.user.role in [User.Role.OWNER, User.Role.ADMIN]
+    is_admin = is_manager(request.user)          # owner or admin: can manage agents
 
     from messaging.models import Conversation
     active_statuses = [Conversation.Status.OPEN, Conversation.Status.NEEDS_HUMAN]
@@ -260,15 +277,20 @@ def team_members(request):
         expires_at__gt=timezone.now(),
     ).order_by("-created_at")
 
-    owner_count = sum(1 for m in members if m.role == User.Role.OWNER)
+    admin_user = next((m for m in members if m.role == User.Role.ADMIN), None)
+    pending_admin_invite = any(inv.role == User.Role.ADMIN for inv in pending_invites)
 
     context = {
         "org": org,
         "is_admin": is_admin,
+        "is_owner": is_owner(request.user),
         "members": members,
         "pending_invites": pending_invites,
-        "owner_count": owner_count,
-        "role_choices": User.Role.choices,
+        "admin_user": admin_user,
+        # No admin user: the owner holds the admin seat (owner + admin at the same time)
+        "owner_holds_admin_seat": admin_user is None,
+        "can_invite_admin": is_owner(request.user) and admin_user is None and not pending_admin_invite,
+        "language_choices": LANGUAGE_CHOICES,
         "strategies": Organization.LeadRoutingStrategy.choices,
         "current_tab": "team",
     }
@@ -277,179 +299,192 @@ def team_members(request):
 
 @login_required
 @require_POST
+@manager_required
 def team_invite_create(request):
     org = request.user.organization
     if not org:
         return JsonResponse({"status": "error", "message": "No organization."}, status=400)
 
-    if request.user.role not in [User.Role.OWNER, User.Role.ADMIN]:
-        return JsonResponse({"status": "error", "message": "Only Owners and Admins can invite team members."}, status=403)
-
     email = request.POST.get("email", "").strip().lower()
     role = request.POST.get("role", User.Role.AGENT).strip().lower()
+    languages = clean_languages(request.POST.getlist("languages"))
 
-    if not email:
-        return JsonResponse({"status": "error", "message": "Please enter a valid email address."}, status=400)
-
-    valid_roles = [r[0] for r in User.Role.choices]
-    if role not in valid_roles:
-        role = User.Role.AGENT
-
-    # Check if user is already an active member of this organization
+    if not email or "@" not in email:
+        return _json_or_redirect(request, False, "Please enter a valid email address.", 400)
+    if role not in (User.Role.ADMIN, User.Role.AGENT):
+        return _json_or_redirect(request, False, "Invite people as Admin or Agent.", 400)
+    if role == User.Role.ADMIN and not is_owner(request.user):
+        return _json_or_redirect(request, False, "Only the workspace owner can invite an admin.", 403)
     if User.objects.filter(organization=org, email=email, is_active=True).exists():
-        return JsonResponse({"status": "error", "message": f"{email} is already a team member."}, status=400)
+        return _json_or_redirect(request, False, f"{email} is already a team member.", 400)
+    # Languages are optional here: the invited person picks their own (plus name and password)
+    # when they accept. Anything sent now is only a pre-selection on the accept page.
 
-    # Invalidate any previous pending invites for this email in this org
-    OrganizationInvite.objects.filter(
-        organization=org,
-        email=email,
-        status=OrganizationInvite.Status.PENDING,
-    ).update(status=OrganizationInvite.Status.REVOKED)
+    with transaction.atomic():
+        # Invalidate any previous pending invites for this email in this org
+        OrganizationInvite.objects.filter(
+            organization=org, email=email, status=OrganizationInvite.Status.PENDING,
+        ).update(status=OrganizationInvite.Status.REVOKED)
 
-    invite = OrganizationInvite.objects.create(
-        organization=org,
-        email=email,
-        role=role,
-        invited_by=request.user,
-    )
+        if role == User.Role.ADMIN:
+            if _admin_seat(org):
+                return _json_or_redirect(
+                    request, False,
+                    'This workspace already has an admin. Invite this person as an agent and use '
+                    '"Make admin", or remove the current admin first.', 400)
+            if OrganizationInvite.objects.filter(
+                organization=org, role=User.Role.ADMIN, status=OrganizationInvite.Status.PENDING,
+                expires_at__gt=timezone.now(),
+            ).exists():
+                return _json_or_redirect(
+                    request, False, "An admin invitation is already pending. Revoke it first.", 400)
+
+        invite = OrganizationInvite.objects.create(
+            organization=org, email=email, role=role, languages=languages, invited_by=request.user,
+        )
 
     invite_url = request.build_absolute_uri(reverse("accept_invite", kwargs={"token": invite.token}))
+    from accounts.email_service import send_team_invite_email
+    send_team_invite_email(invite, invite_url)
 
     if _is_ajax(request):
         return JsonResponse({
             "status": "success",
-            "message": f"Invitation created for {email}.",
+            "message": f"Invitation emailed to {email}.",
             "invite": {
                 "id": invite.id,
                 "email": invite.email,
                 "role": invite.role,
                 "role_display": invite.get_role_display(),
+                "languages": invite.language_labels,
                 "created_at": timezone.localtime(invite.created_at).strftime("%b %d, %Y"),
                 "invite_url": invite_url,
             }
         }, status=201)
 
-    messages.success(request, f"Invitation created for {email}. Share link: {invite_url}")
+    messages.success(request, f"Invitation emailed to {email}. You can also share this link: {invite_url}")
     return redirect("team_members")
 
 
 @login_required
 @require_POST
+@manager_required
 def team_invite_revoke(request, invite_id):
     org = request.user.organization
     if not org:
         return JsonResponse({"status": "error", "message": "No organization."}, status=400)
 
-    if request.user.role not in [User.Role.OWNER, User.Role.ADMIN]:
-        return JsonResponse({"status": "error", "message": "Permission denied."}, status=403)
-
     invite = get_object_or_404(OrganizationInvite, id=invite_id, organization=org)
+    if invite.role != User.Role.AGENT and not is_owner(request.user):
+        return _json_or_redirect(request, False, "Only the workspace owner can revoke this invitation.", 403)
     invite.status = OrganizationInvite.Status.REVOKED
     invite.save(update_fields=["status"])
-
-    if _is_ajax(request):
-        return JsonResponse({"status": "success", "message": f"Invitation for {invite.email} revoked."})
-
-    messages.success(request, f"Invitation for {invite.email} revoked.")
-    return redirect("team_members")
+    return _json_or_redirect(request, True, f"Invitation for {invite.email} revoked.")
 
 
 @login_required
 @require_POST
+@owner_required
 def team_member_update_role(request, user_id):
+    """Owner only. Roles move between Admin and Agent; there is never more than one admin.
+
+    - agent -> admin : the current admin (if any) becomes an agent; target takes the seat.
+    - admin -> agent : "remove the admin": the owner now holds the admin seat (owner + admin).
+    """
     org = request.user.organization
     if not org:
         return JsonResponse({"status": "error", "message": "No organization."}, status=400)
 
-    if request.user.role not in [User.Role.OWNER, User.Role.ADMIN]:
-        return JsonResponse({"status": "error", "message": "Permission denied."}, status=403)
-
-    target_user = get_object_or_404(User, id=user_id, organization=org)
     new_role = request.POST.get("role", "").strip().lower()
+    if new_role not in (User.Role.ADMIN, User.Role.AGENT):
+        return _json_or_redirect(request, False, "Choose Admin or Agent.", 400)
 
-    valid_roles = [r[0] for r in User.Role.choices]
-    if new_role not in valid_roles:
-        return JsonResponse({"status": "error", "message": "Invalid role."}, status=400)
+    with transaction.atomic():
+        # Lock the workspace's members so two role changes can't both create an admin
+        team = {u.id: u for u in User.objects.select_for_update().filter(organization=org, is_active=True)}
+        target = team.get(int(user_id))
+        if target is None:
+            return _json_or_redirect(request, False, "Team member not found.", 404)
+        if target.role == User.Role.OWNER:
+            return _json_or_redirect(request, False, "The owner's role can't be changed.", 400)
+        if target.role == new_role:
+            return _json_or_redirect(request, True, f"{target.email} is already {target.get_role_display()}.",
+                                     role=target.role, role_display=target.get_role_display())
 
-    # Protect sole Owner from being demoted
-    if target_user.role == User.Role.OWNER and new_role != User.Role.OWNER:
-        owner_count = User.objects.filter(organization=org, role=User.Role.OWNER, is_active=True).count()
-        if owner_count <= 1:
-            msg = "Organization must have at least one active Owner. Assign another Owner first."
-            if _is_ajax(request):
-                return JsonResponse({"status": "error", "message": msg}, status=400)
-            messages.error(request, msg)
-            return redirect("team_members")
+        demoted = None
+        if new_role == User.Role.ADMIN:
+            demoted = next((u for u in team.values() if u.role == User.Role.ADMIN), None)
+            if demoted:
+                demoted.role = User.Role.AGENT
+                demoted.save(update_fields=["role"])          # free the seat first (unique constraint)
+        target.role = new_role
+        target.save(update_fields=["role"])
 
-    # Only Owners can grant Owner role
-    if new_role == User.Role.OWNER and request.user.role != User.Role.OWNER:
-        msg = "Only existing Owners can promote a member to Owner."
-        if _is_ajax(request):
-            return JsonResponse({"status": "error", "message": msg}, status=403)
-        messages.error(request, msg)
-        return redirect("team_members")
-
-    target_user.role = new_role
-    target_user.save(update_fields=["role"])
-
-    if _is_ajax(request):
-        return JsonResponse({
-            "status": "success",
-            "message": f"Updated {target_user.email} to {target_user.get_role_display()}.",
-            "role": target_user.role,
-            "role_display": target_user.get_role_display(),
-        })
-
-    messages.success(request, f"Updated {target_user.email} to {target_user.get_role_display()}.")
-    return redirect("team_members")
+    if new_role == User.Role.ADMIN:
+        msg = f"{target.email} is now the admin."
+        if demoted:
+            msg += f" {demoted.email} is now an agent."
+    else:
+        msg = f"{target.email} is now an agent. You are now owner and admin."
+    return _json_or_redirect(request, True, msg, role=target.role, role_display=target.get_role_display())
 
 
 @login_required
 @require_POST
+@manager_required
+def team_member_update_languages(request, user_id):
+    """Owner: anyone. Admin: agents and themselves."""
+    org = request.user.organization
+    target = get_object_or_404(User, id=user_id, organization=org, is_active=True)
+    if not is_owner(request.user) and target.role != User.Role.AGENT and target.id != request.user.id:
+        return _json_or_redirect(request, False, "Admins can only edit agents' languages.", 403)
+    languages = clean_languages(request.POST.getlist("languages"))
+    if not languages:
+        return _json_or_redirect(request, False, "Choose at least one language.", 400)
+    target.languages = languages
+    target.save(update_fields=["languages"])
+    return _json_or_redirect(request, True, f"Updated languages for {target.email}.", languages=target.language_labels)
+
+
+@login_required
+@require_POST
+@manager_required
 def team_member_remove(request, user_id):
     org = request.user.organization
     if not org:
         return JsonResponse({"status": "error", "message": "No organization."}, status=400)
 
-    if request.user.role not in [User.Role.OWNER, User.Role.ADMIN]:
-        return JsonResponse({"status": "error", "message": "Permission denied."}, status=403)
-
     target_user = get_object_or_404(User, id=user_id, organization=org)
 
-    # Cannot remove sole Owner
     if target_user.role == User.Role.OWNER:
-        owner_count = User.objects.filter(organization=org, role=User.Role.OWNER, is_active=True).count()
-        if owner_count <= 1:
-            msg = "Cannot remove the only Owner of the organization."
-            if _is_ajax(request):
-                return JsonResponse({"status": "error", "message": msg}, status=400)
-            messages.error(request, msg)
-            return redirect("team_members")
+        return _json_or_redirect(request, False, "The workspace owner can't be removed.", 400)
+    if target_user.id == request.user.id:
+        return _json_or_redirect(request, False, "You can't remove yourself.", 400)
+    if target_user.role != User.Role.AGENT and not is_owner(request.user):
+        return _json_or_redirect(request, False, "Admins can only remove agents.", 403)
 
-    # Admins cannot remove Owners
-    if target_user.role == User.Role.OWNER and request.user.role != User.Role.OWNER:
-        msg = "Admins cannot remove an Owner."
-        if _is_ajax(request):
-            return JsonResponse({"status": "error", "message": msg}, status=403)
-        messages.error(request, msg)
-        return redirect("team_members")
-
-    # Dissociate user
+    # Dissociate user (role back to agent so they never keep an admin seat outside a workspace)
     target_email = target_user.email
     target_user.organization = None
     target_user.is_active = False
-    target_user.save(update_fields=["organization", "is_active"])
-
-    if _is_ajax(request):
-        return JsonResponse({"status": "success", "message": f"{target_email} removed from organization."})
-
-    messages.success(request, f"{target_email} removed from organization.")
-    return redirect("team_members")
+    target_user.role = User.Role.AGENT
+    target_user.save(update_fields=["organization", "is_active", "role"])
+    return _json_or_redirect(request, True, f"{target_email} removed from organization.")
 
 
 # =========================================================================
 # PUBLIC INVITE ACCEPTANCE FLOW
 # =========================================================================
+
+def _render_accept(request, invite, **extra):
+    context = {
+        "invite": invite,
+        "language_choices": LANGUAGE_CHOICES,
+        "selected_languages": extra.pop("selected_languages", invite.languages),
+    }
+    context.update(extra)
+    return render(request, "core/accept_invite.html", context)
+
 
 @require_http_methods(["GET", "POST"])
 def accept_invite(request, token):
@@ -463,34 +498,51 @@ def accept_invite(request, token):
     for _ in storage:
         pass
 
-    error = None
+    # SECURITY: an invite link must never let someone set a NEW password on an EXISTING account
+    # (the inviter can see and copy the link). Existing users accept by logging in as themselves.
+    existing = User.objects.filter(email__iexact=invite.email).first()
+    signed_in_as_invitee = request.user.is_authenticated and request.user.email.lower() == invite.email.lower()
+    if existing and not signed_in_as_invitee:
+        login_url = f"{reverse('account_login')}?next={request.path}"
+        return _render_accept(request, invite, needs_login=True, login_url=login_url)
+    if existing and existing.organization_id and existing.organization_id != invite.organization_id \
+            and existing.is_active:
+        return _render_accept(request, invite, blocked=True, error=(
+            "This email already belongs to another SparkText workspace. Ask your new team to invite a "
+            "different email address."))
+
     if request.method == "POST":
         first_name = request.POST.get("first_name", "").strip()
         last_name = request.POST.get("last_name", "").strip()
         password = request.POST.get("password", "").strip()
         confirm_password = request.POST.get("confirm_password", "").strip()
+        languages = clean_languages(request.POST.getlist("languages"))
+        form = {"first_name": first_name, "last_name": last_name, "selected_languages": languages}
 
         if not first_name:
-            error = "Please enter your first name."
-            return render(request, "core/accept_invite.html", {"invite": invite, "error": error, "first_name": first_name, "last_name": last_name})
+            return _render_accept(request, invite, error="Please enter your first name.", **form)
+        if not languages:
+            return _render_accept(request, invite, error="Choose at least one language you speak.", **form)
+        if not existing:
+            if not password or len(password) < 8:
+                return _render_accept(request, invite, error="Password must be at least 8 characters.", **form)
+            if password != confirm_password:
+                return _render_accept(request, invite, error="Passwords do not match.", **form)
 
-        if not password or len(password) < 8:
-            error = "Password must be at least 8 characters."
-            return render(request, "core/accept_invite.html", {"invite": invite, "error": error, "first_name": first_name, "last_name": last_name})
-
-        if password != confirm_password:
-            error = "Passwords do not match."
-            return render(request, "core/accept_invite.html", {"invite": invite, "error": error, "first_name": first_name, "last_name": last_name})
-
+        joined_as = invite.role
         with transaction.atomic():
-            # If user already exists with this email, update org and password; otherwise create
-            user = User.objects.filter(email=invite.email).first()
-            if user:
+            # The admin seat may have been filled since the invite was sent: then join as agent.
+            if invite.role == User.Role.ADMIN and User.objects.select_for_update().filter(
+                    organization=invite.organization, role=User.Role.ADMIN, is_active=True).exists():
+                joined_as = User.Role.AGENT
+
+            if existing:
+                user = existing
                 user.first_name = first_name
                 user.last_name = last_name
-                user.set_password(password)
                 user.organization = invite.organization
-                user.role = invite.role
+                user.role = joined_as
+                user.languages = languages
                 user.is_active = True
                 user.terms_accepted_at = timezone.now()
                 user.save()
@@ -501,22 +553,23 @@ def accept_invite(request, token):
                     first_name=first_name,
                     last_name=last_name,
                     organization=invite.organization,
-                    role=invite.role,
+                    role=joined_as,
+                    languages=languages,
                     terms_accepted_at=timezone.now(),
                 )
 
             invite.status = OrganizationInvite.Status.ACCEPTED
             invite.save(update_fields=["status"])
 
-        # Several auth backends are configured (axes, Django, allauth): say which one logged them in
-        login(request, user, backend="django.contrib.auth.backends.ModelBackend")
-        messages.success(request, f"Welcome to {invite.organization.name}! You are logged in as {invite.get_role_display()}.")
+        if not signed_in_as_invitee:
+            # Several auth backends are configured (axes, Django, allauth): say which one logged them in
+            login(request, user, backend="django.contrib.auth.backends.ModelBackend")
+        role_display = dict(User.Role.choices)[joined_as]
+        note = "" if joined_as == invite.role else " (the admin role was taken in the meantime)"
+        messages.success(request, f"Welcome to {invite.organization.name}! You joined as {role_display}{note}.")
         return redirect("messaging:inbox")
 
-    context = {
-        "invite": invite,
-    }
-    return render(request, "core/accept_invite.html", context)
+    return _render_accept(request, invite, existing_account=bool(existing))
 
 
 # =========================================================================
@@ -786,11 +839,11 @@ def slack_settings(request):
     if not org:
         messages.error(request, "No organization associated with this account.")
         return redirect("messaging:dashboard")
-    is_admin = request.user.role in [User.Role.OWNER, User.Role.ADMIN]
+    is_admin = is_manager(request.user)        # template flag: owner or admin can edit
 
     if request.method == "POST":
         if not is_admin:
-            messages.error(request, "Only Owners and Admins can change the Slack settings.")
+            messages.error(request, "Only the workspace owner or admin can change the Slack settings.")
             return redirect("slack_settings")
         action = request.POST.get("action", "save")
         if action == "disconnect":

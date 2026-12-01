@@ -15,6 +15,7 @@ from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_GET, require_http_methods, require_POST
 
 from contacts.models import Contact, ContactField, ContactList
+from core.permissions import manager_required
 from messaging.models import PhoneNumber
 
 from .models import Campaign, CampaignRecipient, CampaignTemplate, MessageTemplate, TemplateCategory
@@ -34,6 +35,7 @@ from .ws_broadcast import broadcast_campaign_list_update
 
 @login_required
 @never_cache
+@manager_required
 def campaign_list(request):
     """
     Main campaigns dashboard:
@@ -206,6 +208,7 @@ def _render_campaign_form(request, org, *, campaign=None, is_edit=False, list_id
 
 @login_required
 @never_cache
+@manager_required
 def campaign_create(request):
     """
     Campaign composer wizard:
@@ -413,6 +416,7 @@ def _get_filtered_campaign_recipients(campaign, status_filter="", q=""):
 
 @login_required
 @never_cache
+@manager_required
 def campaign_detail(request, campaign_id):
     """
     Detailed analytics and recipient ledger for a specific campaign.
@@ -459,6 +463,7 @@ def _safe_csv_cell(value):
 
 @login_required
 @require_GET
+@manager_required
 def campaign_recipient_export(request, campaign_id):
     """Export filtered campaign recipients (e.g. Failed / Skipped) to CSV."""
     org = request.user.organization
@@ -504,6 +509,7 @@ def campaign_recipient_export(request, campaign_id):
 
 @login_required
 @require_POST
+@manager_required
 def campaign_action(request, campaign_id):
     """
     Performs management actions: 'cancel', 'send_now', 'delete'.
@@ -580,6 +586,7 @@ def campaign_action(request, campaign_id):
 
 @login_required
 @require_http_methods(["GET", "POST"])
+@manager_required
 def campaign_clone(request, campaign_id):
     """
     1-Click clone/duplicate an existing campaign into a new DRAFT campaign.
@@ -613,6 +620,7 @@ def campaign_clone(request, campaign_id):
 
 @login_required
 @never_cache
+@manager_required
 def campaign_edit(request, campaign_id):
     """
     Edit an existing DRAFT or SCHEDULED campaign:
@@ -777,6 +785,7 @@ TEST_SENDS_PER_HOUR = 10
 
 @login_required
 @require_POST
+@manager_required
 def campaign_test_send(request):
     """
     "Send test": text the message being written to ONE phone the user confirms is their own (or a teammate's who
@@ -885,6 +894,7 @@ def _record_automation_test(request, org, contact, msg, text, occasion, days_bef
 
 
 @login_required
+@manager_required
 def audience_preview_ajax(request):
     """
     Live AJAX audience calculator used in the campaign composer.
@@ -973,6 +983,7 @@ def _ensure_template_category(org, slug: str, display_name: str = "") -> Templat
 
 @login_required
 @never_cache
+@manager_required
 def templates_index(request):
     """
     Templates dashboard inside Campaigns.
@@ -1042,6 +1053,7 @@ def templates_index(request):
 
 @login_required
 @require_POST
+@manager_required
 def template_create(request):
     org = request.user.organization
     if not org:
@@ -1089,6 +1101,7 @@ def template_create(request):
 
 @login_required
 @require_http_methods(["GET", "POST"])
+@manager_required
 def template_edit(request, template_id):
     org = request.user.organization
     if not org:
@@ -1149,6 +1162,7 @@ def template_edit(request, template_id):
 
 @login_required
 @require_POST
+@manager_required
 def template_delete(request, template_id):
     org = request.user.organization
     if not org:
@@ -1167,6 +1181,7 @@ def template_delete(request, template_id):
 
 @login_required
 @require_POST
+@manager_required
 def category_create(request):
     """Creates a new category directly from the Manage Categories modal."""
     org = request.user.organization
@@ -1188,6 +1203,7 @@ def category_create(request):
 
 @login_required
 @require_POST
+@manager_required
 def category_delete(request):
     """
     Deletes ANY template category (starter or custom).
@@ -1251,6 +1267,7 @@ def category_delete(request):
 
 @login_required
 @require_POST
+@manager_required
 def category_rename(request):
     """
     Renames ANY category (starter or custom), fixing typos or customizing labels.
@@ -1347,6 +1364,7 @@ def templates_api_list(request):
 
 @login_required
 @require_POST
+@manager_required
 def templates_reset_defaults(request):
     """
     Restore default starter templates for the organization.
@@ -1382,6 +1400,3 @@ def templates_reset_defaults(request):
         "status": "success",
         "message": f"Default templates restored{' for ' + category if category else ''}."
     })
-
-
-
