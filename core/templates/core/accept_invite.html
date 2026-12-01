@@ -10,6 +10,15 @@
   <div class="alert" role="alert">{{ error }}</div>
 {% endif %}
 
+{% if needs_login %}
+  {# Existing account: accept by signing in as yourself. An invite link never resets a password. #}
+  <div class="alert" role="status" style="background:#eff6ff;border-color:#bfdbfe;color:#1e3a8a;">
+    <strong>{{ invite.email }}</strong> already has a SparkText account. Sign in with that account to accept this invitation.
+  </div>
+  <a class="btn" href="{{ login_url }}" style="display:block;text-align:center;text-decoration:none;">Sign in to accept</a>
+{% elif blocked %}
+  <p class="alt"><a href="{% url 'login' %}">Back to sign in</a></p>
+{% else %}
 <form method="post" autocomplete="off" novalidate>
   {% csrf_token %}
 
@@ -29,6 +38,19 @@
     </div>
   </div>
 
+  <fieldset class="field" style="border:0;padding:0;margin:0 0 14px;">
+    <legend style="font-weight:600;font-size:13px;margin-bottom:6px;">Languages you speak * <span style="font-weight:400;color:#64748b;">(choose all that apply)</span></legend>
+    <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:6px 12px;">
+      {% for code, label in language_choices %}
+      <label style="display:flex;align-items:center;gap:6px;font-weight:400;font-size:13px;cursor:pointer;">
+        <input type="checkbox" name="languages" value="{{ code }}" {% if code in selected_languages %}checked{% endif %} style="width:auto;">
+        {{ label }}
+      </label>
+      {% endfor %}
+    </div>
+  </fieldset>
+
+  {% if not existing_account %}
   <div class="field">
     <label for="password">Create Password (at least 8 chars) *</label>
     <div class="pw-wrap">
@@ -44,6 +66,7 @@
       {% include "core/partials/pw_toggle.html" with target="confirm_password" %}
     </div>
   </div>
+  {% endif %}
 
   <div class="field check" style="margin-top:16px; margin-bottom:20px;">
     <input type="checkbox" id="terms" required checked>
@@ -54,5 +77,5 @@
 </form>
 
 <p class="alt">Already have an active login? <a href="{% url 'login' %}">Sign in here</a></p>
+{% endif %}
 {% endblock %}
-

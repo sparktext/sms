@@ -142,7 +142,7 @@ class SettingsAndTeamTests(TestCase):
         self.client.force_login(self.owner)
         resp = self.client.post(
             "/settings/team/invite/",
-            {"email": "newhire@apex.com", "role": "agent"},
+            {"email": "newhire@apex.com", "role": "agent", "languages": ["en", "es"]},
             HTTP_X_REQUESTED_WITH="XMLHttpRequest",
         )
         self.assertEqual(resp.status_code, 201)
@@ -152,6 +152,7 @@ class SettingsAndTeamTests(TestCase):
 
         invite = OrganizationInvite.objects.get(email="newhire@apex.com", organization=self.org)
         self.assertEqual(invite.role, "agent")
+        self.assertEqual(invite.languages, ["en", "es"])
         self.assertEqual(invite.status, OrganizationInvite.Status.PENDING)
         self.assertTrue(invite.is_valid)
 
@@ -201,7 +202,7 @@ class SettingsAndTeamTests(TestCase):
             HTTP_X_REQUESTED_WITH="XMLHttpRequest",
         )
         self.assertEqual(resp.status_code, 400)
-        self.assertIn("at least one active Owner", resp.json()["message"])
+        self.assertIn("owner's role can't be changed", resp.json()["message"])
         self.owner.refresh_from_db()
         self.assertEqual(self.owner.role, User.Role.OWNER)
 
@@ -212,7 +213,7 @@ class SettingsAndTeamTests(TestCase):
             HTTP_X_REQUESTED_WITH="XMLHttpRequest",
         )
         self.assertEqual(resp.status_code, 400)
-        self.assertIn("only Owner", resp.json()["message"])
+        self.assertIn("owner can't be removed", resp.json()["message"])
 
     def test_team_member_remove_success(self):
         self.client.force_login(self.owner)
@@ -244,6 +245,7 @@ class SettingsAndTeamTests(TestCase):
             "last_name": "Recruit",
             "password": "strongPassword123",
             "confirm_password": "strongPassword123",
+            "languages": ["en", "tl"],
         })
         self.assertRedirects(resp_post, "/inbox/")
 
@@ -252,6 +254,7 @@ class SettingsAndTeamTests(TestCase):
         self.assertEqual(new_user.first_name, "Dave")
         self.assertEqual(new_user.organization, self.org)
         self.assertEqual(new_user.role, User.Role.AGENT)
+        self.assertEqual(new_user.languages, ["en", "tl"])
         self.assertTrue(new_user.check_password("strongPassword123"))
 
         # 4. Verify invite accepted

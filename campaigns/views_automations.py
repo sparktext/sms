@@ -14,6 +14,7 @@ from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_POST
 
 from contacts.models import Contact, ContactList
+from core.permissions import manager_required
 from messaging.models import PhoneNumber
 
 from . import automations as auto
@@ -53,6 +54,7 @@ def _previews(a, steps):
 
 @login_required
 @never_cache
+@manager_required
 def automation_list(request):
     org = _org(request)
     auto.ensure_default_automations(org, request.user)
@@ -120,6 +122,7 @@ def _check_steps(steps: list[dict]) -> tuple[list[tuple[int, str]], str]:
 
 @login_required
 @never_cache
+@manager_required
 def automation_edit(request, automation_id=None):
     org = _org(request)
     a = get_object_or_404(Automation, pk=automation_id, organization=org) if automation_id else None
@@ -211,6 +214,7 @@ def automation_edit(request, automation_id=None):
 
 @login_required
 @require_POST
+@manager_required
 def automation_action(request, automation_id):
     org = _org(request)
     _require_manager(request)
@@ -234,6 +238,7 @@ ACTIVITY_PAGE = 50
 
 @login_required
 @never_cache
+@manager_required
 def automation_activity(request, automation_id):
     """Who got this automation's texts, who's still to get them (and which text), and who was skipped and why."""
     from django.core.paginator import Paginator

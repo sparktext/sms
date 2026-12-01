@@ -196,7 +196,7 @@ class SendingTests(AutomationTestCase):
 class PagesTests(AutomationTestCase):
     def test_the_page_starts_with_two_automations_off_on_the_right_columns(self):
         self.contact(birthdate="12/11/1965", detail=quote(autoPolicy={"year": 2027, "month": 3}))
-        self.client.force_login(self.agent)
+        self.client.force_login(self.owner)
         page = self.client.get("/campaigns/automations/")
         self.assertEqual(page.status_code, 200)
         self.assertEqual(sorted(Automation.objects.filter(organization=self.org).values_list("name", "date_field", "is_active")),
@@ -205,14 +205,20 @@ class PagesTests(AutomationTestCase):
         renewal = Automation.objects.get(organization=self.org, name="Policy renewal reminder")
         self.assertEqual([st.days_before for st in renewal.steps.all()], [30, 7, 0])
         self.assertContains(page, "Policy Expiration · quote request")
-        self.assertNotContains(page, "New Automation")                       # agents can look, not change
         self.assertContains(self.client.get("/campaigns/"), "⚡ Automations")
+        self.client.force_login(self.agent)                                  # agents don't see automations
+        self.assertRedirects(self.client.get("/campaigns/automations/"), "/dashboard/", fetch_redirect_response=False)
 
     def test_only_owners_and_admins_change_them(self):
         self.client.force_login(self.agent)
-        self.assertEqual(self.client.get("/campaigns/automations/new/").status_code, 403)
+        self.assertEqual(self.client.get("/campaigns/automations/new/").status_code, 302)
         a = self.automation()
-        self.assertEqual(self.client.post(f"/campaigns/automations/{a.id}/action/", {"action": "toggle"}).status_code, 403)
+        was_active = a.is_active
+        r = self.client.post(f"/campaigns/automations/{a.id}/action/", {"action": "toggle"},
+                             HTTP_X_REQUESTED_WITH="XMLHttpRequest")
+        self.assertEqual(r.status_code, 403)
+        a.refresh_from_db()
+        self.assertEqual(a.is_active, was_active)                            # the toggle did nothing
 
     def test_the_form_offers_the_date_columns(self):
         self.contact(birthdate="12/11/1965", policy_expiration="2027-06-15", city="Fresno")
@@ -582,7 +588,7 @@ class ActivityPageTests(AutomationTestCase):
                                       skip_reason="They opted out")
 
     def page(self, query="", user=None):
-        self.client.force_login(user or self.agent)
+        self.client.force_login(user or self.owner)
         return self.client.get(f"/campaigns/automations/{self.a.id}/activity/{query}")
 
     def test_sent_lists_who_got_which_text(self):

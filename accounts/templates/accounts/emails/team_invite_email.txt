@@ -1,0 +1,11 @@
+You're invited to join {{ org_name }} on SparkText
+
+{{ inviter_name }} invited you to SparkText as {{ role_display }}.
+
+Set your password and join the team:
+{{ invite_url }}
+
+This link expires on {{ expires_at|date:"M j, Y" }}. If you weren't expecting this invitation, you can ignore this email.
+
+---
+SparkText · https://sparktext.si

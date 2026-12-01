@@ -451,6 +451,7 @@ class ContactsViewAndTemplateTests(TestCase):
             email="manager@starlight.com",
             password="securepassword123",
             organization=self.org,
+            role=User.Role.OWNER,      # contact management is for owners/admins
         )
         self.client.force_login(self.user)
 
@@ -1304,6 +1305,7 @@ class InlineListCreationAndNoTimezoneTests(TestCase):
         self.other_org = Organization.objects.create(name="Other Co", slug="other-co")
         self.user = User.objects.create_user(
             email="owner@inline.com", password="securepassword123", organization=self.org,
+            role=User.Role.OWNER,
         )
         self.client.force_login(self.user)
         self.ajax = {"HTTP_X_REQUESTED_WITH": "XMLHttpRequest"}

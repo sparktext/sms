@@ -20,6 +20,8 @@ urlpatterns = [
     path("settings/team/invites/<int:invite_id>/revoke/", views_settings.team_invite_revoke, name="team_invite_revoke"),
     path("settings/team/members/<int:user_id>/role/", views_settings.team_member_update_role, name="team_member_update_role"),
     path("settings/team/members/<int:user_id>/remove/", views_settings.team_member_remove, name="team_member_remove"),
+    path("settings/team/members/<int:user_id>/languages/", views_settings.team_member_update_languages,
+         name="team_member_update_languages"),
 
     # Lead Distribution & Routing Settings
     path("settings/routing/", views_settings.lead_routing_settings, name="lead_routing_settings"),

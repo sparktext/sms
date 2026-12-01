@@ -108,10 +108,10 @@
                 {{ request.user.organization.name|default:"SparkText workspace" }}
               </p>
               <p class="text-[11px] text-slate-400">
-                {% if request.user.organization.registration_status == "approved" %} 
-                Carrier registration approved 
-                {% else %} 
-                Setup in progress 
+                {% if request.user.organization.registration_status == "approved" %}
+                Carrier registration approved
+                {% else %}
+                Setup in progress
                 {% endif %}
               </p>
             </div>
@@ -125,11 +125,11 @@
           <a
             href="{% url 'messaging:dashboard' %}"
             title="Dashboard"
-            {% if current == "messaging:dashboard" %} aria-current="page" 
+            {% if current == "messaging:dashboard" %} aria-current="page"
             {% endif %}
-            class="sidebar-nav-link relative flex items-center gap-3 px-3.5 py-2.5 rounded-xl transition 
-            {% if current == 'messaging:dashboard' %} 
-            {{ active }} 
+            class="sidebar-nav-link relative flex items-center gap-3 px-3.5 py-2.5 rounded-xl transition
+            {% if current == 'messaging:dashboard' %}
+            {{ active }}
             {% else %}
             {{ idle }}
             {% endif %}"
@@ -154,9 +154,9 @@
             href="{% url 'messaging:inbox' %}"
             title="Inbox"
             {% if current == "messaging:inbox" or current == "messaging:conversation_detail" %} aria-current="page" {% endif %}
-            class="sidebar-nav-link relative flex items-center gap-3 px-3.5 py-2.5 rounded-xl transition 
-            {% if current == 'messaging:inbox' or current == 'messaging:conversation_detail' %} 
-            {{ active }} 
+            class="sidebar-nav-link relative flex items-center gap-3 px-3.5 py-2.5 rounded-xl transition
+            {% if current == 'messaging:inbox' or current == 'messaging:conversation_detail' %}
+            {{ active }}
             {% else %}
             {{ idle }}
             {% endif %}"
@@ -202,6 +202,7 @@
             <span class="sidebar-label truncate">Calendar</span>
           </a>
 
+          {% if request.user.is_admin_or_owner %}
           <a
             href="{% url 'messaging:ai_assistant_settings' %}"
             title="AI Assistant"
@@ -223,15 +224,16 @@
             </svg>
             <span class="sidebar-label truncate">AI Assistant</span>
           </a>
+          {% endif %}
 
           <a
             href="{% url 'contacts:list' %}"
             title="Contacts"
-            {% if current == "contacts:list" %} aria-current="page" 
+            {% if current == "contacts:list" %} aria-current="page"
             {% endif %}
-            class="sidebar-nav-link relative flex items-center gap-3 px-3.5 py-2.5 rounded-xl transition 
-            {% if current == 'contacts:list' %} 
-            {{ active }} 
+            class="sidebar-nav-link relative flex items-center gap-3 px-3.5 py-2.5 rounded-xl transition
+            {% if current == 'contacts:list' %}
+            {{ active }}
             {% else %}
             {{ idle }}
             {% endif %}"
@@ -252,15 +254,16 @@
             <span class="sidebar-label truncate">Contacts</span>
           </a>
 
+          {% if request.user.is_admin_or_owner %}
           <a
             href="{% url 'campaigns:list' %}"
             title="Campaigns"
             {% if current == "campaigns:list" or current == "campaigns:create" or current == "campaigns:detail" or "campaigns" in request.path or "templates" in request.path %} aria-current="page" {% endif %}
-            class="sidebar-nav-link relative flex items-center gap-3 px-3.5 py-2.5 rounded-xl transition 
-            {% if current == 'campaigns:list' or current == 'campaigns:create' or current == 'campaigns:detail' or 'campaigns' in request.path or 'templates' in request.path %} 
-            {{ active }} 
-            {% else %} 
-            {{ idle }} 
+            class="sidebar-nav-link relative flex items-center gap-3 px-3.5 py-2.5 rounded-xl transition
+            {% if current == 'campaigns:list' or current == 'campaigns:create' or current == 'campaigns:detail' or 'campaigns' in request.path or 'templates' in request.path %}
+            {{ active }}
+            {% else %}
+            {{ idle }}
             {% endif %}"
           >
             <svg
@@ -278,14 +281,15 @@
             </svg>
             <span class="sidebar-label truncate">Campaigns</span>
           </a>
+          {% endif %}
 
           <a
             href="{% url 'compliance:dashboard' %}"
             title="Compliance"
             {% if current == "compliance:dashboard" %} aria-current="page" {% endif %}
-            class="sidebar-nav-link relative flex items-center gap-3 px-3.5 py-2.5 rounded-xl transition 
-            {% if current == 'compliance:dashboard' %} 
-            {{ active }} 
+            class="sidebar-nav-link relative flex items-center gap-3 px-3.5 py-2.5 rounded-xl transition
+            {% if current == 'compliance:dashboard' %}
+            {{ active }}
             {% else %}
             {{ idle }}
             {% endif %}"
@@ -627,7 +631,7 @@
             </div>
           </div>
           {% endif %}
-          
+
         </div>
       </header>
 
@@ -1036,13 +1040,13 @@
         { title: "Calendar", subtitle: "Calls, follow-ups & meetings for you and your team", url: "{% url 'scheduling:calendar' %}", badge: "Page" },
         { title: "Contacts", subtitle: "All subscribers & consent status", url: "{% url 'contacts:list' %}", badge: "Page" },
         { title: "Contact Lists", subtitle: "Segmented audience lists", url: "{% url 'contacts:lists' %}", badge: "Page" },
-        { title: "Campaigns", subtitle: "Broadcast SMS & templates", url: "{% url 'campaigns:list' %}", badge: "Page" },
-        { title: "Create Campaign", subtitle: "Launch a new SMS broadcast", url: "{% url 'campaigns:create' %}", badge: "Action" },
-        { title: "AI Assistant", subtitle: "Gemma mode, knowledge & questions", url: "{% url 'messaging:ai_assistant_settings' %}", badge: "Page" },
+        {% if request.user.is_admin_or_owner %}{ title: "Campaigns", subtitle: "Broadcast SMS & templates", url: "{% url 'campaigns:list' %}", badge: "Page" },{% endif %}
+        {% if request.user.is_admin_or_owner %}{ title: "Create Campaign", subtitle: "Launch a new SMS broadcast", url: "{% url 'campaigns:create' %}", badge: "Action" },{% endif %}
+        {% if request.user.is_admin_or_owner %}{ title: "AI Assistant", subtitle: "Gemma mode, knowledge & questions", url: "{% url 'messaging:ai_assistant_settings' %}", badge: "Page" },{% endif %}
         { title: "Compliance Ledger", subtitle: "TCPA/CTIA opt-in & opt-out logs", url: "{% url 'compliance:dashboard' %}", badge: "Page" },
-        { title: "Phone Numbers & Routing", subtitle: "Manage 10DLC & sending lines", url: "{% url 'messaging:phone_numbers_settings' %}", badge: "Settings" },
+        {% if request.user.is_admin_or_owner %}{ title: "Phone Numbers & Routing", subtitle: "Manage 10DLC & sending lines", url: "{% url 'messaging:phone_numbers_settings' %}", badge: "Settings" },{% endif %}
         { title: "Team & Lead Routing", subtitle: "Staff roster, roles, live workload & lead distribution", url: "{% url 'team_members' %}", badge: "Settings" },
-        { title: "Slack", subtitle: "Post hot leads, calls to claim and hand-offs to your Slack channel", url: "{% url 'slack_settings' %}", badge: "Settings" },
+        {% if request.user.is_admin_or_owner %}{ title: "Slack", subtitle: "Post hot leads, calls to claim and hand-offs to your Slack channel", url: "{% url 'slack_settings' %}", badge: "Settings" },{% endif %}
         { title: "Notification Sounds", subtitle: "Select notification chime & custom audio", url: "{% url 'notification_sound_settings' %}", badge: "Settings" },
       ];
       let quickJumpSeq = 0;

@@ -111,7 +111,7 @@ class CampaignsTestSuite(TestCase):
     def test_render_campaign_message_personalization_and_opt_out(self):
         template = "Hi {{ first_name }}, welcome to {{ business_name }}! Special promo for {{ phone }}."
         rendered = render_campaign_message(template, self.c1, self.org_a)
-        
+
         self.assertIn("Hi John,", rendered)
         self.assertIn("welcome to Pacific Haven!", rendered)
         self.assertIn("Reply STOP to opt out", rendered)
@@ -321,7 +321,7 @@ class CampaignsTestSuite(TestCase):
 
     def test_cross_organization_isolation(self):
         self.client.force_login(self.user_a)
-        
+
         # Campaign for Org B
         camp_b = Campaign.objects.create(
             organization=self.org_b,
@@ -893,7 +893,8 @@ class LeadStageFilterRemovedTests(TestCase):
         from core.models import User
         from messaging.models import PhoneNumber
         self.org = Organization.objects.create(name="No Stage Org", slug="no-stage-org")
-        self.user = User.objects.create_user(email="ns@example.com", password="password123", organization=self.org)
+        self.user = User.objects.create_user(email="ns@example.com", password="password123", organization=self.org,
+                                             role=User.Role.OWNER)
         self.phone = PhoneNumber.objects.create(organization=self.org, e164="+16502530100", is_active=True)
         self.lst = ContactList.objects.create(organization=self.org, name="All")
         for i, (status, stage) in enumerate([
