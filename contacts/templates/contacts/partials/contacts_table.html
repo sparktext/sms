@@ -33,7 +33,7 @@
                 {% if contact.first_name %}{{ contact.first_name|slice:":1"|upper }}{% elif contact.last_name %}{{ contact.last_name|slice:":1"|upper }}{% else %}#FF{% endif %}
               </div>
               <div class="min-w-0">
-                <a href="{% url 'contacts:detail' contact.id %}" class="font-semibold text-gray-900 hover:text-brand-600 transition truncate block" title="View contact details">
+                <a href="{% url 'contacts:detail' contact.id %}" class="font-semibold text-gray-900 hover:text-brand-600 transition truncate block" title="View lead details">
                   {% if contact.first_name or contact.last_name %}{{ contact.first_name }} {{ contact.last_name }}{% else %}<span class="text-gray-400 font-normal italic">Unnamed</span>{% endif %}
                 </a>
               </div>
@@ -57,7 +57,7 @@
           <!-- Row Actions -->
           <td class="py-4 px-4 sm:px-6 text-right whitespace-nowrap">
             <div class="inline-flex items-center gap-2">
-              <a href="{% url 'messaging:contact_message' contact.id %}" class="p-1.5 text-gray-400 hover:text-brand-600 hover:bg-brand-50 rounded-lg transition" title="Message contact">
+              <a href="{% url 'messaging:contact_message' contact.id %}" class="p-1.5 text-gray-400 hover:text-brand-600 hover:bg-brand-50 rounded-lg transition" title="Message lead">
                 <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                   <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 10h.01M12 10h.01M16 10h.01M21 12c0 4.418-4.03 8-9 8a9.863 9.863 0 01-4.255-.949L3 20l1.395-3.72C3.512 15.042 3 13.574 3 12c0-4.418 4.03-8 9-8s9 3.582 9 8z" />
                 </svg>
@@ -65,7 +65,7 @@
               <a href="{% url 'contacts:detail' contact.id %}" class="px-3 py-1.5 text-xs font-semibold text-gray-700 hover:text-brand-600 bg-white border border-gray-200 rounded-lg hover:bg-gray-50 transition shadow-2xs">
                 View / Edit
               </a>
-              <button type="button" onclick="deleteContactRow('{{ contact.id }}', '{{ contact.phone|escapejs }}')" class="p-1.5 text-gray-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition cursor-pointer" title="Delete contact">
+              <button type="button" onclick="deleteContactRow('{{ contact.id }}', '{{ contact.phone|escapejs }}')" class="p-1.5 text-gray-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition cursor-pointer" title="Delete lead">
                 <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                   <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
                 </svg>
@@ -81,7 +81,7 @@
   <!-- Pagination Bar -->
   <div class="px-6 py-4 bg-gray-50/60 border-t border-gray-200 flex flex-col sm:flex-row items-center justify-between gap-4">
     <div class="text-xs text-gray-500">
-      Showing <strong class="font-semibold text-gray-800">{{ page_obj.start_index }}</strong> to <strong class="font-semibold text-gray-800">{{ page_obj.end_index }}</strong> of <strong class="font-semibold text-gray-800">{{ page_obj.paginator.count }}</strong> contacts
+      Showing <strong class="font-semibold text-gray-800">{{ page_obj.start_index }}</strong> to <strong class="font-semibold text-gray-800">{{ page_obj.end_index }}</strong> of <strong class="font-semibold text-gray-800">{{ page_obj.paginator.count }}</strong> leads
     </div>
 
     <div class="flex items-center gap-1.5">
@@ -122,14 +122,14 @@
       </svg>
     </div>
     {% if q or status or selected_list %}
-    <h3 class="text-base font-bold text-gray-900 mb-1">No contacts found</h3>
+    <h3 class="text-base font-bold text-gray-900 mb-1">No leads found</h3>
     <p class="text-xs text-gray-500 max-w-sm mx-auto mb-6">No audience members match your active filter and search criteria.</p>
     <a href="{% url 'contacts:list' %}" class="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-gray-700 bg-white border border-gray-300 rounded-xl hover:bg-gray-50 transition">
       Clear all filters
     </a>
     {% else %}
     <h3 class="text-base font-bold text-gray-900 mb-1">Build your audience</h3>
-    <p class="text-xs text-gray-500 max-w-md mx-auto mb-6">Add contacts manually or import a customer spreadsheet (.csv). Phone numbers will be automatically validated and normalized to E.164.</p>
+    <p class="text-xs text-gray-500 max-w-md mx-auto mb-6">Add leads manually or import a customer spreadsheet (.csv). Phone numbers will be automatically validated and normalized to E.164.</p>
     <div class="flex items-center justify-center gap-3">
       <button type="button" onclick="openCsvModal()" class="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-gray-700 bg-white border border-gray-300 rounded-xl hover:bg-gray-50 transition cursor-pointer">
         <svg class="w-4 h-4 text-gray-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -141,7 +141,7 @@
         <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
           <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4" />
         </svg>
-        Add First Contact
+        Add First Lead
       </button>
     </div>
     {% endif %}

@@ -1,10 +1,10 @@
 {% extends "messaging/base_app.html" %}
 
-{% block title %}{{ cl.name }} · Contact Lists · SparkText{% endblock %}
+{% block title %}{{ cl.name }} · Lead Lists · SparkText{% endblock %}
 {% block global_breadcrumb %}
-<a href="{% url 'contacts:list' %}" class="font-medium text-gray-500 hover:text-gray-900 transition">Contacts</a>
+<a href="{% url 'contacts:list' %}" class="font-medium text-gray-500 hover:text-gray-900 transition">Leads</a>
 <span class="text-gray-300">/</span>
-<a href="{% url 'contacts:lists' %}" class="font-medium text-gray-500 hover:text-gray-900 transition">Contact Lists</a>
+<a href="{% url 'contacts:lists' %}" class="font-medium text-gray-500 hover:text-gray-900 transition">Lead Lists</a>
 <span class="text-gray-300">/</span>
 <span class="font-semibold text-gray-800 truncate">{{ cl.name }}</span>
 {% endblock %}
@@ -45,7 +45,7 @@
   <button type="button" onclick="openAddContactsModal()"
           class="px-4 py-2 text-xs font-semibold text-white bg-brand-600 hover:bg-brand-700 rounded-xl transition shadow-xs cursor-pointer flex items-center gap-1.5">
     <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"/></svg>
-    <span>Add Contacts</span>
+    <span>Add Leads</span>
   </button>
 </div>
 {% endblock %}
@@ -145,15 +145,15 @@
     <div class="relative bg-white rounded-2xl max-w-lg w-full p-6 text-left shadow-2xl border border-gray-100 space-y-4">
       <div class="flex items-start justify-between border-b border-gray-100 pb-3">
         <div>
-          <h3 class="text-base font-bold text-gray-900">Add contacts to <span class="text-brand-600">"{{ cl.name }}"</span></h3>
-          <p class="text-xs text-gray-500 mt-0.5">Pick existing contacts, or create a new one</p>
+          <h3 class="text-base font-bold text-gray-900">Add leads to <span class="text-brand-600">"{{ cl.name }}"</span></h3>
+          <p class="text-xs text-gray-500 mt-0.5">Pick existing leads, or create a new one</p>
         </div>
         <button type="button" onclick="closeAddContactsModal()" class="w-7 h-7 rounded-lg text-gray-400 hover:text-gray-700 hover:bg-gray-100 flex items-center justify-center cursor-pointer">✕</button>
       </div>
 
       <div class="flex border-b border-gray-100 text-xs font-semibold gap-4">
-        <button type="button" id="tabExistingBtn" onclick="switchAddTab('existing')" class="pb-2 border-b-2 border-brand-600 text-brand-600 font-bold cursor-pointer">Existing contacts ({{ candidates|length }})</button>
-        <button type="button" id="tabNewBtn" onclick="switchAddTab('new')" class="pb-2 border-b-2 border-transparent text-gray-500 hover:text-gray-800 cursor-pointer">+ New contact</button>
+        <button type="button" id="tabExistingBtn" onclick="switchAddTab('existing')" class="pb-2 border-b-2 border-brand-600 text-brand-600 font-bold cursor-pointer">Existing leads ({{ candidates|length }})</button>
+        <button type="button" id="tabNewBtn" onclick="switchAddTab('new')" class="pb-2 border-b-2 border-transparent text-gray-500 hover:text-gray-800 cursor-pointer">+ New lead</button>
       </div>
 
       <div id="addTabExisting" class="space-y-3">
@@ -183,7 +183,7 @@
             {% else %}<span class="px-1.5 py-0.5 rounded text-[9px] font-semibold bg-gray-100 text-gray-500">No consent</span>{% endif %}
           </label>
           {% empty %}
-          <div class="p-6 text-center text-xs text-gray-400">Everyone in your contacts is already in this list.</div>
+          <div class="p-6 text-center text-xs text-gray-400">Everyone in your leads is already in this list.</div>
           {% endfor %}
         </div>
         <div class="pt-3 border-t border-gray-100 flex items-center justify-end gap-2.5">
@@ -375,10 +375,10 @@
   }
 
   async function removeMembers(ids, label) {
-    const who = ids.length === 1 && label ? `"${label.trim()}"` : `${ids.length} contacts`;
+    const who = ids.length === 1 && label ? `"${label.trim()}"` : `${ids.length} leads`;
     const ok = await window.showAppConfirm({
       title: "Remove from list",
-      message: `Remove ${who} from "${LIST_NAME}"? They stay in your contacts; only their place in this list is removed.`,
+      message: `Remove ${who} from "${LIST_NAME}"? They stay in your leads; only their place in this list is removed.`,
       confirmText: "Remove",
     });
     if (!ok) return;
@@ -415,7 +415,7 @@
   async function confirmDeleteList() {
     const ok = await window.showAppConfirm({
       title: "Delete list",
-      message: `Delete the list "${LIST_NAME}"? The contacts in it are NOT deleted; only the list goes.`,
+      message: `Delete the list "${LIST_NAME}"? The leads in it are NOT deleted; only the list goes.`,
       confirmText: "Delete list",
     });
     if (ok) document.getElementById("deleteListForm").submit();

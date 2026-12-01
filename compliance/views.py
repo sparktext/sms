@@ -114,7 +114,7 @@ def record_consent_view(request):
 
     if not contact_id and not phone:
         return JsonResponse(
-            {"status": "error", "message": "Please select a contact or enter a valid phone number."},
+            {"status": "error", "message": "Please select a lead or enter a valid phone number."},
             status=400,
         )
 
@@ -123,14 +123,14 @@ def record_consent_view(request):
         try:
             contact = Contact.objects.get(id=contact_id, organization=org)
         except (Contact.DoesNotExist, ValueError):
-            return JsonResponse({"status": "error", "message": "Selected contact not found."}, status=400)
+            return JsonResponse({"status": "error", "message": "Selected lead not found."}, status=400)
     elif phone:
         try:
             normalized = normalize_phone(phone)
             contact = Contact.objects.filter(organization=org, phone=normalized).first()
             if not contact:
                 return JsonResponse(
-                    {"status": "error", "message": f"No contact found for phone number {normalized}."},
+                    {"status": "error", "message": f"No lead found for phone number {normalized}."},
                     status=400,
                 )
         except ValidationError as ve:

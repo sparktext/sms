@@ -34,3 +34,25 @@ def lead_name(contact):
     name = " ".join(p for p in (proper_name(getattr(contact, "first_name", "")),
                                 proper_name(getattr(contact, "last_name", ""))) if p)
     return name or getattr(contact, "phone", "") or ""
+
+
+@register.simple_tag
+def lead_stages():
+    """[{"value", "label"}] for stage pickers, in order (contacts/stages.py)."""
+    from contacts.stages import LEAD_STAGES
+    return [{"value": value, "label": f"{emoji} {value}"} for value, emoji in LEAD_STAGES]
+
+
+@register.simple_tag
+def lead_stage_values():
+    """The stage values, to tell a stage from the list apart from an older / custom one."""
+    from contacts.stages import STAGE_VALUES
+    return STAGE_VALUES
+
+
+@register.filter
+def note_link(body):
+    """A chat note ending in " · /calls/123/transcript/": [text, link]; otherwise [body, ""]."""
+    import re
+    m = re.match(r"^(.*?) · (/calls/\d+/transcript/)$", str(body or ""), re.S)
+    return [m.group(1), m.group(2)] if m else [body, ""]

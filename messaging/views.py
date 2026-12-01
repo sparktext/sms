@@ -1127,7 +1127,7 @@ def start_new_chat(request):
             record_consent(
                 contact=contact,
                 event_type=ConsentEvent.EventType.OPT_IN,
-                source=ConsentEvent.Source.INBOX_MANUAL,
+                source=ConsentEvent.Source.MANUAL,
                 proof_text=f"Direct consent registered via Inbox New Chat (Source: {contact.source})",
             )
     elif phone:
@@ -1155,14 +1155,14 @@ def start_new_chat(request):
                 record_consent(
                     contact=contact,
                     event_type=ConsentEvent.EventType.OPT_IN,
-                    source=ConsentEvent.Source.INBOX_MANUAL,
+                    source=ConsentEvent.Source.MANUAL,
                     proof_text=f"Direct consent registered via Inbox New Chat (Source: {source})",
                 )
         except ValidationError as exc:
             msg = exc.message_dict.get("non_field_errors", [str(exc)])[0] if hasattr(exc, "message_dict") else str(exc)
             return JsonResponse({"status": "error", "message": str(msg)}, status=400)
     else:
-        return JsonResponse({"status": "error", "message": "Please enter a phone number or select a contact."}, status=400)
+        return JsonResponse({"status": "error", "message": "Please enter a phone number or select a lead."}, status=400)
 
     conversation, _ = Conversation.objects.get_or_create(
         organization=org,

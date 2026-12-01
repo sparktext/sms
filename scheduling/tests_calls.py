@@ -12,7 +12,7 @@ from contacts.models import Contact
 from core.models import Organization, User
 from messaging.ai.fake_client import FakeAIClient
 from messaging.ai.pipeline import process_ai_job
-from messaging.models import AIAssistantConfig, AIJob, Conversation, Message, PhoneNumber
+from messaging.models import AIAssistantConfig, AIJob, AIReply, Conversation, Message, PhoneNumber
 from scheduling import calls
 from scheduling.models import CalendarEvent
 from scheduling.reminders import send_due_reminders
@@ -1220,3 +1220,41 @@ class YesToOurSuggestedTimeTests(Base):
         self.assertEqual(reply, f"Just to confirm, is {calls.proposal_text(suggested, 'America/Los_Angeles')} good "
                                 "for you?")
         self.assertEqual(self.proposal(conv), suggested)                 # still waiting for their yes
+
+
+@override_settings(MESSAGING_PROVIDER="fake", AI_CLIENT="fake")
+class NewerMessageWinsTests(Base):
+    """Live chat (Dec 1): "hh", then "call me right now" while the "hh" reply was still being written. The "hh"
+    reply ("Just to confirm, is 7:25 AM?") went out and the call-now job skipped. Now an older message's reply is
+    dropped and the newer message gets the answer."""
+
+    def setUp(self):
+        super().setUp()
+        AIAssistantConfig.objects.create(organization=self.org, business_name="Pacific Test",
+                                         mode=AIAssistantConfig.Mode.AUTO)
+
+    def inbound(self, conv, text):
+        return Message.objects.create(organization=self.org, conversation=conv, direction=Message.Direction.INBOUND,
+                                      sender_type=Message.SenderType.CUSTOMER, body=text, status=Message.Status.RECEIVED)
+
+    def run_job(self, conv, msg, reply):
+        FakeAIClient.push_response({"reply": reply, "intent": "answer", "collected": {}, "needs_human": False,
+                                    "handoff_reason": None, "checks": {}})
+        return process_ai_job(AIJob.objects.create(conversation=conv, trigger_message=msg, status=AIJob.Status.PENDING,
+                                                   run_after=timezone.now()))
+
+    def ai_texts(self, conv):
+        return list(Message.objects.filter(conversation=conv, sender_type=Message.SenderType.AI)
+                    .order_by("created_at").values_list("body", flat=True))
+
+    def test_the_older_reply_is_dropped_and_the_newer_message_answered(self):
+        FakeAIClient.reset()
+        conv = self.conv("CA")
+        older = self.inbound(conv, "hh")
+        newer = self.inbound(conv, "what are your office hours?")      # arrives while the "hh" reply is written
+        skipped = self.run_job(conv, older, "Just to confirm, is 7:25 AM today good for you?")
+        self.assertEqual(skipped.status, AIReply.Status.SKIPPED)
+        self.assertIn("newer message", skipped.skip_reason)
+        self.assertEqual(self.ai_texts(conv), [])                           # nothing stale went out
+        self.run_job(conv, newer, "We're open 9 AM to 6 PM, Monday to Friday!")
+        self.assertEqual(self.ai_texts(conv), ["We're open 9 AM to 6 PM, Monday to Friday!"])

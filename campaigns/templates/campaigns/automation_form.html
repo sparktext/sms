@@ -4,7 +4,7 @@
 {% block title %}{% if a %}{{ a.name }}{% else %}New Automation{% endif %} - SparkText{% endblock %}
 
 {% block header_title %}{% if a %}{{ a.name }}{% else %}New Automation{% endif %}{% endblock %}
-{% block header_subtitle %}Texts that go out by themselves every year, on a date in each contact's record{% endblock %}
+{% block header_subtitle %}Texts that go out by themselves every year, on a date in each lead's record{% endblock %}
 
 {% block header_back %}
 <a
@@ -37,9 +37,9 @@
       <div>
         <label for="date_field" class="block text-xs font-bold text-gray-700 mb-1">Date column</label>
         <select id="date_field" name="date_field" class="w-full px-3 py-2 text-sm border {% if errors.date_field %}border-rose-400{% else %}border-gray-200{% endif %} rounded-xl bg-white focus:outline-none focus:ring-2 focus:ring-brand-500/20 focus:border-brand-500">
-          {% if not columns %}<option value="">No contact column has dates yet</option>{% endif %}
+          {% if not columns %}<option value="">No lead column has dates yet</option>{% endif %}
           {% for c in columns %}
-          <option value="{{ c.key }}" {% if c.key == data.date_field %}selected{% endif %}>{% if c.kind == 'birthday' %}🎂{% else %}📅{% endif %} {{ c.label }} ({{ c.count }} contact{{ c.count|pluralize }})</option>
+          <option value="{{ c.key }}" {% if c.key == data.date_field %}selected{% endif %}>{% if c.kind == 'birthday' %}🎂{% else %}📅{% endif %} {{ c.label }} ({{ c.count }} lead{{ c.count|pluralize }})</option>
           {% endfor %}
         </select>
         <p class="text-[11px] text-gray-400 mt-1">Repeats every year on that date's day and month. A month-only date (like a policy expiring “03/2027”) counts as the 1st; a date that's still ahead counts from then.</p>
@@ -51,7 +51,7 @@
           <label for="send_time" class="block text-xs font-bold text-gray-700 mb-1">Send at</label>
           <input id="send_time" name="send_time" type="time" min="{{ earliest }}" max="{{ latest }}" value="{{ data.send_time }}"
                  class="w-full px-3 py-2 text-sm border {% if errors.send_time %}border-rose-400{% else %}border-gray-200{% endif %} rounded-xl focus:outline-none focus:ring-2 focus:ring-brand-500/20 focus:border-brand-500">
-          <p class="text-[11px] text-gray-400 mt-1">On each sending day, in the contact's own time zone</p>
+          <p class="text-[11px] text-gray-400 mt-1">On each sending day, in the lead's own time zone</p>
           {% if errors.send_time %}<p class="text-[11px] text-rose-600 mt-1">{{ errors.send_time }}</p>{% endif %}
         </div>
         <div>
@@ -124,7 +124,7 @@
 
       <div>
         <span class="block text-xs font-bold text-gray-700 mb-1">Who gets it</span>
-        <p class="text-[11px] text-gray-500 mb-2">Every opted-in contact with the date, or tick lists to send only to the contacts in them (e.g. a list with just your own phone, to try it out).</p>
+        <p class="text-[11px] text-gray-500 mb-2">Every opted-in lead with the date, or tick lists to send only to the leads in them (e.g. a list with just your own phone, to try it out).</p>
         {% if all_lists %}
         <div class="flex flex-wrap gap-2">
           {% for lst in all_lists %}
@@ -135,7 +135,7 @@
           {% endfor %}
         </div>
         {% else %}
-        <p class="text-[11px] text-gray-400">No contact lists yet (Contacts → Lists).</p>
+        <p class="text-[11px] text-gray-400">No lead lists yet (Leads → Lists).</p>
         {% endif %}
       </div>
 
@@ -191,9 +191,9 @@
       {% endif %}
     </div>
     <div class="rounded-2xl border border-gray-200 bg-gray-50 p-5 text-[11px] text-gray-600 leading-relaxed space-y-1.5">
-      <p><strong class="text-gray-800">Who gets it:</strong> contacts who opted in to texts and have the date.</p>
+      <p><strong class="text-gray-800">Who gets it:</strong> leads who opted in to texts and have the date.</p>
       <p><strong class="text-gray-800">When:</strong> each text on its day (the days before the date you set), at the send time in their own time zone. Texts wait for texting hours where they live.</p>
-      <p><strong class="text-gray-800">How often:</strong> each text once a year per contact. A missed day is skipped, never sent late.</p>
+      <p><strong class="text-gray-800">How often:</strong> each text once a year per lead. A missed day is skipped, never sent late.</p>
       <p><strong class="text-gray-800">Replies:</strong> go to the Inbox, where Gemma answers as usual.</p>
     </div>
   </aside>
@@ -244,14 +244,14 @@
     <div class="relative bg-white rounded-2xl max-w-md w-full p-6 text-left shadow-2xl border border-gray-100 space-y-4">
       <div>
         <h3 class="text-base font-bold text-gray-900">Send a test text</h3>
-        <p class="text-xs text-gray-500 mt-1 leading-relaxed">Texts <strong id="testWhich">this text</strong> to <strong>one phone</strong> right now, filled in as that contact would get it, so you can see it and reply to test Gemma.</p>
+        <p class="text-xs text-gray-500 mt-1 leading-relaxed">Texts <strong id="testWhich">this text</strong> to <strong>one phone</strong> right now, filled in as that lead would get it, so you can see it and reply to test Gemma.</p>
       </div>
       <form onsubmit="sendTest(event)" class="space-y-3">
         <div>
           <label for="testPhone" class="block text-xs font-bold text-gray-700 mb-1">Phone number</label>
           <input id="testPhone" type="tel" required placeholder="+1 (530) 684-1631" autocomplete="off"
                  class="w-full px-3 py-2 text-sm font-mono border border-gray-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-brand-500/20 focus:border-brand-500 text-gray-900">
-          <p class="text-[11px] text-gray-400 mt-1">Must be one of your contacts with SMS consent (opted in).</p>
+          <p class="text-[11px] text-gray-400 mt-1">Must be one of your leads with SMS consent (opted in).</p>
         </div>
         <label class="flex items-start gap-2 text-xs text-gray-700 cursor-pointer">
           <input id="testConfirm" type="checkbox" class="mt-0.5 rounded border-gray-300 text-brand-600 focus:ring-brand-500">

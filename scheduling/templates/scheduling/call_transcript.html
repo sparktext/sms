@@ -1,0 +1,43 @@
+{% extends "messaging/base_app.html" %}
+
+{% block title %}Call transcript · SparkText{% endblock %}
+{% block global_breadcrumb %}
+<a href="{% url 'messaging:inbox' %}" class="font-medium text-gray-500 hover:text-gray-900 transition">Inbox</a>
+<span class="text-gray-300">/</span>
+{% if event and event.conversation_id %}<a href="{% url 'messaging:conversation_detail' event.conversation_id %}" class="font-medium text-gray-500 hover:text-gray-900 transition truncate">{{ who }}</a>
+<span class="text-gray-300">/</span>{% endif %}
+<span class="font-semibold text-gray-800 truncate">Call transcript</span>
+{% endblock %}
+
+{% block header_back %}
+<a
+  href="{% if event and event.conversation_id %}{% url 'messaging:conversation_detail' event.conversation_id %}{% else %}{% url 'messaging:inbox' %}{% endif %}"
+  data-back
+  title="Back"
+  aria-label="Back"
+  class="inline-flex items-center justify-center w-9 h-9 rounded-xl border border-gray-200 bg-white text-gray-500 hover:text-gray-900 hover:bg-gray-50 hover:border-gray-300 transition shadow-2xs shrink-0"
+>
+  <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 19l-7-7m0 0l7-7m-7 7h18" />
+  </svg>
+</a>
+{% endblock %}
+
+{% block page_header_class %}max-w-4xl w-full mx-auto{% endblock %}
+{% block header_title %}{% if event %}Call with {{ who }}{% else %}Call transcript{% endif %}{% endblock %}
+{% block header_subtitle %}{% if event %}{{ call_at|date:"D, M j · g:i A" }}{% endif %}{% endblock %}
+
+{% block content %}
+<div class="max-w-4xl mx-auto">
+  {% if event %}
+  <section class="bg-white rounded-2xl border border-gray-200 p-5 sm:p-8 space-y-4">
+    <p class="text-xs text-gray-500 pb-3 border-b border-gray-100">
+      Added by {{ added_by|default:"a teammate" }}{% if added_at %} · {{ added_at|date:"M j, g:i A" }}{% endif %}{% if event.transcript_filename %} · from {{ event.transcript_filename }}{% endif %}
+    </p>
+    <div class="text-[15px] text-gray-800 leading-7 whitespace-pre-wrap break-words">{{ event.transcript }}</div>
+  </section>
+  {% else %}
+  <section class="bg-white rounded-2xl border border-gray-200 p-6 text-sm text-gray-500">There's no transcript for this call.</section>
+  {% endif %}
+</div>
+{% endblock %}

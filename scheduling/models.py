@@ -62,6 +62,21 @@ class CalendarEvent(models.Model):
     # "Call me now" (hot lead): rings the agents until someone clicks Call
     urgent = models.BooleanField(default=False, help_text="The lead asked for a call right now")
     answered_at = models.DateTimeField(null=True, blank=True, help_text="When someone clicked Call")
+    stage_asked_at = models.DateTimeField(null=True, blank=True,
+                                          help_text="When the caller gave the lead's stage after Called (until then "
+                                                    "every page asks them)")
+    # What was said on the call (pasted, or read from an uploaded .txt / .vtt / .srt / .docx), after a stage that
+    # means they talked. Only the text is kept, not the file.
+    transcript = models.TextField(blank=True, default="")
+    transcript_filename = models.CharField(max_length=255, blank=True, default="")
+    transcript_added_at = models.DateTimeField(null=True, blank=True)
+    transcript_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL,
+                                      related_name="+")
+    call_stage = models.CharField(max_length=40, blank=True, default="",
+                                  help_text="The lead's stage given after the call (Talked, No Answer...)")
+    transcript_done_at = models.DateTimeField(null=True, blank=True,
+                                              help_text="When the transcript was saved or skipped (until then, after a "
+                                                        "stage where they talked, every page asks for it)")
     ignored_by = models.JSONField(default=list, blank=True, help_text="Ids of team members who clicked Ignore")
     escalated_at = models.DateTimeField(null=True, blank=True, help_text="When owners/admins were told it's waiting")
     asks = models.PositiveSmallIntegerField(default=0, help_text="How many times they asked for a call right now")

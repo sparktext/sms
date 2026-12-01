@@ -540,19 +540,34 @@ DEFAULT_CAMPAIGN_TEMPLATES: list[dict[str, Any]] = [
         "body": 'Would you prefer a quick 5-minute phone call to go over the policy options and rates together? Let us know what time works best for you!',
     },
     {
-        "name": 'Auto Quote 1 - Intro (call offer)',
+        "name": 'Auto Quote 1 - New lead (1-7 days)',
         "category": 'follow_up',
         "body": "Hi {{ first_name }}, it's Emma, virtual assistant for Pacific Haven Insurance agency in Millbrae. Thanks for requesting an auto quote! Can an agent call for 5 min to check which discounts you qualify for? Reply YES or a good time. STOP to opt out.",
     },
     {
-        "name": 'Auto Quote 2 - Follow-up (today or tomorrow)',
+        "name": 'Auto Quote 2 - Follow-up (8-30 days)',
         "category": 'follow_up',
         "body": 'Hi {{ first_name }}, Emma (virtual assistant) from Pacific Haven, your local Allstate agency. Following up on your auto insurance inquiry. An agent can check which discounts you may qualify for in a quick call. Today or tomorrow? Reply TODAY or TOMORROW. STOP to opt out.',
     },
     {
-        "name": 'Auto Quote 3 - Re-engage older lead',
+        "name": 'Auto Quote 3 - Older lead (30+ days)',
         "category": 'follow_up',
         "body": "Hi {{ first_name }}, Emma (virtual assistant) from Pacific Haven, your local Allstate agency. You asked about auto insurance a while back. Many drivers find discounts they didn't know about. Want an agent to check yours? Reply YES. STOP to opt out.",
+    },
+    {
+        "name": 'Home Quote 1 - New lead (1-7 days)',
+        "category": 'follow_up',
+        "body": "Hi {{ first_name }}, it's Emma, virtual assistant for Pacific Haven Insurance agency in Millbrae. Thanks for requesting a home insurance quote! Can an agent call for 5 min to check which discounts you qualify for? Reply YES or a good time. STOP to opt out.",
+    },
+    {
+        "name": 'Home Quote 2 - Follow-up (8-30 days)',
+        "category": 'follow_up',
+        "body": 'Hi {{ first_name }}, Emma (virtual assistant) from Pacific Haven, your local Allstate agency. Following up on your home insurance inquiry. An agent can check which discounts you may qualify for in a quick call. Today or tomorrow? Reply TODAY or TOMORROW. STOP to opt out.',
+    },
+    {
+        "name": 'Home Quote 3 - Older lead (30+ days)',
+        "category": 'follow_up',
+        "body": "Hi {{ first_name }}, Emma (virtual assistant) from Pacific Haven, your local Allstate agency. You asked about home insurance a while back. Many homeowners find discounts they didn't know about. Want an agent to check yours? Reply YES. STOP to opt out.",
     },
     {
         "name": 'Birthday Wishes',
@@ -648,3 +663,186 @@ def ensure_default_campaign_templates(organization):
 # Alias
 ensure_default_templates = ensure_default_campaign_templates
 
+
+
+# ---------------------------------------------------------------------------
+# New campaign: a name and a template suggested from the leads it goes to
+# ---------------------------------------------------------------------------
+
+_POLICY_KINDS = (("autoPolicy", "auto"), ("homePolicy", "home"), ("lifePolicy", "life"))
+_TEMPLATE_CATEGORY_ORDER = ("follow_up", "marketing", "quick_reply", "renewals", "birthday")
+
+
+# A lead file says the kind in its own columns: "Vendor Campaign (CID)" = "Auto (Entire State)" / "Home", a "Vertical",
+# "Product" or "Insurance Type" column... (never a phone / address column: "Phone Type" = "Home" is not a home lead)
+_KINDS = ("auto", "home", "life", "renters", "condo", "motorcycle", "commercial", "health", "boat")
+_KIND_COLUMN_RE = re.compile(r"campaign|vertical|product|line|lob|insurance|coverage|policy_type|lead_type|request|"
+                             r"quote_type|category")
+_NOT_KIND_COLUMN_RE = re.compile(r"phone|address|residence|email|status|date|insurer|carrier|name")
+_KIND_WORD_RE = re.compile(r"\b(" + "|".join(_KINDS) + r")\b")
+# Read first: the columns that name the lead's line of business outright
+_KIND_COLUMN_FIRST_RE = re.compile(r"vertical|campaign|lead_type|quote_type|insurance_type|line_of_business|lob")
+_HOME_DETAIL_RE = re.compile(r"year_built|dwelling|square_f|sq_ft|roof|property_type|home_value")
+
+
+def lead_kind(contact) -> str | None:
+    """What the lead asked a quote for ("auto", "home", "life"...): their quote request's "vertical" (or whichever
+    policy section is filled in); else a kind column from their file ("Vendor Campaign (CID)" = "Auto (Entire
+    State)"); else their details (vehicles: auto; year built / dwelling: home). None when it can't be told."""
+    import json
+    fields = contact.custom_fields or {}
+    detail = fields.get("detail")
+    if isinstance(detail, str):
+        try:
+            detail = json.loads(detail)
+        except (TypeError, ValueError):
+            detail = None
+    if isinstance(detail, dict):
+        vertical = re.sub(r"[^a-z]", "", str(detail.get("vertical") or "").lower())
+        if vertical:
+            return vertical
+        for key, kind in _POLICY_KINDS:
+            if isinstance(detail.get(key), dict) and any(v not in (None, "", [], {}) for v in detail[key].values()):
+                return kind
+    columns = [(str(k).lower(), v) for k, v in fields.items()
+               if k != "detail" and v and _KIND_COLUMN_RE.search(str(k).lower())
+               and not _NOT_KIND_COLUMN_RE.search(str(k).lower())]
+    columns.sort(key=lambda kv: not _KIND_COLUMN_FIRST_RE.search(kv[0]))     # campaign / vertical columns first
+    for _name, value in columns:
+        found = _KIND_WORD_RE.search(str(value).lower())
+        if found:
+            return found.group(1)
+    filled = [str(k).lower() for k, v in fields.items() if v not in (None, "", "0")]
+    if any("vehicle" in k for k in filled):
+        return "auto"
+    if any(_HOME_DETAIL_RE.search(k) for k in filled):
+        return "home"
+    return None
+
+def _next_campaign_name(organization, base: str, exclude_id: int | None = None) -> str:
+    """"Auto Campaign", or "Auto Campaign 2", "3"... after the ones this workspace already has (any capitals). The
+    campaign being edited doesn't count (or a draft named "Home Campaign 2" would become "3" on every visit)."""
+    pattern = re.compile(rf"^{re.escape(base.lower())}(?:\s+(\d+))?$")
+    others = Campaign.objects.filter(organization=organization, name__istartswith=base).exclude(id=exclude_id or 0)
+    other_names = [n.strip().lower() for n in others.values_list("name", flat=True)]
+    if exclude_id:
+        # A campaign already named for this kind keeps its name ("Auto Campaign 6" stays 6 even when 7 exists),
+        # unless another campaign has the very same name
+        own = (Campaign.objects.filter(id=exclude_id, organization=organization).values_list("name", flat=True)
+               .first() or "").strip()
+        if pattern.match(own.lower()) and own.lower() not in other_names:
+            return own
+    used = [m for m in (pattern.match(n) for n in other_names) if m]
+    if not used:
+        return base
+    return f"{base} {max(int(m.group(1) or 1) for m in used) + 1}"
+
+
+# How old a lead is picks the quote template: Quote 1 (1-7 days), Quote 2 (8-30 days), Quote 3 (over 30 days)
+AGE_STAGES = ((7, 1, "1-7 days"), (30, 2, "8-30 days"), (None, 3, "30+ days"))
+_AGE_SCAN_LIMIT = 5000
+_AGE_COLUMNS = ("lead_created_at", "created_at", "lead_date", "received_at", "date_received", "lead_received_at",
+                "submitted_at", "date")
+_DATE_FORMATS = ("%m/%d/%Y %H:%M", "%m/%d/%Y %H:%M:%S", "%m/%d/%Y %I:%M %p", "%m/%d/%Y %I:%M:%S %p", "%m/%d/%Y", "%m/%d/%y", "%m-%d-%Y",
+                 "%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%d", "%Y/%m/%d")
+
+
+def _to_date(value):
+    """A date from "2026-08-31T05:30:40.000Z", "08/31/2026 05:36", "08/31/2026"... or None."""
+    from datetime import datetime
+    text = str(value or "").strip()
+    if not text or len(text) > 40:
+        return None
+    try:
+        return datetime.fromisoformat(text.replace("Z", "+00:00")).date()
+    except ValueError:
+        pass
+    for fmt in _DATE_FORMATS:
+        try:
+            return datetime.strptime(text, fmt).date()
+        except ValueError:
+            continue
+    return None
+
+
+def lead_received_on(contact):
+    """When the lead came in: the quote request's "receivedAt", else a date column from their file
+    ("lead_created_at", "created_at"...), else the day they were added to SparkText."""
+    import json
+    fields = contact.custom_fields or {}
+    detail = fields.get("detail")
+    if isinstance(detail, str):
+        try:
+            detail = json.loads(detail)
+        except (TypeError, ValueError):
+            detail = None
+    if isinstance(detail, dict):
+        found = _to_date(detail.get("receivedAt"))
+        if found:
+            return found
+    for key in _AGE_COLUMNS:
+        found = _to_date(fields.get(key))
+        if found:
+            return found
+    return timezone.localdate(contact.created_at) if contact.created_at else None
+
+
+def lead_age_stage(contact, today=None) -> tuple[int, str]:
+    """(1, "1-7 days"), (2, "8-30 days") or (3, "30+ days"): how old the lead is."""
+    today = today or timezone.localdate()
+    received = lead_received_on(contact) or today
+    days = (today - received).days
+    for limit, stage, label in AGE_STAGES:
+        if limit is None or days <= limit:
+            return stage, label
+    return AGE_STAGES[-1][1], AGE_STAGES[-1][2]
+
+
+def _template_for_kind(organization, kind: str, stage: int | None = None):
+    """The template for these leads: "Auto Quote 2 - Follow-up (8-30 days)" for auto leads 8-30 days old; without a
+    stage (or no such template), the first one named for the kind, follow-ups first."""
+    from .models import CampaignTemplate
+    if stage:
+        exact = (CampaignTemplate.objects.filter(organization=organization, name__istartswith=f"{kind} quote {stage}")
+                 .order_by("name").first())
+        if exact:
+            return exact
+    found = list(CampaignTemplate.objects.filter(organization=organization, name__icontains=kind))
+    if not found:
+        return None
+    rank = {c: i for i, c in enumerate(_TEMPLATE_CATEGORY_ORDER)}
+    found.sort(key=lambda t: (rank.get(str(t.category or ""), len(rank)), t.name.lower()))
+    return found[0]
+
+
+def suggest_campaign(organization, contacts, exclude_id: int | None = None) -> dict | None:
+    """From the leads this campaign goes to (opted-in ones first): what MOST of them asked a quote for (auto / home)
+    gives the kind, how old most of those are picks Quote 1 / 2 / 3, and the name follows ("Auto Campaign 2").
+    None when no lead's kind can be told."""
+    from collections import Counter
+    pool = contacts.filter(sms_status=Contact.SMSStatus.OPTED_IN)
+    if not pool.exists():
+        pool = contacts
+    today = timezone.localdate()
+    leads = [(lead_kind(c), c) for c in pool.order_by("-created_at", "-id")[:_AGE_SCAN_LIMIT]]
+    kinds = Counter(k for k, _ in leads if k)                # newest first, so a tie goes to the newest leads' kind
+    if not kinds:
+        return None
+    kind, count = kinds.most_common(1)[0]
+    known = sum(kinds.values())
+    stages = Counter(lead_age_stage(c, today) for k, c in leads if k == kind)
+    (stage, age_label), aged = stages.most_common(1)[0] if stages else ((None, ""), 0)
+    template = _template_for_kind(organization, kind, stage)
+    reason = (f"all {count} lead{'s' if count != 1 else ''} asked for {kind} quotes" if count == known
+              else f"{count} of {known} leads asked for {kind} quotes")
+    if stage:
+        reason += f", {'all' if aged == count else f'{aged} of them'} {age_label} old"
+    return {
+        "kind": kind,
+        "stage": stage,
+        "age": age_label,
+        "name": _next_campaign_name(organization, f"{kind.title()} Campaign", exclude_id),
+        "template_id": template.id if template else None,
+        "template_name": template.name if template else "",
+        "reason": reason,
+    }

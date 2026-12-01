@@ -34,7 +34,7 @@
     <span class="text-gray-300">·</span>
     <span>{% for st in steps %}{{ st.label }}{% if not forloop.last %}, {% endif %}{% endfor %}</span>
     <span class="text-gray-300">·</span>
-    <span class="{% if list_names %}text-brand-700 font-semibold{% endif %}">{% if list_names %}Only: {{ list_names|join:", " }}{% else %}Every opted-in contact{% endif %}</span>
+    <span class="{% if list_names %}text-brand-700 font-semibold{% endif %}">{% if list_names %}Only: {{ list_names|join:", " }}{% else %}Every opted-in lead{% endif %}</span>
   </div>
 
   <!-- The three lists -->
@@ -58,7 +58,7 @@
     <table class="rtable w-full text-left text-sm border-collapse">
       <thead class="bg-gray-50/60 text-[11px] font-semibold uppercase tracking-wider text-gray-500">
         <tr>
-          <th class="py-3 px-5" data-rt="title">Contact</th>
+          <th class="py-3 px-5" data-rt="title">Lead</th>
           <th class="py-3 px-4">Text</th>
           <th class="py-3 px-4">Goes out</th>
           <th class="py-3 px-4">For their date</th>
@@ -91,7 +91,7 @@
     <table class="rtable w-full text-left text-sm border-collapse">
       <thead class="bg-gray-50/60 text-[11px] font-semibold uppercase tracking-wider text-gray-500">
         <tr>
-          <th class="py-3 px-5" data-rt="title">Contact</th>
+          <th class="py-3 px-5" data-rt="title">Lead</th>
           <th class="py-3 px-4">Text</th>
           <th class="py-3 px-4">{% if show == 'sent' %}Sent{% else %}Was due{% endif %}</th>
           <th class="py-3 px-4">For their date</th>

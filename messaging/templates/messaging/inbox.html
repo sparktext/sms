@@ -27,7 +27,7 @@
         <div>
           <h2 class="text-base font-bold text-gray-900 leading-tight">Messages</h2>
         </div>
-        <button type="button" onclick="openNewChatModal()" class="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-brand-600 bg-brand-50 hover:bg-brand-100 border border-brand-200 rounded-lg transition cursor-pointer" title="Start new conversation with any phone number or contact">
+        <button type="button" onclick="openNewChatModal()" class="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-brand-600 bg-brand-50 hover:bg-brand-100 border border-brand-200 rounded-lg transition cursor-pointer" title="Start new conversation with any phone number or lead">
           <span>+ New Chat</span>
         </button>
       </div>
@@ -133,7 +133,7 @@
           </div>
           <div>
             <h3 class="text-sm font-bold text-gray-900 leading-tight" id="modal-title">Start New Conversation</h3>
-            <p class="text-[11px] text-gray-400">Directly text any phone number or message an existing contact</p>
+            <p class="text-[11px] text-gray-400">Directly text any phone number or message an existing lead</p>
           </div>
         </div>
         <button type="button" onclick="closeNewChatModal()" class="w-7 h-7 rounded-lg text-gray-400 hover:text-gray-700 hover:bg-gray-100 flex items-center justify-center transition cursor-pointer" title="Close">
@@ -167,7 +167,7 @@
           Direct Phone Number
         </button>
         <button type="button" id="tabBtnExisting" onclick="switchModalTab('existing')" class="px-3 py-2 border-b-2 border-transparent text-gray-500 hover:text-gray-800 transition cursor-pointer">
-          Existing Contacts ({{ total_contacts_count|default:all_contacts|length }})
+          Existing Leads ({{ total_contacts_count|default:all_contacts|length }})
         </button>
       </div>
 
@@ -246,7 +246,7 @@
                 <div>
                   <span class="block text-[11px] font-bold text-gray-900">Opted In / Express Consent</span>
                   <span class="block text-[10px] text-gray-600 mt-0.5 leading-snug">
-                    Contact has explicitly consented to receive SMS communications from this business (records TCPA opt-in audit entry).
+                    Lead has explicitly consented to receive SMS communications from this business (records TCPA opt-in audit entry).
                   </span>
                 </div>
               </label>
@@ -272,7 +272,7 @@
             type="text"
             id="modalContactSearch"
             oninput="filterModalContacts(this.value)"
-            placeholder="Search all contacts by name, phone, or email..."
+            placeholder="Search all leads by name, phone, or email..."
             class="w-full px-3 py-2 text-xs border border-gray-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-brand-500/20 focus:border-brand-500 text-gray-900 bg-gray-50/40 focus:bg-white transition"
           />
         </div>
@@ -307,7 +307,7 @@
             </div>
           {% empty %}
             <div class="p-6 text-center text-xs text-gray-400">
-              No contacts found. Use the "Direct Phone Number" tab to text anyone!
+              No leads found. Use the "Direct Phone Number" tab to text anyone!
             </div>
           {% endfor %}
         </div>
@@ -481,7 +481,7 @@
     const list = document.getElementById("modalContactsList");
     if (!list) return;
     if (!contacts || contacts.length === 0) {
-      list.innerHTML = `<div class="p-6 text-center text-xs text-gray-400">No contacts match your search.</div>`;
+      list.innerHTML = `<div class="p-6 text-center text-xs text-gray-400">No leads match your search.</div>`;
       return;
     }
     list.innerHTML = contacts.map((c) => {
@@ -1803,6 +1803,14 @@
       const bodyLower = (m.body || "").toLowerCase();
       const isHandoff = bodyLower.includes("qualification") || bodyLower.includes("handed off");
       const pill = document.createElement("span");
+      // "📝 Call transcript added by … · /calls/123/transcript/": a Read transcript link, like after a reload
+      const transcript = (m.body || "").match(/^(.*?) · (\/calls\/\d+\/transcript\/)$/s);
+      if (transcript && (m.body || "").includes("📝 Call transcript added")) {
+        pill.className = "inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-semibold bg-sky-50 text-sky-900 border border-sky-200/90 shadow-2xs text-center max-w-lg";
+        pill.innerHTML = `<span>${escapeHtml(transcript[1])}</span><a href="${escapeHtml(transcript[2])}" class="underline font-bold text-sky-700 hover:text-sky-900">Read transcript</a>`;
+        wrapper.appendChild(pill);
+        return wrapper;
+      }
       if (isHandoff) {
         pill.className = "inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-semibold bg-amber-50 text-amber-900 border border-amber-200/90 shadow-2xs text-center max-w-lg";
         pill.innerHTML = `<span class="text-amber-600">🤝</span><span>${escapeHtml(m.body)}</span>`;

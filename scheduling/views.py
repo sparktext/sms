@@ -11,7 +11,7 @@ from zoneinfo import ZoneInfo
 
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
-from django.db.models import Q
+from django.db.models import F, Q
 from django.http import JsonResponse
 from django.shortcuts import redirect, render
 from django.urls import reverse
@@ -477,7 +477,28 @@ def hot_leads(request):
         return JsonResponse({"status": "success", "leads": []})
     now = timezone.now()
     leads = [calls.hot_lead_for(e, request.user, now) for e in calls.waiting_hot_leads(org, now)]
-    return JsonResponse({"status": "success", "leads": leads, "server_now_ms": int(now.timestamp() * 1000)})
+    # Calls this person clicked Called on but hasn't given the lead's stage yet: every page asks until they do
+    ask_stage = [{"id": e.id, "name": calls.contact_name(e.contact) if e.contact_id else e.title,
+                  "chat_url": f"/inbox/{e.conversation_id}/" if e.conversation_id else ""}
+                 for e in CalendarEvent.objects.filter(organization=org, kind=CalendarEvent.Kind.CALL, user=request.user,
+                                                       answered_at__gte=now - STAGE_ASK_FOR)
+                 # never asked, or picked up again since (the lead asked again and someone called again)
+                 .filter(Q(stage_asked_at__isnull=True) | Q(stage_asked_at__lt=F("answered_at")))
+                 .select_related("contact").order_by("answered_at")[:5]]
+    # ...and calls where they talked, waiting for the transcript (saved or skipped clears it)
+    from contacts.stages import NO_TRANSCRIPT_STAGES
+    ask_transcript = [{"id": e.id, "name": calls.contact_name(e.contact) if e.contact_id else e.title,
+                       "chat_url": f"/inbox/{e.conversation_id}/" if e.conversation_id else ""}
+                      for e in CalendarEvent.objects.filter(organization=org, kind=CalendarEvent.Kind.CALL,
+                                                            user=request.user, stage_asked_at__gte=now - STAGE_ASK_FOR)
+                      .exclude(call_stage="").exclude(call_stage__in=NO_TRANSCRIPT_STAGES)
+                      .filter(Q(transcript_done_at__isnull=True) | Q(transcript_done_at__lt=F("stage_asked_at")))
+                      .select_related("contact").order_by("stage_asked_at")[:5]]
+    return JsonResponse({"status": "success", "leads": leads, "ask_stage": ask_stage, "ask_transcript": ask_transcript,
+                         "server_now_ms": int(now.timestamp() * 1000)})
+
+
+STAGE_ASK_FOR = timedelta(hours=12)     # after Called, the stage question comes back on every page this long
 
 
 def _hot_event(request, event_id):
@@ -519,6 +540,138 @@ def answer_hot_lead(request, event_id):
         return _error(why, status=409)
     return JsonResponse({"status": "success", "phone": event.contact.phone if event.contact_id else "",
                          "chat_url": f"/inbox/{event.conversation_id}/" if event.conversation_id else ""})
+
+
+@login_required
+@require_POST
+def call_outcome(request, event_id):
+    """After Called: the lead's stage (No Answer / Voicemail / Talked, or any other stage). Set on the
+    lead, posted as a note in the chat and kept on the calendar entry. The call counts as done unless it didn't
+    reach them (No Answer, Voicemail)."""
+    from contacts.stages import CALL_NOT_REACHED, STAGE_VALUES
+
+    from . import calls
+    org = request.user.organization
+    event = (CalendarEvent.objects.filter(id=event_id, organization=org, kind=CalendarEvent.Kind.CALL)
+             .select_related("user", "contact", "conversation", "organization").first() if org else None)
+    if not event:
+        return _error("That call wasn't found.", status=404)
+    stage = request.POST.get("stage", "").strip()
+    if stage not in STAGE_VALUES:
+        return _error("Pick the lead's stage.")
+    if not event.answered_at:                          # (normally Called already took it)
+        ok, why = calls.answer_call(event, request.user)
+        if not ok:
+            return _error(why, status=409)
+    if event.contact_id:
+        contact = event.contact
+        fields = contact.custom_fields if isinstance(contact.custom_fields, dict) else {}
+        fields["stage"] = stage
+        contact.custom_fields = fields
+        contact.save(update_fields=["custom_fields"])
+    who = request.user.get_full_name() or request.user.email
+    when = timezone.localtime(timezone.now(), ZoneInfo(org_timezone(org))).strftime("%b %d, %I:%M %p")
+    line = f"Called: {stage} ({who}, {when})"
+    event.notes = f"{event.notes}\n{line}" if event.notes else line
+    event.stage_asked_at = timezone.now()            # answered: no more asking on other pages
+    event.call_stage = stage
+    update = ["notes", "stage_asked_at", "call_stage"]
+    if stage not in CALL_NOT_REACHED:
+        event.status = CalendarEvent.Status.COMPLETED
+        update.append("status")
+    event.save(update_fields=update)
+    if event.conversation_id:
+        calls.post_chat_note(event.conversation, f"📞 {who} called · stage: {stage}")
+    try:
+        calls.refresh_urgent(org)                      # other open tabs drop the question too
+    except Exception:
+        pass
+    return JsonResponse({"status": "success", "stage": stage,
+                         "chat_url": f"/inbox/{event.conversation_id}/" if event.conversation_id else ""})
+
+
+def _org_call(request, event_id):
+    org = request.user.organization
+    return (CalendarEvent.objects.filter(id=event_id, organization=org, kind=CalendarEvent.Kind.CALL)
+            .select_related("contact", "conversation", "organization", "user", "transcript_by").first() if org else None)
+
+
+@login_required
+@require_POST
+def save_call_transcript(request, event_id):
+    """After a stage that means they talked: what was said, pasted and/or from a file (.txt .vtt .srt .md .docx .pdf).
+    Only the text is kept. A note in the chat links to it."""
+    from . import calls
+    from .transcripts import MAX_TRANSCRIPT_CHARS, TranscriptError, read_upload
+    event = _org_call(request, event_id)
+    if not event:
+        return _error("That call wasn't found.", status=404)
+    parts, filename = [], ""
+    typed = (request.POST.get("text") or "").strip()
+    if typed:
+        parts.append(typed)
+    upload = request.FILES.get("file")
+    if upload:
+        try:
+            parts.append(read_upload(upload))
+        except TranscriptError as exc:
+            return _error(str(exc))
+        filename = upload.name[:255]
+    if not parts:
+        return _error("Paste the transcript or choose a file.")
+    event.transcript = "\n\n".join(parts)[:MAX_TRANSCRIPT_CHARS]
+    event.transcript_filename = filename
+    event.transcript_added_at = timezone.now()
+    event.transcript_by = request.user
+    event.transcript_done_at = event.transcript_added_at
+    event.save(update_fields=["transcript", "transcript_filename", "transcript_added_at", "transcript_by",
+                              "transcript_done_at"])
+    if event.conversation_id:
+        who = request.user.get_full_name() or request.user.email
+        words = len(event.transcript.split())
+        calls.post_chat_note(event.conversation, f"📝 Call transcript added by {who} ({words} words) · "
+                                                 f"/calls/{event.id}/transcript/")
+    try:
+        calls.refresh_urgent(event.organization)       # other open tabs drop the question too
+    except Exception:
+        pass
+    return JsonResponse({"status": "success", "url": f"/calls/{event.id}/transcript/",
+                         "chat_url": f"/inbox/{event.conversation_id}/" if event.conversation_id else ""})
+
+
+@login_required
+@require_POST
+def skip_call_transcript(request, event_id):
+    """Skip the transcript for this call: stop asking on every page."""
+    from . import calls
+    event = _org_call(request, event_id)
+    if not event:
+        return _error("That call wasn't found.", status=404)
+    event.transcript_done_at = timezone.now()
+    event.save(update_fields=["transcript_done_at"])
+    try:
+        calls.refresh_urgent(event.organization)
+    except Exception:
+        pass
+    return JsonResponse({"status": "success",
+                         "chat_url": f"/inbox/{event.conversation_id}/" if event.conversation_id else ""})
+
+
+@login_required
+def call_transcript(request, event_id):
+    """Read a call's transcript (your team only)."""
+    from . import calls
+    event = _org_call(request, event_id)
+    if not event or not event.transcript:
+        return render(request, "scheduling/call_transcript.html", {"event": None}, status=404)
+    tz = ZoneInfo(org_timezone(event.organization))
+    return render(request, "scheduling/call_transcript.html", {
+        "event": event,
+        "who": calls.contact_name(event.contact) if event.contact_id else event.title,
+        "call_at": timezone.localtime(event.answered_at or event.start_at, tz),
+        "added_at": timezone.localtime(event.transcript_added_at, tz) if event.transcript_added_at else None,
+        "added_by": (event.transcript_by.get_full_name() or event.transcript_by.email) if event.transcript_by else "",
+    })
 
 
 @login_required
