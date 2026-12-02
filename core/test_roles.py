@@ -1,11 +1,10 @@
-"""Roles: Owner (everything) > Admin (one per workspace, manages agents) > Agent (works their leads)."""
+"""Roles: Owner (everything) > Admins (any number, manage agents, take leads) > Agent (works their leads)."""
 from unittest.mock import patch
 
-from django.db import IntegrityError, transaction
 from django.test import TestCase
 from django.urls import reverse
 
-from core.models import Organization, OrganizationInvite, User
+from core.models import AccountEvent, Organization, OrganizationInvite, User
 
 AJAX = {"HTTP_X_REQUESTED_WITH": "XMLHttpRequest"}
 
@@ -29,28 +28,21 @@ class RolesBase(TestCase):
         return user.role
 
 
-class OneAdminPerWorkspaceTests(RolesBase):
-    def test_database_refuses_a_second_admin(self):
-        with self.assertRaises(IntegrityError), transaction.atomic():
-            User.objects.create_user(email="admin2@p.test", password=None, organization=self.org, role=User.Role.ADMIN)
+class ManyAdminsTests(RolesBase):
+    def test_a_workspace_can_have_several_admins(self):
+        User.objects.create_user(email="admin2@p.test", password=None, organization=self.org, role=User.Role.ADMIN)
+        self.assertEqual(User.objects.filter(organization=self.org, role=User.Role.ADMIN).count(), 2)
 
-    def test_other_workspaces_have_their_own_admin(self):
-        other = Organization.objects.create(name="Other", slug="other")
-        User.objects.create_user(email="admin@other.test", password=None, organization=other, role=User.Role.ADMIN)
-
-    def test_owner_makes_an_agent_admin_and_the_old_admin_becomes_agent(self):
+    def test_owner_makes_an_agent_admin_and_the_existing_admin_stays_admin(self):
         r = self.as_user(self.owner).post(f"/settings/team/members/{self.agent.id}/role/", {"role": "admin"}, **AJAX)
         self.assertEqual(r.status_code, 200, r.content)
-        self.assertEqual((self.role_of(self.agent), self.role_of(self.admin)), (User.Role.ADMIN, User.Role.AGENT))
+        self.assertEqual((self.role_of(self.agent), self.role_of(self.admin)), (User.Role.ADMIN, User.Role.ADMIN))
 
-    def test_owner_removes_the_admin_and_holds_the_seat(self):
+    def test_owner_removes_an_admin_role(self):
         r = self.as_user(self.owner).post(f"/settings/team/members/{self.admin.id}/role/", {"role": "agent"}, **AJAX)
         self.assertEqual(r.status_code, 200)
         self.assertEqual(self.role_of(self.admin), User.Role.AGENT)
-        self.assertEqual(self.role_of(self.owner), User.Role.OWNER)             # owner stays owner...
-        page = self.client.get("/settings/team/")
-        self.assertTrue(page.context["owner_holds_admin_seat"])                 # ...and is the admin now
-        self.assertContains(page, "Owner · Admin")
+        self.assertEqual(self.role_of(self.owner), User.Role.OWNER)
 
     def test_owner_role_cannot_be_changed(self):
         r = self.as_user(self.owner).post(f"/settings/team/members/{self.owner.id}/role/", {"role": "agent"}, **AJAX)
@@ -98,24 +90,18 @@ class InviteTests(RolesBase):
         r = self.invite(self.agent, email="n@p.test", role="agent", languages=["en"])
         self.assertEqual(r.status_code, 403)
 
-    def test_owner_cannot_invite_a_second_admin(self, send_email):
-        r = self.invite(self.owner, email="n@p.test", role="admin", languages=["en"])
-        self.assertEqual(r.status_code, 400)
-        self.assertIn("already has an admin", r.json()["message"])
+    def test_owner_can_invite_more_admins(self, send_email):
+        self.assertEqual(self.invite(self.owner, email="a1@p.test", role="admin").status_code, 201)
+        self.assertEqual(self.invite(self.owner, email="a2@p.test", role="admin").status_code, 201)
+        self.assertEqual(OrganizationInvite.objects.filter(role=User.Role.ADMIN, status="pending").count(), 2)
 
-    def test_owner_invites_an_admin_when_the_seat_is_free_but_only_once(self, send_email):
-        self.admin.role = User.Role.AGENT
-        self.admin.save()
-        self.assertEqual(self.invite(self.owner, email="a1@p.test", role="admin", languages=["en"]).status_code, 201)
-        r = self.invite(self.owner, email="a2@p.test", role="admin", languages=["en"])
-        self.assertEqual(r.status_code, 400)
-        self.assertIn("already pending", r.json()["message"])
-
-    def test_owner_invite_role_options(self, send_email):
+    def test_invite_role_options(self, send_email):
         page = self.as_user(self.owner).get("/settings/team/")
-        self.assertFalse(page.context["can_invite_admin"])           # seat taken
-        self.assertNotContains(page, '<option value="admin">')
+        self.assertTrue(page.context["can_invite_admin"])
+        self.assertContains(page, '<option value="admin">')
         self.assertNotContains(page, '<option value="owner"')
+        page = self.as_user(self.admin).get("/settings/team/")
+        self.assertNotContains(page, '<option value="admin">')                  # only the owner invites admins
 
     def test_admin_can_only_revoke_agent_invites(self, send_email):
         agent_inv = OrganizationInvite.objects.create(organization=self.org, email="x@p.test", role=User.Role.AGENT)
@@ -171,10 +157,10 @@ class AcceptInviteTests(RolesBase):
         self.assertRedirects(self.post_accept(inv, languages=["en", "es"]), "/inbox/", fetch_redirect_response=False)
         self.assertEqual(User.objects.get(email="nia@p.test").languages, ["en", "es"])
 
-    def test_admin_invite_accepted_after_the_seat_was_filled_joins_as_agent(self):
-        inv = OrganizationInvite.objects.create(organization=self.org, email="late@p.test", role=User.Role.ADMIN)
+    def test_admin_invite_joins_as_admin_even_when_there_already_is_one(self):
+        inv = OrganizationInvite.objects.create(organization=self.org, email="second@p.test", role=User.Role.ADMIN)
         self.post_accept(inv)
-        self.assertEqual(User.objects.get(email="late@p.test").role, User.Role.AGENT)
+        self.assertEqual(User.objects.get(email="second@p.test").role, User.Role.ADMIN)
         self.assertEqual(self.role_of(self.admin), User.Role.ADMIN)
 
     def test_invite_link_never_resets_an_existing_accounts_password(self):
@@ -249,3 +235,79 @@ class OwnershipTests(TestCase):
         creator.refresh_from_db()
         agent.refresh_from_db()
         self.assertEqual((creator.role, agent.role), (User.Role.OWNER, User.Role.AGENT))
+
+
+@patch("accounts.email_service.send_team_invite_email")
+class TeamAuditTrailTests(RolesBase):
+    """Every significant team-management step leaves an AccountEvent saying who did what."""
+
+    def events(self, event_type):
+        return list(AccountEvent.objects.filter(event_type=event_type).order_by("id"))
+
+    def test_invite_sent_revoked_and_accepted_are_recorded(self, send_email):
+        c = self.as_user(self.owner)
+        c.post("/settings/team/invite/", {"email": "new@p.test", "role": "admin"}, **AJAX)
+        [sent] = self.events(AccountEvent.EventType.TEAM_INVITE_SENT)
+        self.assertEqual(sent.user, self.owner)
+        self.assertEqual((sent.metadata["email"], sent.metadata["role"], sent.metadata["by_email"],
+                          sent.metadata["org_id"]), ("new@p.test", "admin", "owner@p.test", self.org.id))
+
+        inv = OrganizationInvite.objects.get(email="new@p.test")
+        c.post(f"/settings/team/invites/{inv.id}/revoke/", **AJAX)
+        [revoked] = self.events(AccountEvent.EventType.TEAM_INVITE_REVOKED)
+        self.assertEqual(revoked.metadata["invite_id"], inv.id)
+
+        inv2 = OrganizationInvite.objects.create(organization=self.org, email="joiner@p.test", role=User.Role.AGENT,
+                                                 invited_by=self.admin)
+        self.client.logout()
+        self.client.post(f"/join/{inv2.token}/", {"first_name": "Jo", "languages": ["en", "es"],
+                                                  "password": "pw-123456789", "confirm_password": "pw-123456789"})
+        [accepted] = self.events(AccountEvent.EventType.TEAM_INVITE_ACCEPTED)
+        self.assertEqual(accepted.user.email, "joiner@p.test")
+        self.assertEqual((accepted.metadata["role"], accepted.metadata["languages"], accepted.metadata["invited_by"],
+                          accepted.metadata["org_id"]), ("agent", ["en", "es"], "admin@p.test", self.org.id))
+
+    def test_role_change_languages_and_removal_are_recorded(self, send_email):
+        c = self.as_user(self.owner)
+        c.post(f"/settings/team/members/{self.agent.id}/role/", {"role": "admin"}, **AJAX)
+        [role] = self.events(AccountEvent.EventType.TEAM_ROLE_CHANGED)
+        self.assertEqual((role.user, role.metadata["old_role"], role.metadata["new_role"]),
+                         (self.agent, "agent", "admin"))
+
+        c.post(f"/settings/team/members/{self.agent.id}/languages/", {"languages": ["vi"]}, **AJAX)
+        [langs] = self.events(AccountEvent.EventType.TEAM_LANGUAGES_CHANGED)
+        self.assertEqual((langs.metadata["old_languages"], langs.metadata["new_languages"]), ([], ["vi"]))
+
+        c.post(f"/settings/team/members/{self.agent.id}/remove/", **AJAX)
+        [removed] = self.events(AccountEvent.EventType.TEAM_MEMBER_REMOVED)
+        self.assertEqual((removed.user, removed.metadata["old_role"], removed.metadata["org_id"]),
+                         (self.agent, "admin", self.org.id))
+
+    def test_availability_and_routing_changes_are_recorded(self, send_email):
+        c = self.as_user(self.admin)
+        c.post("/settings/availability/toggle/", {"is_available": "false"}, **AJAX)
+        c.post("/settings/availability/toggle/", {"is_available": "false"}, **AJAX)       # no change: no event
+        [away] = self.events(AccountEvent.EventType.TEAM_AVAILABILITY_CHANGED)
+        self.assertEqual((away.user, away.metadata["available"], away.metadata["set_by_self"]),
+                         (self.admin, False, True))
+
+        c.post("/settings/routing/", {"lead_routing_strategy": "round_robin", "max_leads_per_agent": "5"}, **AJAX)
+        [routing] = self.events(AccountEvent.EventType.TEAM_ROUTING_CHANGED)
+        self.assertEqual((routing.metadata["before"]["strategy"], routing.metadata["after"]["strategy"]),
+                         ("smart", "round_robin"))
+
+    def test_refused_actions_are_recorded(self, send_email):
+        self.as_user(self.agent).post("/settings/team/invite/", {"email": "x@p.test", "role": "agent"}, **AJAX)
+        self.as_user(self.admin).post(f"/settings/team/members/{self.owner.id}/role/", {"role": "agent"}, **AJAX)
+        denied = self.events(AccountEvent.EventType.TEAM_ACCESS_DENIED)
+        self.assertEqual([(e.metadata["by_email"], e.metadata["path"]) for e in denied], [
+            ("agent@p.test", "/settings/team/invite/"),
+            ("admin@p.test", f"/settings/team/members/{self.owner.id}/role/"),
+        ])
+
+    def test_a_failing_audit_write_never_breaks_the_action(self, send_email):
+        with patch("core.models.AccountEvent.objects.create", side_effect=RuntimeError("db down")):
+            r = self.as_user(self.owner).post(f"/settings/team/members/{self.agent.id}/role/", {"role": "admin"},
+                                              **AJAX)
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(self.role_of(self.agent), User.Role.ADMIN)

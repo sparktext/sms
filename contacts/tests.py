@@ -2037,9 +2037,11 @@ class StopWinsAndListPerUploadTests(TestCase):
         self.assertEqual(ana.sms_status, Contact.SMSStatus.OPTED_OUT)
 
     def test_each_upload_is_its_own_list(self):
+        from zoneinfo import ZoneInfo
+
         from django.utils import timezone
         data = self.import_file("First Name,Phone\nAna,6502530022\nBen,6502530023\n")
-        today = timezone.localdate()
+        today = timezone.localdate(timezone=ZoneInfo(self.org.timezone))   # named in the workspace's day
         self.assertEqual(data["list_name"], f"Leads List · {today:%b} {today.day}")
         lst = ContactList.objects.get(id=data["list_id"])
         self.assertEqual(lst.contacts.count(), 2)

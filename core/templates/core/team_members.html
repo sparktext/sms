@@ -120,8 +120,8 @@
             </div>
             <p class="text-xs text-gray-600 leading-relaxed">
               <strong>1.</strong> If the lead writes in a language someone on the team speaks, an <strong>Available</strong> person who speaks it gets the lead.
-              <strong>2.</strong> Otherwise the Available agent who has been <strong>idle the longest</strong> gets it.
-              <strong>3.</strong> If no agent is Available, it goes to the <strong>admin</strong>, or the <strong>owner</strong> if there's no admin, so no lead is left waiting.
+              <strong>2.</strong> Otherwise the Available agent or admin who has been <strong>idle the longest</strong> gets it (admins take leads like agents).
+              <strong>3.</strong> If nobody is Available, it goes to the <strong>owner</strong>, so no lead is left waiting.
             </p>
             <div class="flex items-center gap-4 pt-1 text-[11px] text-gray-500">
               <span class="flex items-center gap-1">🌐 Lead's language first</span>
@@ -246,7 +246,7 @@
         <div class="p-3.5 rounded-xl bg-amber-50/70 border border-amber-200 text-amber-900 text-xs flex items-start gap-2.5">
           <span class="text-base flex-shrink-0">💡</span>
           <p class="leading-relaxed">
-            <strong>Availability &amp; Safe Fallback Protection:</strong> Leads are routed to team members toggled <strong>🟢 Available</strong> (each person sets this themselves in the top bar). With <strong>Smart Routing</strong>, if no agent is Available the lead goes to the admin, or the owner. With the other strategies, if all reps are Away or at capacity the lead waits in the unassigned <strong>Needs Human</strong> queue.
+            <strong>Availability &amp; Safe Fallback Protection:</strong> Leads are routed to team members toggled <strong>🟢 Available</strong> (each person sets this themselves in the top bar). With <strong>Smart Routing</strong>, if nobody is Available the lead goes to the owner. With the other strategies, if all reps are Away or at capacity the lead waits in the unassigned <strong>Needs Human</strong> queue.
           </p>
         </div>
       </div>
@@ -337,7 +337,7 @@
                 {% elif m.role == 'admin' %}bg-blue-50 text-blue-700 border border-blue-200
                 {% else %}bg-emerald-50 text-emerald-700 border border-emerald-200{% endif %}">
                 {% if m.role == 'owner' %}👑{% elif m.role == 'admin' %}🛡️{% else %}💬{% endif %}
-                {{ m.get_role_display }}{% if m.role == 'owner' and owner_holds_admin_seat %} · Admin{% endif %}
+                {{ m.get_role_display }}
               </span>
             </td>
 
@@ -388,15 +388,15 @@
               <div class="inline-flex items-center gap-2">
                 {% if is_owner and m.role == 'agent' %}
                 <button type="button"
-                  onclick="changeRole('{{ m.id }}', 'admin', '{{ m.email|escapejs }}', '{{ admin_user.email|default:''|escapejs }}')"
+                  onclick="changeRole('{{ m.id }}', 'admin', '{{ m.email|escapejs }}')"
                   class="px-2.5 py-1 text-[11px] font-semibold text-blue-700 hover:bg-blue-50 rounded-lg transition cursor-pointer">
                   Make admin
                 </button>
                 {% elif is_owner and m.role == 'admin' %}
                 <button type="button"
-                  onclick="changeRole('{{ m.id }}', 'agent', '{{ m.email|escapejs }}', '')"
+                  onclick="changeRole('{{ m.id }}', 'agent', '{{ m.email|escapejs }}')"
                   class="px-2.5 py-1 text-[11px] font-semibold text-amber-700 hover:bg-amber-50 rounded-lg transition cursor-pointer"
-                  title="This admin becomes an agent and you hold the admin role yourself">
+                  title="This admin becomes an agent">
                   Remove admin role
                 </button>
                 {% endif %}
@@ -549,9 +549,6 @@
               <option value="admin">Admin (campaigns, AI assistant &amp; manages agents)</option>
               {% endif %}
             </select>
-            {% if is_owner and not can_invite_admin %}
-            <p class="text-[11px] text-gray-500 mt-1">There is already an admin (or a pending admin invite). Only one admin per workspace: use "Make admin" on an agent instead.</p>
-            {% endif %}
           </div>
 
           <p class="text-[11px] text-gray-500">
@@ -760,15 +757,10 @@
     }
   }
 
-  async function changeRole(userId, newRole, email, currentAdminEmail) {
-    let message;
-    if (newRole === "admin") {
-      message = currentAdminEmail
-        ? `Make ${email} the admin? ${currentAdminEmail} will become an agent (only one admin per workspace).`
-        : `Make ${email} the admin? They'll manage campaigns, the AI assistant and the agents.`;
-    } else {
-      message = `Remove the admin role from ${email}? They become an agent, and you hold the admin role yourself (owner + admin).`;
-    }
+  async function changeRole(userId, newRole, email) {
+    const message = newRole === "admin"
+      ? `Make ${email} an admin? They'll manage campaigns, the AI assistant and the agents, and still get leads.`
+      : `Remove the admin role from ${email}? They become an agent.`;
     const confirmed = await window.showAppConfirm({
       title: newRole === "admin" ? "Make admin" : "Remove admin role",
       message,

@@ -20,8 +20,8 @@ def assign_qualified_lead(
     Automated Lead Distribution Engine.
     Routes a qualified conversation to the appropriate sales team member based
     on the organization's configured strategy:
-    - SMART (default: lead's language first, then the Available agent idle the longest,
-      then the admin / owner - see pick_smart_assignee)
+    - SMART (default: lead's language first, then the Available agent/admin idle the longest,
+      then the owner - see pick_smart_assignee)
     - WORKLOAD_BALANCED (Least busy rep with fair tiebreaker & capacity cap)
     - ROUND_ROBIN (Sequential rotation among available reps)
     - DISABLED (Manual team claiming)
@@ -187,12 +187,12 @@ def assign_qualified_lead(
 
 
 # ---------------------------------------------------------------------------
-# Smart routing
+# Smart routing. Admins take leads exactly like agents; the owner is the backstop.
 #   1. The lead writes in a language other than English that a team member speaks -> that person,
-#      if Available (agents first, then the admin before the owner), whoever has been idle the longest.
+#      if Available (agents and admins first, then the owner), whoever has been idle the longest.
 #      English is everyone's working language, so English leads skip straight to step 2.
-#   2. Otherwise the Available agent who has been idle the longest.
-#   3. No agent available (or no agents at all) -> the admin, else the owner. A lead is never left waiting.
+#   2. Otherwise the Available agent or admin who has been idle the longest.
+#   3. Nobody available (or nobody but the owner on the team) -> the owner. A lead is never left waiting.
 # "Idle since" = the latest of: last lead assigned, last text they sent, when they switched to Available.
 # ---------------------------------------------------------------------------
 
@@ -236,31 +236,29 @@ def pick_smart_assignee(conversation: Conversation) -> tuple[User | None, str]:
     if not team:
         return None, ""
     idle = _idle_since(team, org)
-    agents = [u for u in team if u.role == User.Role.AGENT]
-    managers = [u for u in team if u.role in (User.Role.ADMIN, User.Role.OWNER)]
-    available_agents = [u for u in agents if u.is_available_for_leads]
+    # Agents and admins both work leads
+    reps = [u for u in team if u.role in (User.Role.AGENT, User.Role.ADMIN)]
+    owners = [u for u in team if u.role == User.Role.OWNER]
+    available_reps = [u for u in reps if u.is_available_for_leads]
 
     language = lead_language(conversation)
     if language and language != WORKING_LANGUAGE:
         label = language_label(language)
-        speaking_agents = [u for u in available_agents if language in (u.languages or [])]
-        if speaking_agents:
-            return _most_idle(speaking_agents, idle), f"speaks {label}, the lead's language"
-        speaking_managers = [u for u in managers if u.is_available_for_leads and language in (u.languages or [])]
-        if speaking_managers:
-            chosen = min(speaking_managers, key=lambda u: (u.role != User.Role.ADMIN, idle[u.id], u.id))
-            return chosen, f"speaks {label}, the lead's language"
+        for group in (available_reps, [u for u in owners if u.is_available_for_leads]):
+            speakers = [u for u in group if language in (u.languages or [])]
+            if speakers:
+                return _most_idle(speakers, idle), f"speaks {label}, the lead's language"
 
-    if available_agents:
-        return _most_idle(available_agents, idle), "available and idle the longest"
+    if available_reps:
+        return _most_idle(available_reps, idle), "available and idle the longest"
 
-    # Nobody on the agent team can take it: the admin first, then the owner (Available ones first)
-    managers.sort(key=lambda u: (not u.is_available_for_leads, u.role != User.Role.ADMIN, u.id))
-    if managers:
-        chosen = managers[0]
-        reason = "no agents available" if agents else "no agents on the team yet"
-        return chosen, f"{reason}, so it goes to the {chosen.get_role_display().lower()}"
-    return None, ""
+    # Nobody on the team can take it right now: the owner is the backstop
+    reason = "no agents or admins available" if reps else "no agents or admins on the team yet"
+    if owners:
+        owners.sort(key=lambda u: (not u.is_available_for_leads, u.id))
+        return owners[0], f"{reason}, so it goes to the owner"
+    # No owner account (shouldn't happen): whoever has been idle the longest, even if Away
+    return _most_idle(reps, idle), f"{reason}, so it goes to the longest-idle team member"
 
 
 def _apply_assignment(conversation: Conversation, chosen_user: User, body: str) -> User:
