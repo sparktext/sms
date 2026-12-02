@@ -137,6 +137,41 @@ def export_contacts_csv(request):
     return response
 
 
+def _filtered_contacts(org, params):
+    """The leads the Leads page shows for these filters (search "q", consent "status", "list"), newest first.
+    "Select all N leads" on that page acts on exactly this set, so both use this."""
+    from django.db.models import Value
+    from django.db.models.functions import Concat
+    contacts_qs = Contact.objects.filter(organization=org).order_by("-created_at")
+
+    # Search query (supports single terms and full name "First Last")
+    q = (params.get("q") or "").strip()
+    if q:
+        contacts_qs = contacts_qs.annotate(
+            full_name=Concat("first_name", Value(" "), "last_name")
+        ).filter(
+            Q(phone__icontains=q) |
+            Q(first_name__icontains=q) |
+            Q(last_name__icontains=q) |
+            Q(full_name__icontains=q) |
+            Q(email__icontains=q)
+        )
+
+    status = (params.get("status") or "").strip()
+    if status in Contact.SMSStatus.values:
+        contacts_qs = contacts_qs.filter(sms_status=status)
+
+    selected_list = None
+    list_id = (params.get("list") or "").strip()
+    if list_id:
+        try:
+            selected_list = ContactList.objects.get(id=list_id, organization=org)
+            contacts_qs = contacts_qs.filter(lists=selected_list)
+        except (ContactList.DoesNotExist, ValueError):
+            pass
+    return contacts_qs, selected_list
+
+
 @login_required
 def contacts_list(request):
     """
@@ -150,37 +185,9 @@ def contacts_list(request):
     if not org:
         return render(request, "contacts/no_organization.html")
 
-    contacts_qs = Contact.objects.filter(organization=org).order_by("-created_at")
-
-    # Search query (supports single terms and full name "First Last")
+    contacts_qs, selected_list = _filtered_contacts(org, request.GET)
     q = request.GET.get("q", "").strip()
-    if q:
-        from django.db.models import Value
-        from django.db.models.functions import Concat
-        contacts_qs = contacts_qs.annotate(
-            full_name=Concat("first_name", Value(" "), "last_name")
-        ).filter(
-            Q(phone__icontains=q) |
-            Q(first_name__icontains=q) |
-            Q(last_name__icontains=q) |
-            Q(full_name__icontains=q) |
-            Q(email__icontains=q)
-        )
-
-    # Status filter
     status = request.GET.get("status", "").strip()
-    if status in Contact.SMSStatus.values:
-        contacts_qs = contacts_qs.filter(sms_status=status)
-
-    # List filter
-    list_id = request.GET.get("list", "").strip()
-    selected_list = None
-    if list_id:
-        try:
-            selected_list = ContactList.objects.get(id=list_id, organization=org)
-            contacts_qs = contacts_qs.filter(lists=selected_list)
-        except (ContactList.DoesNotExist, ValueError):
-            pass
 
     # Status counts for filter pills (aggregated in 1 single query)
     status_group = dict(
@@ -295,7 +302,11 @@ def add_contact(request):
             source=Contact.Source.MANUAL,
         )
 
-        if consent:
+        note = ""
+        if consent and contact.sms_status == Contact.SMSStatus.OPTED_OUT:
+            from compliance.services import OPTED_OUT_MESSAGE
+            note = str(OPTED_OUT_MESSAGE)          # saved, but stays opted out: only their START opts them back in
+        elif consent:
             from compliance.models import ConsentEvent
             from compliance.services import record_consent
             record_consent(
@@ -317,6 +328,7 @@ def add_contact(request):
             return JsonResponse({
                 "status": "success",
                 "created": created,
+                "note": note,
                 "phone": contact.phone,
                 "first_name": contact.first_name,
                 "last_name": contact.last_name,
@@ -1010,6 +1022,8 @@ def delete_contact(request, contact_id):
     phone = contact.phone
     try:
         contact.delete()
+        from messaging.ws_broadcast import broadcast_dashboard_refresh
+        broadcast_dashboard_refresh(org.id)
     except ProtectedError:
         msg = f"Cannot delete contact {phone} because referenced records are protected."
         if _is_ajax(request):
@@ -1047,10 +1061,17 @@ def contacts_bulk_action(request):
         except json.JSONDecodeError:
             contact_ids_raw = []
 
-    if not contact_ids_raw:
+    # "Select all N leads": every lead matching the page's filters, worked out here (not a list of ids)
+    select_all = request.POST.get("select_all") == "1"
+    if not contact_ids_raw and not select_all:
         return JsonResponse({"status": "error", "message": "No leads selected."}, status=400)
 
-    contacts_qs = Contact.objects.filter(id__in=contact_ids_raw, organization=org)
+    if select_all:
+        contacts_qs, _ = _filtered_contacts(org, request.POST)
+        contacts_qs = contacts_qs.order_by()
+    else:
+        contacts_qs = Contact.objects.filter(id__in=contact_ids_raw, organization=org)
+    # Deleting leads (all of them too) is safe for STOPs: those numbers stay on the opt-out list (compliance.OptOut)
     count = contacts_qs.count()
 
     if action == "add_to_list":
@@ -1071,8 +1092,10 @@ def contacts_bulk_action(request):
 
     elif action == "delete":
         try:
-            contacts_qs.delete()
-            msg = f"Deleted {count} contact(s)."
+            Contact.objects.filter(id__in=list(contacts_qs.values_list("id", flat=True))).delete()
+            msg = f"Deleted {count} lead(s)."
+            from messaging.ws_broadcast import broadcast_dashboard_refresh
+            broadcast_dashboard_refresh(org.id)
         except ProtectedError:
             msg = "Some selected contacts could not be deleted because protected records reference them."
             if _is_ajax(request):
@@ -1770,3 +1793,39 @@ def regenerate_api_key_view(request):
         "webhook_url": f"{base_url}/api/v1/leads/{new_key}/",
         "message": "New API key generated successfully.",
     })
+
+
+def _posted_ids(request) -> list[int]:
+    return [int(x) for x in request.POST.getlist("ids") if str(x).isdigit()]
+
+
+@login_required
+@require_POST
+def bulk_delete_lists(request):
+    """Delete several lead lists at once (same rule as deleting one). The leads in them stay."""
+    org = request.user.organization
+    if not org:
+        return JsonResponse({"status": "error", "message": "No organization."}, status=400)
+    lists = ContactList.objects.filter(organization=org, id__in=_posted_ids(request))
+    count = lists.count()
+    if not count:
+        return JsonResponse({"status": "error", "message": "No lists selected."}, status=400)
+    lists.delete()
+    return JsonResponse({"status": "success", "message": f"Deleted {count} list(s). The leads in them are still in Leads.",
+                         "count": count})
+
+
+@login_required
+@require_POST
+@manager_required
+def bulk_delete_fields(request):
+    """Delete several custom fields at once (owners/admins, like deleting one)."""
+    org = request.user.organization
+    if not org:
+        return JsonResponse({"status": "error", "message": "No organization."}, status=400)
+    fields = ContactField.objects.filter(organization=org, id__in=_posted_ids(request))
+    count = fields.count()
+    if not count:
+        return JsonResponse({"status": "error", "message": "No fields selected."}, status=400)
+    fields.delete()
+    return JsonResponse({"status": "success", "message": f"Deleted {count} custom field(s).", "count": count})

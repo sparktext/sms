@@ -122,14 +122,15 @@ class Campaign(models.Model):
     def progress_percent(self) -> int:
         if not self.total_recipients:
             return 0
-        processed = self.sent_count + self.failed_count + self.skipped_count
+        # sent_count already includes the failed ones (dispatched = sent, delivered or failed)
+        processed = self.sent_count + self.skipped_count
         return min(100, int((processed / self.total_recipients) * 100))
 
     @property
     def delivery_rate(self) -> int:
         if not self.sent_count:
             return 0
-        return int((self.delivered_count / self.sent_count) * 100)
+        return min(100, int((self.delivered_count / self.sent_count) * 100))
 
     def __str__(self):
         return f"{self.name} ({self.get_status_display()}) - {self.organization.name}"
@@ -194,6 +195,13 @@ class CampaignRecipient(models.Model):
         indexes = [
             models.Index(fields=["campaign", "status"], name="idx_recip_camp_status"),
         ]
+
+    @property
+    def failure_reason(self) -> tuple[str, str]:
+        """Why it failed, in plain words: (short reason, detail). From the carrier's error code when there is one."""
+        from messaging.sms_errors import explain_failure
+        code = getattr(self.message, "error_code", "") if self.message_id else ""
+        return explain_failure(code, self.error_message)
 
     def __str__(self):
         return f"Recipient {self.contact.phone} for Campaign #{self.campaign_id} ({self.status})"

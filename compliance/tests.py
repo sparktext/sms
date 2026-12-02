@@ -336,3 +336,130 @@ class QuietHoursTests(TestCase):
         self.assertTrue(self.ok(tollfree, self.at("America/New_York", 2026, 11, 25, 13, 0)))   # 10 AM Pacific
         self.assertFalse(self.ok(tollfree, self.at("America/New_York", 2026, 11, 25, 20, 30)))
         self.assertFalse(self.ok(tollfree, self.at("America/New_York", 2026, 11, 29, 14, 0)))  # Sunday
+
+
+class OptOutListTests(TestCase):
+    """The opt-out list: a STOP outlives its lead, comes back with the number, and only the person's START undoes it."""
+
+    def setUp(self):
+        from django.contrib.auth import get_user_model
+
+        from core.models import Organization
+        from messaging.models import PhoneNumber
+        User = get_user_model()
+        self.org = Organization.objects.create(name="OO Org", slug="oo-org")
+        self.owner = User.objects.create_user(email="owner@oo.test", password="pw-123456789", organization=self.org,
+                                              role=User.Role.OWNER)
+        self.agent = User.objects.create_user(email="agent@oo.test", password="pw-123456789", organization=self.org,
+                                              role=User.Role.AGENT)
+        self.phone = PhoneNumber.objects.create(organization=self.org, e164="+14155550900", is_active=True,
+                                                is_default=True)
+        self.lead = Contact.objects.create(organization=self.org, phone="+14155550901", first_name="Ana",
+                                           sms_status=Contact.SMSStatus.OPTED_IN)
+        self.ajax = {"HTTP_X_REQUESTED_WITH": "XMLHttpRequest"}
+
+    def stop(self, contact=None):
+        from compliance.services import record_consent
+        record_consent(contact or self.lead, ConsentEvent.EventType.OPT_OUT, ConsentEvent.Source.KEYWORD,
+                       "Inbound STOP keyword: 'STOP'")
+
+    def test_stop_goes_on_the_list_and_outlives_the_lead(self):
+        from compliance.models import OptOut
+        self.stop()
+        self.assertTrue(OptOut.objects.filter(organization=self.org, phone=self.lead.phone).exists())
+        self.lead.delete()
+        self.assertTrue(OptOut.objects.filter(organization=self.org, phone="+14155550901").exists())
+        event = ConsentEvent.objects.get(organization=self.org)          # the history stays too, with the number
+        self.assertEqual((event.contact, event.phone, event.event_type), (None, "+14155550901", "opt_out"))
+
+    def test_the_number_comes_back_opted_out_and_is_never_texted(self):
+        from django.core.exceptions import ValidationError
+
+        from contacts.services import save_contact
+        from messaging.models import Conversation
+        from messaging.services import send_message
+        self.stop()
+        self.lead.delete()
+        again, created = save_contact(self.org, {"phone": "+1 415 555 0901", "first_name": "Ana", "source": "Everquote"})
+        self.assertTrue(created)
+        self.assertEqual(again.sms_status, Contact.SMSStatus.OPTED_OUT)
+        conv = Conversation.objects.create(organization=self.org, contact=again, phone_number=self.phone)
+        Contact.objects.filter(id=again.id).update(sms_status=Contact.SMSStatus.OPTED_IN)   # even if a status slipped
+        conv.contact.refresh_from_db()
+        with self.assertRaisesMessage(ValidationError, "opt-out list"):
+            send_message(conv, "Hi Ana", user=self.owner)
+        with self.assertRaisesMessage(ValidationError, "opt-out list"):
+            send_message(conv, "Hi Ana", sender_type="campaign")
+
+    def test_only_their_own_start_takes_it_off(self):
+        from compliance.models import OptOut
+        from compliance.services import NumberOptedOut, record_consent
+        self.stop()
+        for source in (ConsentEvent.Source.MANUAL, ConsentEvent.Source.CSV_ATTESTATION, ConsentEvent.Source.API,
+                       ConsentEvent.Source.WEB_FORM):
+            with self.assertRaises(NumberOptedOut):
+                record_consent(self.lead, ConsentEvent.EventType.OPT_IN, source, "agent says they agreed")
+        self.lead.refresh_from_db()
+        self.assertEqual(self.lead.sms_status, Contact.SMSStatus.OPTED_OUT)
+        record_consent(self.lead, ConsentEvent.EventType.OPT_IN, ConsentEvent.Source.KEYWORD, "Inbound START")
+        self.lead.refresh_from_db()
+        self.assertEqual(self.lead.sms_status, Contact.SMSStatus.OPTED_IN)
+        self.assertFalse(OptOut.objects.filter(organization=self.org).exists())
+
+    def test_ticking_opted_in_never_overrides_a_stop(self):
+        self.stop()
+        self.client.force_login(self.owner)
+        r = self.client.post("/inbox/new/", {"contact_id": self.lead.id, "consent": "1"}, **self.ajax)  # Start Chat
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("texted STOP", r.json()["message"])
+        r = self.client.post("/inbox/new/", {"phone": self.lead.phone, "source": "Direct", "consent": "1"}, **self.ajax)
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("texted STOP", r.json()["message"])
+        self.lead.delete()
+        r = self.client.post("/contacts/new/", {"phone": "+14155550901", "first_name": "Ana", "source": "Direct",
+                                                "consent": "on"}, **self.ajax)                  # Add Lead
+        self.assertIn("texted STOP", r.json()["note"])
+        self.assertEqual(Contact.objects.get(organization=self.org).sms_status, Contact.SMSStatus.OPTED_OUT)
+
+    def test_list_page_add_by_hand_and_export(self):
+        from compliance.models import OptOut
+        self.stop()
+        self.client.force_login(self.agent)
+        page = self.client.get("/compliance/opt-outs/").content.decode()
+        self.assertIn("+14155550901", page)
+        self.assertIn("Texted STOP", page)
+        self.assertNotIn("+ Add number", page)                                      # agents can't add
+        r = self.client.post("/compliance/opt-outs/add/", {"phone": "+14155550950"}, **self.ajax)
+        self.assertEqual(r.status_code, 403)
+        self.client.force_login(self.owner)
+        r = self.client.post("/compliance/opt-outs/add/", {"phone": "(415) 555-0950", "reason": "Asked on a call"},
+                             **self.ajax)
+        self.assertEqual(r.json()["phone"], "+14155550950")
+        entry = OptOut.objects.get(phone="+14155550950")
+        self.assertEqual((entry.source, entry.added_by), ("manual", self.owner))
+        self.assertIn("Asked on a call", entry.proof_text)
+        csv_text = self.client.get("/compliance/opt-outs/export/").content.decode()
+        self.assertIn("+14155550950", csv_text)
+        self.assertIn("+14155550901", csv_text)
+        self.assertEqual(self.client.get("/compliance/").context["active_opted_out"], 2)
+
+    def test_other_workspaces_are_separate(self):
+        from contacts.services import save_contact
+        from core.models import Organization
+        self.stop()
+        other = Organization.objects.create(name="Other OO", slug="other-oo")
+        theirs, _ = save_contact(other, {"phone": self.lead.phone, "source": "Direct"})
+        self.assertEqual(theirs.sms_status, Contact.SMSStatus.UNKNOWN)          # a STOP to one business only
+
+    def test_migration_fills_the_list_from_todays_opted_out_leads(self):
+        import importlib
+
+        from django.apps import apps
+
+        from compliance.models import OptOut
+        self.stop()
+        OptOut.objects.all().delete()
+        ConsentEvent.objects.update(phone="")
+        importlib.import_module("compliance.migrations.0006_opt_out_list").fill_in(apps, None)
+        self.assertEqual(OptOut.objects.get(organization=self.org).proof_text, "Inbound STOP keyword: 'STOP'")
+        self.assertEqual(ConsentEvent.objects.get().phone, "+14155550901")

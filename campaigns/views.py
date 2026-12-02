@@ -26,7 +26,6 @@ from .services import (
     check_and_dispatch_due_campaigns,
     ensure_default_campaign_templates,
     ensure_default_templates,
-    process_campaign_batch,
     render_campaign_message,
     resolve_campaign_contacts,
     suggest_campaign,
@@ -372,8 +371,8 @@ def campaign_create(request):
                 f"Campaign draft '{campaign.name}' saved successfully ({_recipients(eligible)})."
             )
         elif timing == "immediate":
-            # Kick off first batch right away (thread-safe, atomically claims pending recipients)
-            process_campaign_batch(campaign, limit=50)
+            # Due now: the campaign worker sends it on its next pass (within a couple of seconds). Sending from here
+            # made the page hang and could overlap the worker on the same campaign.
             messages.success(
                 request,
                 f"Campaign '{campaign.name}' launched to {_recipients(eligible)}.{_quiet_note(campaign)}"
@@ -453,6 +452,9 @@ def campaign_detail(request, campaign_id):
         id=campaign_id,
         organization=org,
     )
+    if campaign.status != Campaign.Status.DRAFT:
+        from .services import refresh_campaign_counts
+        refresh_campaign_counts(campaign)          # the numbers on this page, counted from the recipients
 
     status_filter = request.GET.get("status", "").strip().lower()
     q = request.GET.get("q", "").strip()
@@ -472,8 +474,20 @@ def campaign_detail(request, campaign_id):
         "status_filter": status_filter,
         "q": q,
         "statuses": CampaignRecipient.Status.choices,
+        "failure_breakdown": _failure_breakdown(campaign) if status_filter == CampaignRecipient.Status.FAILED else [],
     }
     return render(request, "campaigns/campaign_detail.html", context)
+
+
+def _failure_breakdown(campaign):
+    """Why this campaign's texts failed, most common first: [(reason, detail, count)]."""
+    from collections import Counter
+    counts, details = Counter(), {}
+    for r in campaign.recipients.filter(status=CampaignRecipient.Status.FAILED).select_related("message"):
+        short, detail = r.failure_reason
+        counts[short] += 1
+        details.setdefault(short, detail)
+    return [(short, details[short], n) for short, n in counts.most_common()]
 
 
 def _safe_csv_cell(value):
@@ -515,7 +529,11 @@ def campaign_recipient_export(request, campaign_id):
         "Message Body",
     ])
     for r in recipients.iterator(chunk_size=500):
-        reason = r.error_message or r.skip_reason or ""
+        if r.status == CampaignRecipient.Status.FAILED:
+            short, detail = r.failure_reason
+            reason = f"{short}: {detail}" if detail else short
+        else:
+            reason = r.skip_reason or ""
         sent_at = timezone.localtime(r.sent_at).strftime("%Y-%m-%d %H:%M:%S") if r.sent_at else ""
         writer.writerow([
             _safe_csv_cell(r.contact.phone),
@@ -563,7 +581,7 @@ def campaign_action(request, campaign_id):
             campaign.scheduled_at = timezone.now()
             campaign.started_at = timezone.now()
             campaign.save(update_fields=["status", "scheduled_at", "started_at"])
-            process_campaign_batch(campaign, limit=50)
+            # the campaign worker sends it (within a couple of seconds); never from the page as well
             broadcast_campaign_list_update(campaign, action="updated")
             messages.success(request, f"Campaign '{campaign.name}' started sending.{_quiet_note(campaign)}")
 
@@ -803,7 +821,7 @@ def campaign_edit(request, campaign_id):
         if save_draft_only:
             messages.success(request, f"Campaign draft '{campaign.name}' saved successfully ({_recipients(eligible)}).")
         elif timing == "immediate":
-            process_campaign_batch(campaign, limit=50)
+            # the campaign worker sends it on its next pass (within a couple of seconds)
             messages.success(request, f"Campaign '{campaign.name}' updated and launched to "
                                       f"{_recipients(eligible)}.{_quiet_note(campaign)}")
         else:

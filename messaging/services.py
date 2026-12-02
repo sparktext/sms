@@ -19,6 +19,12 @@ from .utils import get_public_base_url
 logger = logging.getLogger(__name__)
 
 
+def _on_opt_out_list(conversation) -> bool:
+    from compliance.services import is_opted_out
+    contact = conversation.contact
+    return is_opted_out(conversation.organization_id, contact.phone) if contact else False
+
+
 def can_send_manual(contact: Contact, conversation: Conversation | None) -> tuple[bool, str]:
     """
     Enforces compliance guards for manual two-way texting:
@@ -29,6 +35,9 @@ def can_send_manual(contact: Contact, conversation: Conversation | None) -> tupl
     """
     if contact.sms_status == Contact.SMSStatus.OPTED_OUT:
         return False, _("Contact has opted out of SMS messages (STOP received). You cannot send messages to this contact.")
+    from compliance.services import is_opted_out
+    if is_opted_out(contact.organization_id, contact.phone):
+        return False, _("This number is on your opt-out list (STOP). You cannot send messages to it.")
 
     if contact.sms_status == Contact.SMSStatus.OPTED_IN:
         return True, ""
@@ -83,6 +92,9 @@ def send_message(
 
     if opt_out_confirmation:
         pass    # the one "you're unsubscribed" notice, sent right after they opted out in their own words
+    elif _on_opt_out_list(conversation):
+        # The last check before anything goes out: a number on the opt-out list is never texted, whatever its lead says
+        raise ValidationError({"non_field_errors": _("This number is on your opt-out list (STOP). It can't be texted.")})
     elif sender_type == Message.SenderType.CAMPAIGN:
         from compliance.services import can_send_marketing
         if not can_send_marketing(conversation.contact):

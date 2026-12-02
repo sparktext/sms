@@ -9,7 +9,7 @@ import environ
 import requests
 from django.conf import settings
 
-from .base import BaseSMSProvider, ProviderResult
+from .base import BaseSMSProvider, ProviderResult, refresh_env_if_changed
 
 logger = logging.getLogger(__name__)
 
@@ -112,7 +112,7 @@ class TelnyxProvider(BaseSMSProvider):
             env_file = Path(settings.BASE_DIR) / ".env"
             if env_file.exists():
                 env = environ.Env()
-                environ.Env.read_env(env_file, overwrite=True)
+                refresh_env_if_changed(env_file)      # only when .env changed
                 api_key = env("TELNYX_API_KEY", default=api_key)
         except Exception as exc:
             logger.debug("Failed dynamic .env read for Telnyx: %s", exc)

@@ -20,9 +20,12 @@ class ConsentEvent(models.Model):
         API = "api", _("API")
         PROVIDER = "provider", _("Provider")
 
+    # Deleting a lead keeps its consent history: the link is cleared and the phone below still says whose it was
     contact = models.ForeignKey(
         "contacts.Contact",
-        on_delete=models.CASCADE,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
         related_name="consent_events",
     )
     organization = models.ForeignKey(
@@ -30,6 +33,8 @@ class ConsentEvent(models.Model):
         on_delete=models.CASCADE,
         related_name="consent_events",
     )
+    phone = models.CharField(max_length=20, blank=True, db_default="", db_index=True,
+                             help_text=_("The lead's number when this happened (kept after the lead is deleted)"))
     event_type = models.CharField(
         max_length=20,
         choices=EventType.choices,
@@ -58,4 +63,28 @@ class ConsentEvent(models.Model):
         raise ValidationError(_("ConsentEvent entries are immutable and cannot be deleted."))
 
     def __str__(self):
-        return f"{self.event_type.upper()} ({self.source}) - {self.contact.phone} [{self.created_at}]"
+        return f"{self.event_type.upper()} ({self.source}) - {self.phone or (self.contact and self.contact.phone)} [{self.created_at}]"
+
+
+class OptOut(models.Model):
+    """
+    The workspace's opt-out list: every number that texted STOP (or was opted out another way). It is not tied to a
+    lead, so it outlives deleting leads: a number on it is never texted, and a lead created again with it starts opted
+    out. Only that person texting START (or UNSTOP) from the number takes it off.
+    """
+    organization = models.ForeignKey("core.Organization", on_delete=models.CASCADE, related_name="opt_outs")
+    phone = models.CharField(max_length=20, help_text=_("E.164, e.g. +15306841631"))
+    source = models.CharField(max_length=30, choices=ConsentEvent.Source.choices)
+    proof_text = models.TextField(blank=True, default="")
+    opted_out_at = models.DateTimeField()
+    added_by = models.ForeignKey("core.User", on_delete=models.SET_NULL, null=True, blank=True, related_name="+",
+                                 help_text=_("Who added it by hand (empty when it came from a STOP, a carrier, a file or the API)"))
+
+    class Meta:
+        ordering = ["-opted_out_at"]
+        verbose_name = _("Opted-out number")
+        verbose_name_plural = _("Opt-out list")
+        constraints = [models.UniqueConstraint(fields=["organization", "phone"], name="unique_opt_out_per_org")]
+
+    def __str__(self):
+        return f"{self.phone} ({self.get_source_display()})"

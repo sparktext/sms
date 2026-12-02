@@ -79,7 +79,7 @@ class Conversation(models.Model):
     """
     class Status(models.TextChoices):
         OPEN = "open", _("Open")
-        NEEDS_HUMAN = "needs_human", _("Needs Human")
+        NEEDS_HUMAN = "needs_human", _("Needs Agent")
         CLOSED = "closed", _("Closed")
 
     class AIMode(models.TextChoices):

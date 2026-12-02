@@ -41,6 +41,7 @@
     <table class="rtable w-full text-left text-sm border-collapse">
       <thead>
         <tr class="bg-gray-50/80 border-b border-gray-200 text-xs font-semibold text-gray-500 uppercase tracking-wider">
+          <th class="py-3.5 px-3 sm:px-4 w-10 text-center"><input type="checkbox" id="bulkSelectAll" aria-label="Select all" class="rounded border-gray-300 text-brand-600 focus:ring-brand-500 cursor-pointer"></th>
           <th class="py-3.5 px-4 sm:px-6">Field Label</th>
           <th class="py-3.5 px-4">Identifier Key</th>
           <th class="py-3.5 px-4">Template Variable</th>
@@ -51,6 +52,7 @@
       <tbody class="divide-y divide-gray-100 font-normal">
         {% for f in fields %}
         <tr class="hover:bg-slate-50/60 transition">
+          <td class="py-3.5 px-3 sm:px-4 w-10 text-center"><input type="checkbox" class="bulk-row-cb rounded border-gray-300 text-brand-600 focus:ring-brand-500 cursor-pointer" value="{{ f.id }}" aria-label="Select"></td>
           <td class="py-4 px-4 sm:px-6 font-semibold text-gray-900 text-sm">
             {{ f.label }}
           </td>
@@ -202,6 +204,8 @@
 {% endblock %}
 
 {% block extra_js %}
+{% url 'contacts:bulk_delete_fields' as bulk_url %}
+{% include "contacts/partials/bulk_delete_bar.html" with url=bulk_url noun="custom field" nouns="custom fields" note="The values leads already have stay on those leads but won't show as a field." %}
 <script>
   function autoGenerateKey(val) {
     const key = val.toLowerCase().replace(/[^a-z0-9_]/g, '_').replace(/^_+|_+$/g, '');

@@ -306,7 +306,8 @@ class SeveralTextsTests(AutomationTestCase):
         c = self.contact(policy_expiration="2027-02-05")
         for day in (date(2027, 1, 6), date(2027, 1, 29), date(2027, 2, 5)):           # 30 / 7 / 0 days before
             auto.run_automations(datetime.combine(day, time(10, 30), tzinfo=LA))
-        self.assertEqual([t.split("\n")[0] for t in self.sent_texts(c)], ["A month to go", "A week to go", "Today"])
+        self.assertEqual([t.removesuffix(". Reply STOP to opt out.") for t in self.sent_texts(c)],
+                         ["A month to go", "A week to go", "Today"])
         self.assertEqual(AutomationSend.objects.filter(contact=c, status=AutomationSend.Status.SENT).count(), 3)
 
     def test_a_reply_stops_the_later_texts(self):

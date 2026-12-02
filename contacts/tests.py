@@ -2142,3 +2142,110 @@ class LeadStagesTests(TestCase):
             self.assertNotIn("Closed Lost", page, url)
             self.assertLess(page.index("📄 Quote Sent"), page.index("🙅 Quoted - Not Interested"), url)
             self.assertRegex(page, r'<option value="Lost" selected>Lost</option>', url)
+
+
+class SelectAllLeadsTests(TestCase):
+    """'Select all N leads' on the Leads page: bulk actions on every lead matching the filters, not just one page."""
+
+    def setUp(self):
+        from core.models import User
+        self.org = Organization.objects.create(name="All Org", slug="all-org")
+        self.owner = User.objects.create_user(email="owner@all.test", password="pw-123456789", organization=self.org,
+                                              role=User.Role.OWNER)
+        self.lst = ContactList.objects.create(organization=self.org, name="Everquote")
+        for i in range(30):
+            c = Contact.objects.create(organization=self.org, phone=f"+141555506{i:02d}", first_name=f"Lead{i}",
+                                       sms_status=Contact.SMSStatus.OPTED_IN)
+            if i < 12:
+                self.lst.contacts.add(c)
+        self.stopped = Contact.objects.create(organization=self.org, phone="+14155550699", first_name="Stopped",
+                                              sms_status=Contact.SMSStatus.OPTED_OUT)
+        other = Organization.objects.create(name="Other All", slug="other-all")
+        self.theirs = Contact.objects.create(organization=other, phone="+14155550698", first_name="Theirs")
+        self.client.force_login(self.owner)
+        self.ajax = {"HTTP_X_REQUESTED_WITH": "XMLHttpRequest"}
+
+    def bulk(self, **data):
+        return self.client.post("/contacts/bulk-action/", data, **self.ajax)
+
+    def test_delete_all_removes_everyone_and_the_stop_stays_on_the_opt_out_list(self):
+        from compliance.models import ConsentEvent, OptOut
+        from compliance.services import record_consent
+        record_consent(self.stopped, ConsentEvent.EventType.OPT_OUT, ConsentEvent.Source.KEYWORD, "Inbound STOP")
+        r = self.bulk(action="delete", select_all="1")
+        self.assertEqual(r.json()["count"], 31)
+        self.assertFalse(Contact.objects.filter(organization=self.org).exists())
+        self.assertTrue(OptOut.objects.filter(organization=self.org, phone="+14155550699").exists())
+        self.assertTrue(Contact.objects.filter(id=self.theirs.id).exists())                      # other workspace untouched
+
+    def test_select_all_follows_the_filters(self):
+        r = self.bulk(action="delete", select_all="1", list=str(self.lst.id))
+        self.assertEqual(r.json()["count"], 12)
+        self.assertEqual(Contact.objects.filter(organization=self.org).count(), 19)
+        r = self.bulk(action="delete", select_all="1", q="Lead2")       # Lead20..Lead29 (Lead2 was in the list)
+        self.assertEqual(r.json()["count"], 10)
+        target = ContactList.objects.create(organization=self.org, name="Rest")
+        r = self.bulk(action="add_to_list", list_id=str(target.id), select_all="1")
+        self.assertEqual(target.contacts.count(), 9)                    # 8 left + the opted-out one (adding is fine)
+
+    def test_only_managers_can_and_nothing_without_a_selection(self):
+        from core.models import User
+        self.assertEqual(self.bulk(action="delete").status_code, 400)
+        agent = User.objects.create_user(email="agent@all.test", password="pw-123456789", organization=self.org,
+                                         role=User.Role.AGENT)
+        self.client.force_login(agent)
+        self.bulk(action="delete", select_all="1")
+        self.assertEqual(Contact.objects.filter(organization=self.org).count(), 31)
+
+    def test_page_offers_select_all_and_go_to_page(self):
+        html = self.client.get("/contacts/?status=opted_in").content.decode()
+        self.assertIn('data-total="30"', html)
+        self.assertIn("Select all 30 leads", html)
+        self.assertIn('id="goToPageInput"', html)
+        self.assertIn('max="2"', html)
+        self.assertIn('<input type="hidden" name="status" value="opted_in">', html)   # jumping keeps the filter
+        page2 = self.client.get("/contacts/?status=opted_in&page=2").content.decode()
+        self.assertIn('value="2"', page2)
+
+
+class BulkDeleteListsAndFieldsTests(TestCase):
+    """Tick several lead lists or custom fields and delete them at once."""
+
+    def setUp(self):
+        from core.models import User
+        self.org = Organization.objects.create(name="Bulk Org", slug="bulk-org")
+        self.owner = User.objects.create_user(email="owner@bulk.test", password="pw-123456789", organization=self.org,
+                                              role=User.Role.OWNER)
+        self.agent = User.objects.create_user(email="agent@bulk.test", password="pw-123456789", organization=self.org,
+                                              role=User.Role.AGENT)
+        self.ajax = {"HTTP_X_REQUESTED_WITH": "XMLHttpRequest"}
+
+    def test_delete_several_lists_keeps_the_leads(self):
+        a = ContactList.objects.create(organization=self.org, name="A")
+        b = ContactList.objects.create(organization=self.org, name="B")
+        keep = ContactList.objects.create(organization=self.org, name="Keep")
+        lead = Contact.objects.create(organization=self.org, phone="+14155550801")
+        a.contacts.add(lead)
+        theirs = ContactList.objects.create(organization=Organization.objects.create(name="X", slug="x-bulk"), name="T")
+        self.client.force_login(self.owner)
+        html = self.client.get("/contacts/lists/").content.decode()
+        self.assertIn('id="bulkSelectAll"', html)
+        self.assertIn(f'class="bulk-row-cb rounded border-gray-300 text-brand-600 focus:ring-brand-500 cursor-pointer" value="{a.id}"', html)
+        r = self.client.post("/contacts/lists/bulk-delete/", {"ids": [a.id, b.id, theirs.id]}, **self.ajax)
+        self.assertEqual(r.json()["count"], 2)
+        self.assertEqual(list(ContactList.objects.filter(organization=self.org)), [keep])
+        self.assertTrue(ContactList.objects.filter(id=theirs.id).exists())          # another workspace's: untouched
+        self.assertTrue(Contact.objects.filter(id=lead.id).exists())                # leads stay
+        self.assertEqual(self.client.post("/contacts/lists/bulk-delete/", {}, **self.ajax).status_code, 400)
+
+    def test_delete_several_fields_owners_and_admins_only(self):
+        f1 = ContactField.objects.create(organization=self.org, key="savings", label="Savings")
+        f2 = ContactField.objects.create(organization=self.org, key="vin", label="VIN")
+        self.client.force_login(self.agent)
+        self.client.post("/contacts/fields/bulk-delete/", {"ids": [f1.id, f2.id]}, **self.ajax)
+        self.assertEqual(ContactField.objects.filter(organization=self.org).count(), 2)
+        self.client.force_login(self.owner)
+        self.assertIn('id="bulkSelectAll"', self.client.get("/contacts/fields/").content.decode())
+        r = self.client.post("/contacts/fields/bulk-delete/", {"ids": [f1.id, f2.id]}, **self.ajax)
+        self.assertEqual(r.json()["count"], 2)
+        self.assertFalse(ContactField.objects.filter(organization=self.org).exists())

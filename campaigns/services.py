@@ -36,6 +36,7 @@ def render_campaign_message(
     contact: Contact,
     organization: Organization,
     auto_append_opt_out: bool = True,
+    business_name: str | None = None,
 ) -> str:
     """
     Renders message template with personalized contact attributes.
@@ -48,7 +49,8 @@ def render_campaign_message(
     first_name = proper_name(contact.first_name)                  # "john" -> "John" (as typed if it has capitals)
     last_name = proper_name(contact.last_name)
     full_name = f"{first_name} {last_name}".strip() or first_name or "Valued Customer"
-    business_name = business_name_of(organization)
+    if business_name is None:                      # a whole audience passes it in: looked up once
+        business_name = business_name_of(organization)
 
     context_vars = {
         "first_name": first_name or "there",
@@ -73,11 +75,41 @@ def render_campaign_message(
 
     # Append TCPA opt-out disclosure if missing
     if auto_append_opt_out:
-        lower_body = rendered.lower()
-        if "stop" not in lower_body:
-            rendered = f"{rendered}\n\nReply STOP to opt out"
+        rendered = with_opt_out(rendered)
 
     return rendered.strip()
+
+
+# The opt-out line every campaign text ends with. The campaign page doesn't show it in the text box (nobody can take it
+# out by accident); it shows in the preview and is added when the text goes out.
+OPT_OUT_LINE = "Reply STOP to opt out."
+_OPT_OUT_RE = re.compile(
+    r"[ \t]*(?:\b(?:reply|text|txt)\s+)?\bSTOP\b\s*(?:to|=)\s*(?:opt[\s-]?out|unsubscribe|stop|end|cancel|quit)\b[.!]?",
+    re.IGNORECASE,
+)
+
+
+_REPLY_STOP_RE = re.compile(r"\b(?:reply|text|txt|send)\s+[\"']?STOP\b", re.IGNORECASE)
+
+
+def has_opt_out(text: str) -> bool:
+    """True when the text already tells people how to opt out ("STOP to opt out", "To cancel reply stop anytime"...).
+    A plain "stop by our office" doesn't count."""
+    return bool(_OPT_OUT_RE.search(text or "") or _REPLY_STOP_RE.search(text or ""))
+
+
+def strip_opt_out(text: str) -> str:
+    """The text without its opt-out sentence: what the campaign text box shows."""
+    out = _OPT_OUT_RE.sub("", text or "")
+    return re.sub(r"[ \t]+(\n|$)", r"\1", out).strip()
+
+
+def with_opt_out(text: str) -> str:
+    """The text with the opt-out line at the end (once)."""
+    text = (text or "").rstrip()
+    if not text or has_opt_out(text):
+        return text
+    return f"{text}{'. ' if text[-1].isalnum() else ' '}{OPT_OUT_LINE}"
 
 
 def resolve_campaign_contacts(
@@ -131,12 +163,14 @@ def build_campaign_recipients(campaign: Campaign) -> tuple[int, int]:
     eligible_count = 0
     skipped_count = 0
 
-    for contact in contacts:
+    business_name = business_name_of(campaign.organization)          # once, not once per lead
+    for contact in contacts.iterator(chunk_size=1000):
         is_opted_in = can_send_marketing(contact)
         personalized = render_campaign_message(
             template=campaign.message_template,
             contact=contact,
             organization=campaign.organization,
+            business_name=business_name,
         )
 
         if not is_opted_in:
@@ -290,6 +324,31 @@ def quiet_hours_count(campaign) -> int:
     return sum(1 for r in pending if not can_text_now(r.contact, campaign.organization, now))
 
 
+def refresh_campaign_counts(campaign: Campaign) -> Campaign:
+    """
+    The campaign's numbers, counted from its recipients (the truth) rather than added up as texts go out. Running
+    totals drifted: a batch saved its own stale copy over the delivery receipts that came in meanwhile, and two batches
+    at once each lost the other's +1s (a campaign showed 275 dispatched but 307 delivered).
+    Dispatched = a send was attempted (sent, delivered or failed); delivered and failed are subsets of it.
+    """
+    from django.db.models import Count, Q
+    S = CampaignRecipient.Status
+    # Deleting leads deletes their recipient rows: then a recount would wipe this campaign's history, so the
+    # numbers stay at their last true count instead
+    if CampaignRecipient.objects.filter(campaign=campaign).count() < (campaign.total_recipients or 0):
+        return campaign
+    counts = CampaignRecipient.objects.filter(campaign=campaign).aggregate(
+        sent_count=Count("id", filter=Q(status__in=[S.SENT, S.DELIVERED, S.FAILED])),
+        delivered_count=Count("id", filter=Q(status=S.DELIVERED)),
+        failed_count=Count("id", filter=Q(status=S.FAILED)),
+        skipped_count=Count("id", filter=Q(status=S.SKIPPED)),
+    )
+    Campaign.objects.filter(pk=campaign.pk).update(**counts)
+    for key, value in counts.items():
+        setattr(campaign, key, value)
+    return campaign
+
+
 def process_campaign_batch(campaign: Campaign, limit: int = 50) -> int:
     """
     Dispatches a batch of pending recipients for a campaign.
@@ -433,6 +492,7 @@ def process_campaign_batch(campaign: Campaign, limit: int = 50) -> int:
             "sent_at": format_chat_timestamp(recip.sent_at, org=campaign.organization) if recip.sent_at else "",
             "conversation_id": recip.message.conversation_id if recip.message else (conversation.id if conversation else None),
             "error_message": recip.error_message,
+            "failure_reason": recip.failure_reason[0] if recip.status == CampaignRecipient.Status.FAILED else "",
             "skip_reason": recip.skip_reason,
         })
 
@@ -445,9 +505,8 @@ def process_campaign_batch(campaign: Campaign, limit: int = 50) -> int:
     if remaining == 0:
         campaign.status = Campaign.Status.COMPLETED
         campaign.completed_at = timezone.now()
-        campaign.save(update_fields=["status", "completed_at", "sent_count", "delivered_count", "failed_count", "skipped_count"])
-    else:
-        campaign.save(update_fields=["sent_count", "delivered_count", "failed_count", "skipped_count"])
+        campaign.save(update_fields=["status", "completed_at"])
+    refresh_campaign_counts(campaign)          # counted from the recipients, never saved from this batch's copy
 
     # Broadcast real-time progress update to all WebSocket viewers on /campaigns/<id>/
     try:

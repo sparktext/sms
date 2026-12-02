@@ -56,3 +56,17 @@ def note_link(body):
     import re
     m = re.match(r"^(.*?) · (/calls/\d+/transcript/)$", str(body or ""), re.S)
     return [m.group(1), m.group(2)] if m else [body, ""]
+
+
+@register.filter
+def without_opt_out(text):
+    """A campaign text without its "STOP to opt out" line (the text box shows this; the line is added on sending)."""
+    from campaigns.services import strip_opt_out
+    return strip_opt_out(text)
+
+
+@register.filter
+def with_opt_out(text):
+    """A campaign text as it goes out: with the "Reply STOP to opt out." line at the end."""
+    from campaigns.services import with_opt_out as add
+    return add(text)

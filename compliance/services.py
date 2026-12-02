@@ -7,7 +7,22 @@ from django.utils.translation import gettext_lazy as _
 
 from contacts.models import Contact
 
-from .models import ConsentEvent
+from .models import ConsentEvent, OptOut
+
+
+class NumberOptedOut(ValidationError):
+    """Raised when something other than the person's own START tries to opt a number on the opt-out list back in."""
+
+
+OPTED_OUT_MESSAGE = _("This number texted STOP, so it stays opted out. Only a START text from them can opt it back in.")
+
+
+def is_opted_out(organization, phone: str) -> bool:
+    """True when the number is on the workspace's opt-out list (never text it)."""
+    if not organization or not phone:
+        return False
+    org_id = getattr(organization, "pk", organization)
+    return OptOut.objects.filter(organization_id=org_id, phone=phone).exists()
 
 STOP_KEYWORDS = frozenset(["STOP", "STOPALL", "UNSUBSCRIBE", "CANCEL", "END", "QUIT"])
 START_KEYWORDS = frozenset(["START", "UNSTOP"])
@@ -88,9 +103,12 @@ def record_consent(
     event_type: str,
     source: str,
     proof_text: str,
+    user=None,
 ) -> ConsentEvent:
     """
-    Writes the ConsentEvent row AND updates contact.sms_status in one atomic transaction.
+    Writes the ConsentEvent row AND updates contact.sms_status in one atomic transaction, and keeps the opt-out list
+    in step: an opt-out puts the number on it; only the person's own START (source=keyword) takes it off. Any other
+    opt-in for a number on the list raises NumberOptedOut and changes nothing.
     """
     if event_type not in ConsentEvent.EventType.values:
         raise ValidationError(_("Invalid event_type: '%(type)s'"), params={"type": event_type})
@@ -101,6 +119,8 @@ def record_consent(
     if not proof_text or not str(proof_text).strip():
         raise ValidationError(_("proof_text cannot be blank."))
 
+    from django.utils import timezone
+
     with transaction.atomic():
         # Determine target sms_status
         if event_type == ConsentEvent.EventType.OPT_IN:
@@ -110,10 +130,24 @@ def record_consent(
         else:
             raise ValidationError(_("Unhandled event type."))
 
+        listed = OptOut.objects.select_for_update().filter(organization_id=contact.organization_id, phone=contact.phone)
+        if event_type == ConsentEvent.EventType.OPT_IN:
+            if listed.exists():
+                if source != ConsentEvent.Source.KEYWORD:
+                    raise NumberOptedOut(OPTED_OUT_MESSAGE)
+                listed.delete()                                   # they texted START themselves
+        else:
+            OptOut.objects.update_or_create(
+                organization_id=contact.organization_id, phone=contact.phone,
+                defaults={"source": source, "proof_text": proof_text.strip(), "opted_out_at": timezone.now(),
+                          "added_by": user},
+            )
+
         # Create append-only ledger entry
         event = ConsentEvent.objects.create(
             contact=contact,
             organization=contact.organization,
+            phone=contact.phone,
             event_type=event_type,
             source=source,
             proof_text=proof_text.strip(),
@@ -122,6 +156,9 @@ def record_consent(
         # Update contact status atomically
         contact.sms_status = target_status
         contact.save(update_fields=["sms_status", "updated_at"])
+
+    from messaging.ws_broadcast import broadcast_dashboard_refresh
+    broadcast_dashboard_refresh(contact.organization_id)        # the dashboard's opt-out count changed
 
     return event
 
@@ -144,3 +181,30 @@ def can_reply(contact: Contact) -> bool:
         return False
     return contact.sms_status != Contact.SMSStatus.OPTED_OUT
 
+
+
+def add_number_to_opt_out_list(organization, phone: str, user, reason: str = "") -> OptOut:
+    """Someone asked not to be texted (a call, an email...): block the number by hand. If it's a lead, the lead is
+    opted out too (with the consent history); if not, the number still goes on the list for when it shows up."""
+    from django.utils import timezone
+
+    from contacts.utils import normalize_phone
+    phone = normalize_phone(phone)
+    who = getattr(user, "email", "") or "a teammate"
+    proof = f"Added to the opt-out list by {who}" + (f": {reason.strip()}" if reason and reason.strip() else ".")
+    contact = Contact.objects.filter(organization=organization, phone=phone).first()
+    if contact:
+        record_consent(contact, ConsentEvent.EventType.OPT_OUT, ConsentEvent.Source.MANUAL, proof, user=user)
+        return OptOut.objects.get(organization=organization, phone=phone)
+    with transaction.atomic():
+        entry, _created = OptOut.objects.update_or_create(
+            organization=organization, phone=phone,
+            defaults={"source": ConsentEvent.Source.MANUAL, "proof_text": proof, "opted_out_at": timezone.now(),
+                      "added_by": user},
+        )
+        ConsentEvent.objects.create(contact=None, organization=organization, phone=phone,
+                                    event_type=ConsentEvent.EventType.OPT_OUT, source=ConsentEvent.Source.MANUAL,
+                                    proof_text=proof)
+    from messaging.ws_broadcast import broadcast_dashboard_refresh
+    broadcast_dashboard_refresh(organization.id)
+    return entry

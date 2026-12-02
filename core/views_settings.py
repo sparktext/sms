@@ -621,6 +621,8 @@ def toggle_agent_availability(request, user_id=None):
 
     new_state = target_user.is_available_for_leads
     if new_state != was_available:
+        from messaging.ws_broadcast import broadcast_dashboard_refresh
+        broadcast_dashboard_refresh(org.id)                      # "Team availability" on open dashboards
         team_event(request, AccountEvent.EventType.TEAM_AVAILABILITY_CHANGED, subject=target_user,
                    available=new_state, set_by_self=target_user.id == request.user.id)
     label = "Available for Leads" if new_state else "Away / Paused"

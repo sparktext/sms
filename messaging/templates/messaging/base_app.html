@@ -1804,6 +1804,30 @@
         let currentNotifications = mergeServerAndStoredNotifications();
         saveStoredNotifications(currentNotifications);
 
+        // Notifications are kept in this browser, so ones for chats whose lead was deleted would stay and open a dead
+        // link: ask which chats still exist and drop the rest
+        (function pruneDeletedChats() {
+          const ids = [...new Set(currentNotifications.map(x => parseInt(x.conversation_id, 10)).filter(n => n > 0))];
+          if (!ids.length) return;
+          fetch("{% url 'messaging:existing_conversations' %}?ids=" + ids.slice(0, 100).join(","),
+                { headers: { "X-Requested-With": "XMLHttpRequest" } })
+            .then(r => r.ok ? r.json() : null)
+            .then(data => {
+              if (!data || !Array.isArray(data.existing)) return;
+              const alive = new Set(data.existing);
+              const checked = new Set(ids.slice(0, 100));
+              const kept = currentNotifications.filter(x => {
+                const cid = parseInt(x.conversation_id, 10);
+                return !(cid > 0 && checked.has(cid) && !alive.has(cid));
+              });
+              if (kept.length !== currentNotifications.length) {
+                currentNotifications = kept;
+                saveStoredNotifications(currentNotifications);
+              }
+            })
+            .catch(() => {});
+        })();
+
         window.addNotification = function(notif) {
           if (!notif) return;
           // STRICT RULE 1: Only leads marked as needs_human (or lead_assigned), and call reminders, go in the notification center
@@ -2313,7 +2337,7 @@
         let activeFlashText = "";
 
         window.startTitleFlashing = function(alertText) {
-          activeFlashText = alertText || "🔔 (1) Needs Human Attention! — SparkText";
+          activeFlashText = alertText || "🔔 (1) Needs Agent Attention! — SparkText";
           if (titleFlashingTimer) return;
           if (document.title && !document.title.startsWith("🔔") && !document.title.startsWith("🎯") && !document.title.startsWith("💬")) {
             originalPageTitle = document.title;
@@ -2364,7 +2388,7 @@
             let title = toastData.title;
             if (!title) {
               if (toastData.type === "lead_assigned") title = "🎯 New Lead Assigned";
-              else title = "🔔 Needs Human Attention";
+              else title = "🔔 Needs Agent Attention";
             }
             const body = toastData.body || "A customer requires human agent assistance.";
             const notif = new Notification(title, {
@@ -2419,7 +2443,7 @@
           let badgeClass = "bg-amber-100 text-amber-700 border-amber-200";
           let actionText = "Open Conversation →";
           let actionBtnClass = "text-amber-800 hover:text-amber-950 font-bold underline";
-          let title = toastData.title || "Needs Human Attention";
+          let title = toastData.title || "Needs Agent Attention";
 
           if (isLeadAssigned) {
             cardStyle = "bg-gradient-to-r from-emerald-50/98 to-teal-50/98 border-emerald-300 text-emerald-950 ring-2 ring-emerald-400/30";
@@ -2541,7 +2565,7 @@
             const alertTitle = isCall
               ? (toastData.stage === "now" ? "📞 Time to call! — SparkText"
                  : (toastData.stage === "missed" ? "⚠️ Call not made — SparkText" : "📞 Call reminder — SparkText"))
-              : (isLeadAssigned ? "🎯 (1) New Lead Assigned! — SparkText" : "🔔 (1) Needs Human Attention! — SparkText");
+              : (isLeadAssigned ? "🎯 (1) New Lead Assigned! — SparkText" : "🔔 (1) Needs Agent Attention! — SparkText");
             window.startTitleFlashing(alertTitle);
             window.showDesktopNotification(toastData);
           }
@@ -2743,7 +2767,7 @@
                     const notifObj = {
                       id: "notif-" + Date.now() + "-" + Math.floor(Math.random() * 1000),
                       type: data.toast.type || "needs_human",
-                      title: data.toast.title || "Needs Human Attention",
+                      title: data.toast.title || "Needs Agent Attention",
                       body: data.toast.body || "",
                       conversation_id: data.toast.conversation_id || data.conversation?.id,
                       url: data.toast.direct_url || (data.toast.conversation_id ? `/inbox/${data.toast.conversation_id}/` : "/inbox/"),
@@ -2779,6 +2803,9 @@
                 } else if (data.event === "campaign_list_update") {
                   // Forward campaign creation/status events to any active view listeners
                   window.dispatchEvent(new CustomEvent("campaign_list_update", { detail: data }));
+                } else if (data.event === "dashboard_refresh") {
+                  // An opt-out, availability or deleted leads: the dashboard re-reads its numbers
+                  window.dispatchEvent(new CustomEvent("dashboard_refresh", { detail: data }));
                 }
               } catch (err) {
                 console.debug("Global WS message parse error:", err);

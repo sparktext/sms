@@ -1,0 +1,64 @@
+{% comment %}
+  Tick several rows and delete them at once. Rows carry <input class="bulk-row-cb" value="ID">, the header
+  <input id="bulkSelectAll">. Include with: url, noun ("list"), nouns ("lists"), note (extra line in the confirm).
+  Rows hidden by the page's search don't count, so "select all" means what you can see.
+{% endcomment %}
+<div id="bulkDeleteBar" class="fixed bottom-6 left-1/2 -translate-x-1/2 z-40 hidden bg-slate-900 text-white rounded-2xl px-5 py-3 shadow-2xl border border-slate-700 flex items-center gap-4">
+  <span class="text-xs font-medium"><span id="bulkDeleteCount" class="font-bold text-brand-400">0</span> {{ nouns }} selected</span>
+  <div class="h-4 w-px bg-slate-700"></div>
+  <button type="button" id="bulkDeleteGo" class="px-3 py-1.5 text-xs font-semibold text-rose-400 hover:text-rose-300 hover:bg-rose-950/40 rounded-lg cursor-pointer transition">
+    Delete Selected
+  </button>
+  <button type="button" id="bulkDeleteClear" class="text-xs text-slate-400 hover:text-white cursor-pointer ml-1" title="Deselect all">✕</button>
+</div>
+<script>
+  (function () {
+    const url = "{{ url }}", noun = "{{ noun|escapejs }}", nouns = "{{ nouns|escapejs }}", note = "{{ note|escapejs }}";
+    const visible = (cb) => { const row = cb.closest("tr"); return !row || row.style.display !== "none"; };
+    const rows = () => [...document.querySelectorAll(".bulk-row-cb")].filter(visible);
+    const picked = () => rows().filter(cb => cb.checked);
+
+    function sync() {
+      const sel = picked(), all = rows();
+      document.getElementById("bulkDeleteCount").textContent = sel.length;
+      document.getElementById("bulkDeleteBar").classList.toggle("hidden", sel.length === 0);
+      const master = document.getElementById("bulkSelectAll");
+      if (master) master.checked = all.length > 0 && sel.length === all.length;
+    }
+    window.bulkDeleteSync = sync;
+
+    document.addEventListener("change", (e) => {
+      if (e.target.id === "bulkSelectAll") rows().forEach(cb => { cb.checked = e.target.checked; });
+      if (e.target.id === "bulkSelectAll" || e.target.classList.contains("bulk-row-cb")) sync();
+    });
+    document.addEventListener("input", (e) => { if (e.target.matches("input[type=text], input[type=search]")) setTimeout(sync, 0); });
+
+    document.getElementById("bulkDeleteClear").addEventListener("click", () => {
+      document.querySelectorAll(".bulk-row-cb, #bulkSelectAll").forEach(cb => { cb.checked = false; });
+      sync();
+    });
+
+    document.getElementById("bulkDeleteGo").addEventListener("click", async () => {
+      const ids = picked().map(cb => cb.value);
+      if (!ids.length) return;
+      const what = ids.length === 1 ? `1 ${noun}` : `${ids.length} ${nouns}`;
+      const ok = await window.showAppConfirm({
+        title: `Delete ${what}`,
+        message: `Delete ${what}? ${note} This cannot be undone.`.replace(/\s+/g, " "),
+        confirmText: `Delete ${what}`,
+      });
+      if (!ok) return;
+      const body = new FormData();
+      ids.forEach(id => body.append("ids", id));
+      const csrf = document.querySelector("[name=csrfmiddlewaretoken]")?.value || "{{ csrf_token }}";
+      try {
+        const resp = await fetch(url, { method: "POST", body, headers: { "X-CSRFToken": csrf, "X-Requested-With": "XMLHttpRequest" } });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok || data.status !== "success") throw new Error(data.message || "Couldn't delete them.");
+        window.location.reload();
+      } catch (err) {
+        window.showAppToast(err.message, "error");
+      }
+    });
+  })();
+</script>

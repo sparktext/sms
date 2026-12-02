@@ -264,7 +264,7 @@ def _handle_inbound_sms(
             )
             custom_sound_url = org.custom_notification_sound.url if getattr(org, "custom_notification_sound", None) else None
             toast_payload = {
-                "title": "Needs Human Attention",
+                "title": "Needs Agent Attention",
                 "body": f"{contact_name}: {message.body[:140]}",
                 "conversation_id": conversation.id,
                 "type": "needs_human",
@@ -505,8 +505,8 @@ def _handle_status_update(
                     if target_status == Message.Status.DELIVERED and recip.status != CampaignRecipient.Status.DELIVERED:
                         recip.status = CampaignRecipient.Status.DELIVERED
                         recip.save(update_fields=["status"])
-                        camp.delivered_count = CampaignRecipient.objects.filter(campaign=camp, status=CampaignRecipient.Status.DELIVERED).count()
-                        camp.save(update_fields=["delivered_count"])
+                        from campaigns.services import refresh_campaign_counts
+                        refresh_campaign_counts(camp)
                         broadcast_campaign_progress(camp, [{
                             "id": recip.id,
                             "status": "delivered",
@@ -516,13 +516,14 @@ def _handle_status_update(
                         recip.status = CampaignRecipient.Status.FAILED
                         recip.error_message = error_message or error_code or "Carrier delivery failed"
                         recip.save(update_fields=["status", "error_message"])
-                        camp.failed_count = CampaignRecipient.objects.filter(campaign=camp, status=CampaignRecipient.Status.FAILED).count()
-                        camp.save(update_fields=["failed_count"])
+                        from campaigns.services import refresh_campaign_counts
+                        refresh_campaign_counts(camp)
                         broadcast_campaign_progress(camp, [{
                             "id": recip.id,
                             "status": "failed",
                             "status_display": "Failed",
                             "error_message": recip.error_message,
+                            "failure_reason": recip.failure_reason[0],
                         }])
             except Exception as camp_exc:
                 logger.warning("Failed to update CampaignRecipient delivery status: %s", camp_exc)

@@ -11,8 +11,9 @@ from django.views.decorators.http import require_GET, require_POST
 
 from contacts.models import Contact
 from contacts.utils import normalize_phone
+from core.permissions import is_manager, manager_required
 
-from .models import ConsentEvent
+from .models import ConsentEvent, OptOut
 from .services import classify_keyword, record_consent
 
 
@@ -39,7 +40,8 @@ def compliance_dashboard(request):
     q = request.GET.get("q", "").strip()
     if q:
         events_qs = events_qs.filter(
-            Q(contact__phone__icontains=q)
+            Q(phone__icontains=q)
+            | Q(contact__phone__icontains=q)
             | Q(contact__first_name__icontains=q)
             | Q(contact__last_name__icontains=q)
             | Q(proof_text__icontains=q)
@@ -67,9 +69,7 @@ def compliance_dashboard(request):
     active_opted_in = Contact.objects.filter(
         organization=org, sms_status=Contact.SMSStatus.OPTED_IN
     ).count()
-    active_opted_out = Contact.objects.filter(
-        organization=org, sms_status=Contact.SMSStatus.OPTED_OUT
-    ).count()
+    active_opted_out = OptOut.objects.filter(organization=org).count()   # the opt-out list (outlives deleted leads)
 
     paginator = Paginator(events_qs, 25)
     page_number = request.GET.get("page", 1)
@@ -224,11 +224,62 @@ def export_ledger_csv(request):
         writer.writerow([
             ev.id,
             ev.created_at.isoformat(),
-            ev.contact.phone,
-            f"{ev.contact.first_name} {ev.contact.last_name}".strip(),
+            ev.phone or (ev.contact.phone if ev.contact else ""),
+            f"{ev.contact.first_name} {ev.contact.last_name}".strip() if ev.contact else "(lead deleted)",
             ev.get_event_type_display(),
             ev.get_source_display(),
             ev.proof_text,
         ])
 
+    return response
+
+
+@login_required
+def opt_out_list(request):
+    """The workspace's opt-out list: every number that must never be texted (it outlives deleted leads)."""
+    org = request.user.organization
+    if not org:
+        return render(request, "contacts/no_organization.html")
+    entries = OptOut.objects.filter(organization=org).select_related("added_by")
+    q = request.GET.get("q", "").strip()
+    if q:
+        digits = "".join(ch for ch in q if ch.isdigit())
+        entries = entries.filter(Q(phone__icontains=digits or q) | Q(proof_text__icontains=q))
+    page_obj = Paginator(entries, 50).get_page(request.GET.get("page", 1))
+    names = dict(Contact.objects.filter(organization=org, phone__in=[e.phone for e in page_obj])
+                 .values_list("phone", "first_name"))
+    for e in page_obj:
+        e.lead_name = names.get(e.phone, "")
+    return render(request, "compliance/opt_out_list.html", {
+        "page_obj": page_obj, "q": q, "total": OptOut.objects.filter(organization=org).count(),
+        "can_add": is_manager(request.user),
+    })
+
+
+@login_required
+@require_POST
+@manager_required
+def opt_out_add(request):
+    """Owners/admins block a number by hand. There's no remove: only that person's START takes a number off."""
+    from .services import add_number_to_opt_out_list
+    org = request.user.organization
+    try:
+        entry = add_number_to_opt_out_list(org, request.POST.get("phone", ""), request.user,
+                                           request.POST.get("reason", ""))
+    except ValidationError as ve:
+        return JsonResponse({"status": "error", "message": " ".join(str(m) for m in ve.messages)}, status=400)
+    return JsonResponse({"status": "success", "phone": entry.phone})
+
+
+@login_required
+@require_GET
+def opt_out_export(request):
+    org = request.user.organization
+    response = HttpResponse(content_type="text/csv")
+    response["Content-Disposition"] = f'attachment; filename="opt-out-list-{timezone.localdate():%Y-%m-%d}.csv"'
+    writer = csv.writer(response)
+    writer.writerow(["Phone", "Opted out (UTC)", "How", "Proof", "Added by"])
+    for e in OptOut.objects.filter(organization=org).select_related("added_by"):
+        writer.writerow([e.phone, e.opted_out_at.isoformat(), e.get_source_display(), e.proof_text,
+                         e.added_by.email if e.added_by else ""])
     return response
