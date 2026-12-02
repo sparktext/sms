@@ -1,4 +1,5 @@
 {% extends "messaging/base_app.html" %}
+{% load contact_tags %}
 
 {% block title %}{% if is_edit %}Edit Campaign: {{ campaign.name }}{% else %}Create Campaign{% endif %} - SparkText{% endblock %}
 {% block global_breadcrumb %}
@@ -95,7 +96,7 @@
           {% for st in saved_templates %}
           <option
             value="{{ st.id }}"
-            data-body="{{ st.body }}"
+            data-body="{{ st.body|without_opt_out }}"
             {% if selected_template and selected_template.id == st.id %}selected{% endif %}
           >
             {{ st.name }}
@@ -116,7 +117,7 @@
       oninput="updateMessageMetrics()"
       placeholder="Hi &#123;&#123; first_name &#125;&#125;, this is &#123;&#123; business_name &#125;&#125;. Reply YES to learn more."
       class="w-full px-3.5 py-2.5 text-sm border border-gray-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-brand-500/20 focus:border-brand-500 text-gray-900 bg-white leading-relaxed resize-none"
-    >{% if campaign %}{{ campaign.message_template }}{% endif %}</textarea>
+    >{% if campaign %}{{ campaign.message_template|without_opt_out }}{% endif %}</textarea>
 
     <div class="flex items-center justify-between gap-3 -mt-1">
       <span id="char-counter" class="text-[11px] text-gray-400 font-mono">0 / 160 characters · 1 segment</span>
@@ -464,14 +465,36 @@
     {% for tag in lead_merge_tags %}"{{ tag.key|escapejs }}": "{{ tag.sample|escapejs }}",{% endfor %}
   };
 
+  // The opt-out line isn't in the text box: it's added when the text goes out (same rule as campaigns/services.py),
+  // so the preview shows it and the count includes it.
+  const OPT_OUT_RE = /[ \t]*(?:\b(?:reply|text|txt)\s+)?\bSTOP\b\s*(?:to|=)\s*(?:opt[\s-]?out|unsubscribe|stop|end|cancel|quit)\b[.!]?/i;
+  function withOptOut(t) {
+    t = (t || "").replace(/\s+$/, "");
+    if (!t || OPT_OUT_RE.test(t) || /\b(?:reply|text|txt|send)\s+["']?STOP\b/i.test(t)) return t;
+    return t + (/[A-Za-z0-9]$/.test(t) ? ". " : " ") + "Reply STOP to opt out.";
+  }
+  function withoutOptOut(t) {
+    return (t || "").replace(new RegExp(OPT_OUT_RE.source, "gi"), "").replace(/[ \t]+(\n|$)/g, "$1").trim();
+  }
+
   function updateMessageMetrics() {
     const textarea = document.getElementById("message-template");
     const counter = document.getElementById("char-counter");
     const preview = document.getElementById("preview-text");
     if (!textarea) return;
 
+    // Typed or pasted the opt-out line anyway: take it out of the box (it's added on sending)
+    if (OPT_OUT_RE.test(textarea.value)) {
+      const pos = textarea.selectionStart;
+      const cleaned = withoutOptOut(textarea.value);
+      if (cleaned !== textarea.value) {
+        textarea.value = cleaned;
+        try { textarea.setSelectionRange(Math.min(pos, cleaned.length), Math.min(pos, cleaned.length)); } catch (e) {}
+      }
+    }
+
     const text = textarea.value;
-    const len = text.length;
+    const len = text.trim() ? withOptOut(text).length : 0;
 
     let segments = 1;
     if (len > 160) {
@@ -496,10 +519,7 @@
           sample = sample.replace(new RegExp("\\{\\{\\s*" + key + "\\s*\\}\\}", "gi"), value || "");
         }
 
-        if (!sample.toLowerCase().includes("stop")) {
-          sample += "\n\nReply STOP to opt out";
-        }
-        preview.textContent = sample;
+        preview.textContent = withOptOut(sample);
         preview.className = "text-gray-900";
       }
     }

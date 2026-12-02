@@ -90,9 +90,9 @@
   <!-- ============================================================ -->
   <!-- 4 MINIMALIST METRIC CARDS                                    -->
   <!-- ============================================================ -->
-  <section class="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4" aria-label="Metrics">
+  <section class="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4" aria-label="Metrics" data-live="metrics">
     {% if is_agent %}
-      <!-- Agent Metric 1: Needs Human -->
+      <!-- Agent Metric 1: Needs Agent -->
       <a
         href="{% url 'messaging:inbox' %}?status=needs_human"
         id="card-needs-human"
@@ -100,7 +100,7 @@
       >
         <div class="flex items-center justify-between gap-2">
           <p class="text-xs font-semibold uppercase tracking-wider {% if total_needs_human > 0 %}text-amber-800{% else %}text-gray-500{% endif %}">
-            Needs Human
+            Needs Agent
           </p>
           <span class="w-2 h-2 rounded-full {% if total_needs_human > 0 %}bg-amber-500 animate-pulse{% else %}bg-gray-300{% endif %}"></span>
         </div>
@@ -169,7 +169,7 @@
       </div>
 
     {% else %}
-      <!-- Admin/Owner Metric 1: Needs Human Attention -->
+      <!-- Admin/Owner Metric 1: Needs Agent Attention -->
       <a
         href="{% url 'messaging:inbox' %}?status=needs_human"
         id="card-admin-needs-human"
@@ -229,7 +229,7 @@
 
       <!-- Admin/Owner Metric 4: Opt-outs -->
       <a
-        href="{% url 'contacts:list' %}?status=opted_out"
+        href="{% url 'compliance:opt_out_list' %}"
         class="bg-white border border-gray-200/90 hover:border-rose-300 hover:shadow-xs rounded-2xl p-4 sm:p-5 transition group block shadow-2xs"
       >
         <div class="flex items-center justify-between gap-2">
@@ -242,7 +242,7 @@
           {{ stats.opt_outs }}
         </p>
         <p class="text-[11px] text-gray-500 mt-1 truncate">
-          Unsubscribed leads
+          Numbers on your opt-out list
         </p>
       </a>
     {% endif %}
@@ -252,7 +252,7 @@
   <!-- MAIN SECTION: phone 1 column · laptop queue + side column ·    -->
   <!-- big monitors queue + 2 side columns                            -->
   <!-- ============================================================ -->
-  <div class="grid grid-cols-1 lg:grid-cols-3 2xl:grid-cols-4 gap-5 sm:gap-6 items-start">
+  <div class="grid grid-cols-1 lg:grid-cols-3 2xl:grid-cols-4 gap-5 sm:gap-6 items-start" data-live="main">
 
     <!-- Priority Attention Queue -->
     <section class="lg:col-span-2 min-w-0 space-y-4">
@@ -421,7 +421,7 @@
                   </div>
                   <div class="shrink-0 text-right">
                     {% if conv.status == 'needs_human' %}
-                      <span class="px-1.5 py-0.5 rounded-md text-[9px] font-bold bg-amber-50 text-amber-800 border border-amber-200">Needs Human</span>
+                      <span class="px-1.5 py-0.5 rounded-md text-[9px] font-bold bg-amber-50 text-amber-800 border border-amber-200">Needs Agent</span>
                     {% elif conv.status == 'closed' %}
                       <span class="px-1.5 py-0.5 rounded-md text-[9px] font-semibold bg-gray-50 text-gray-500 border border-gray-200">Closed</span>
                     {% else %}
@@ -590,154 +590,52 @@
     }
   };
 
-  // Live Sync Dashboard Data via JSON
-  async function syncDashboardLive() {
+  // Live dashboard: when anything it shows changes (a text in or out, an opt-out, availability, an assignment,
+  // deleted leads) the server says so over the socket, and the dashboard re-reads itself and swaps in the cards and
+  // the main area. Bursts (a campaign sending hundreds of texts) are grouped: at most one refresh about every second.
+  let liveTimer = null, liveBusy = false, liveAgain = false, firstAsk = 0;
+  function syncDashboardLive() {
+    const now = Date.now();
+    if (!firstAsk) firstAsk = now;
+    clearTimeout(liveTimer);
+    // wait for a quiet moment, but never more than 2.5 s after the first change
+    liveTimer = setTimeout(refreshDashboard, now - firstAsk > 2500 ? 0 : 700);
+  }
+  window.syncDashboardLive = syncDashboardLive;
+
+  async function refreshDashboard() {
+    firstAsk = 0;
+    if (liveBusy) { liveAgain = true; return; }
+    liveBusy = true;
     try {
-      const resp = await fetch("{% url 'messaging:dashboard' %}?format=json", {
-        headers: { "X-Requested-With": "XMLHttpRequest" }
+      const resp = await fetch(window.location.pathname + window.location.search, {
+        headers: { "Accept": "text/html" }, credentials: "same-origin",
       });
       if (!resp.ok) return;
-      const data = await resp.json();
-      if (data.status !== "success") return;
-
-      // Update Agent Metric elements
-      if (isAgent) {
-        const kpiNeeds = document.getElementById("kpi-needs-human");
-        if (kpiNeeds && kpiNeeds.textContent.trim() !== String(data.total_needs_human)) {
-          kpiNeeds.textContent = data.total_needs_human;
-          flashElement(kpiNeeds);
-        }
-        const kpiNeedsSub = document.getElementById("kpi-needs-human-sub");
-        if (kpiNeedsSub) {
-          kpiNeedsSub.innerHTML = `<span class="font-medium text-amber-700">${data.my_needs_human_count} assigned</span> · ${data.unassigned_needs_human_count} unassigned`;
-        }
-        const kpiMyLeads = document.getElementById("kpi-my-leads");
-        if (kpiMyLeads && kpiMyLeads.textContent.trim() !== String(data.my_active_leads_count)) {
-          kpiMyLeads.textContent = data.my_active_leads_count;
-          flashElement(kpiMyLeads);
-        }
-        const kpiUnassigned = document.getElementById("kpi-unassigned");
-        if (kpiUnassigned && kpiUnassigned.textContent.trim() !== String(data.unassigned_needs_human_count)) {
-          kpiUnassigned.textContent = data.unassigned_needs_human_count;
-          flashElement(kpiUnassigned);
-        }
-        const navMyLeads = document.getElementById("nav-my-leads");
-        if (navMyLeads) navMyLeads.textContent = data.my_active_leads_count;
-        const navUnassigned = document.getElementById("nav-unassigned");
-        if (navUnassigned) navUnassigned.textContent = data.unassigned_needs_human_count;
-      } else {
-        // Update Admin/Owner elements
-        const kpiAdminNeeds = document.getElementById("kpi-admin-needs-human");
-        if (kpiAdminNeeds && kpiAdminNeeds.textContent.trim() !== String(data.stats.needs_human)) {
-          kpiAdminNeeds.textContent = data.stats.needs_human;
-          flashElement(kpiAdminNeeds);
-        }
-        const s = data.stats;
-        const kpiTexted = document.getElementById("kpi-admin-leads-texted");
-        if (kpiTexted && kpiTexted.textContent.trim() !== String(s.leads_texted)) {
-          kpiTexted.textContent = s.leads_texted;
-          flashElement(kpiTexted);
-        }
-        const kpiTextedSub = document.getElementById("kpi-admin-leads-texted-sub");
-        if (kpiTextedSub) {
-          kpiTextedSub.textContent = `Leads we texted today · ${s.sent_today} text${s.sent_today === 1 ? "" : "s"}`;
-        }
-        const kpiReplied = document.getElementById("kpi-admin-leads-replied");
-        if (kpiReplied && kpiReplied.textContent.trim() !== String(s.leads_replied)) {
-          kpiReplied.textContent = s.leads_replied;
-          flashElement(kpiReplied);
-        }
-        const kpiRepliedOf = document.getElementById("kpi-admin-leads-replied-of");
-        if (kpiRepliedOf) kpiRepliedOf.textContent = s.leads_texted;
-        const kpiRepliedSub = document.getElementById("kpi-admin-leads-replied-sub");
-        if (kpiRepliedSub) {
-          kpiRepliedSub.textContent = s.leads_texted
-            ? `${s.reply_rate}% of leads texted today replied`
-            : "No leads texted yet today";
-        }
-      }
-
-      // Update badge count
-      const badgeQueue = document.getElementById("badge-queue-count");
-      const urgentCount = isAgent ? data.total_needs_human : (data.stats ? data.stats.needs_human : 0);
-      if (badgeQueue) badgeQueue.textContent = urgentCount;
-
-      // Render Urgent Queue List
-      renderUrgentQueue(data.urgent_conversations || []);
+      const fresh = new DOMParser().parseFromString(await resp.text(), "text/html");
+      const before = {};
+      document.querySelectorAll('[id^="kpi-"], #badge-queue-count').forEach(el => { before[el.id] = el.textContent.trim(); });
+      document.querySelectorAll("[data-live]").forEach(part => {
+        const next = fresh.querySelector(`[data-live="${part.dataset.live}"]`);
+        if (next && next.innerHTML !== part.innerHTML) part.innerHTML = next.innerHTML;
+      });
+      document.querySelectorAll('[id^="kpi-"], #badge-queue-count').forEach(el => {
+        if (el.id in before && before[el.id] !== el.textContent.trim()) flashElement(el);
+      });
     } catch (e) {
-      console.debug("Dashboard live sync failed:", e);
+      console.debug("Dashboard live refresh failed:", e);
+    } finally {
+      liveBusy = false;
+      if (liveAgain) { liveAgain = false; syncDashboardLive(); }
     }
-  }
-
-  function renderUrgentQueue(items) {
-    const container = document.getElementById("urgent-queue-container");
-    if (!container) return;
-
-    if (!items || items.length === 0) {
-      container.innerHTML = `
-        <div class="p-8 text-center" id="urgent-queue-empty">
-          <div class="w-10 h-10 rounded-full bg-emerald-50 text-emerald-600 flex items-center justify-center mx-auto text-base">
-            ✓
-          </div>
-          <h3 class="text-xs font-bold text-gray-900 mt-2 uppercase tracking-wider">All Caught Up</h3>
-          <p class="text-xs text-gray-500 mt-0.5">No inquiries currently require human takeover.</p>
-        </div>
-      `;
-      return;
-    }
-
-    let html = "";
-    items.forEach(c => {
-      const initial = (c.contact_name && c.contact_name.length > 0) ? c.contact_name.charAt(0).toUpperCase() : "#";
-      let assignBadge = "";
-      let actionBtn = "";
-
-      if (c.is_assigned_to_me) {
-        assignBadge = '<span class="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-brand-50 text-brand-700 border border-brand-200">Assigned to You</span>';
-        actionBtn = `<a href="${c.direct_url}" class="px-3.5 py-1.5 text-xs font-semibold rounded-xl bg-brand-600 hover:bg-brand-700 text-white transition shadow-2xs">Reply →</a>`;
-      } else if (c.is_unassigned) {
-        assignBadge = '<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-50 text-amber-800 border border-amber-200">⚡ Unassigned</span>';
-        actionBtn = `<button type="button" onclick="claimLeadDirect(${c.id}, this)" class="px-3.5 py-1.5 text-xs font-semibold rounded-xl bg-amber-500 hover:bg-amber-600 text-white transition shadow-2xs cursor-pointer">⚡ Claim</button>`;
-      } else {
-        const repName = c.assigned_to_name || "Rep";
-        assignBadge = `<span class="px-2 py-0.5 rounded-full text-[10px] font-medium bg-gray-100 text-gray-700">${repName}</span>`;
-        actionBtn = `<a href="${c.direct_url}" class="px-3 py-1.5 text-xs font-medium rounded-xl bg-white border border-gray-200 text-gray-700 hover:bg-gray-50 transition">View →</a>`;
-      }
-
-      html += `
-        <div class="min-w-0 p-4 sm:p-5 hover:bg-slate-50/70 transition flex flex-col @xl:flex-row @xl:items-center justify-between gap-3 @xl:gap-4 group">
-          <div class="flex items-start gap-3.5 min-w-0 flex-1">
-            <div class="w-10 h-10 rounded-xl bg-slate-100 text-slate-700 font-bold text-xs flex items-center justify-center shrink-0 border border-slate-200/80">
-              ${initial}
-            </div>
-            <div class="min-w-0 flex-1">
-              <div class="flex items-center gap-2 flex-wrap">
-                <span class="text-sm font-semibold text-gray-950">${c.contact_name}</span>
-                <span class="text-xs text-gray-400 font-mono">${c.contact_phone || ""}</span>
-                ${assignBadge}
-              </div>
-              <p class="text-xs text-amber-800 font-medium mt-1">🎯 ${c.handoff_reason || "Requires human assistance"}</p>
-              <p class="text-xs text-gray-600 mt-1 line-clamp-1">"${c.last_message || "Awaiting response..."}"</p>
-            </div>
-          </div>
-          <div class="flex items-center justify-between @xl:justify-start gap-2.5 shrink-0 pl-[3.375rem] @xl:pl-0 @xl:self-center">
-            <span class="text-[11px] text-gray-400 font-mono">${c.last_message_time || "just now"}</span>
-            ${actionBtn}
-          </div>
-        </div>
-      `;
-    });
-
-    container.innerHTML = html;
   }
 
   // Hook into WebSocket custom events
-  window.addEventListener("inbox_update", function(e) {
-    syncDashboardLive();
-  });
-  window.addEventListener("conversation_assigned", function(e) {
-    syncDashboardLive();
-  });
+  ["inbox_update", "conversation_assigned", "campaign_list_update", "dashboard_refresh"].forEach(name =>
+    window.addEventListener(name, syncDashboardLive));
+  // Back online after a dropped connection, or back on this tab: catch up on what was missed
+  window.addEventListener("sparktext:live", (e) => { if (e.detail && e.detail.up) syncDashboardLive(); });
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) syncDashboardLive(); });
 })();
 </script>
 {% endblock %}

@@ -1,3 +1,5 @@
+import os
+import threading
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from typing import Any
@@ -44,3 +46,22 @@ class BaseSMSProvider(ABC):
         """
         pass
 
+
+_env_lock = threading.Lock()
+_env_seen: dict[str, float] = {}
+
+
+def refresh_env_if_changed(env_file) -> None:
+    """Re-read .env into the environment, but only when the file changed since the last read. Credentials still take
+    effect without a restart, without reading the file from disk for every single text."""
+    try:
+        mtime = os.path.getmtime(env_file)
+    except OSError:
+        return
+    key = str(env_file)
+    with _env_lock:
+        if _env_seen.get(key) == mtime:
+            return
+        import environ
+        environ.Env.read_env(env_file, overwrite=True)
+        _env_seen[key] = mtime

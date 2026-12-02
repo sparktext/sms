@@ -58,7 +58,7 @@ def unread_inbox_count(request):
         server_notifs.append({
             "id": f"srv-needs-human-{c.id}",
             "type": "needs_human",
-            "title": "Needs Human Attention",
+            "title": "Needs Agent Attention",
             "body": f"{c_name}: {reason}",
             "conversation_id": c.id,
             "url": f"/inbox/{c.id}/",

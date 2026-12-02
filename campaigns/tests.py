@@ -121,6 +121,38 @@ class CampaignsTestSuite(TestCase):
         rendered2 = render_campaign_message(template_with_stop, self.c1, self.org_a)
         self.assertEqual(rendered2.lower().count("stop"), 1)
 
+    def test_opt_out_line_is_added_on_sending_and_kept_out_of_the_text_box(self):
+        from campaigns.services import has_opt_out, strip_opt_out, with_opt_out
+        # added once, on the same line
+        self.assertEqual(render_campaign_message("Hi {{ first_name }}! Today or tomorrow?", self.c1, self.org_a),
+                         "Hi John! Today or tomorrow? Reply STOP to opt out.")
+        self.assertEqual(with_opt_out("Call us today"), "Call us today. Reply STOP to opt out.")
+        self.assertEqual(with_opt_out("Reply YES. STOP to opt out."), "Reply YES. STOP to opt out.")   # never twice
+        # "stop by" isn't an opt-out line, so the line is still added
+        self.assertEqual(with_opt_out("Stop by our office!"), "Stop by our office! Reply STOP to opt out.")
+        self.assertFalse(has_opt_out("Stop by our office!"))
+        # the text box shows the template without it
+        self.assertEqual(strip_opt_out("Today or tomorrow? Reply TODAY or TOMORROW. STOP to opt out."),
+                         "Today or tomorrow? Reply TODAY or TOMORROW.")
+        self.assertEqual(strip_opt_out("Hi! Reply STOP to unsubscribe"), "Hi!")
+        self.assertEqual(strip_opt_out("Hi there.\n\nReply STOP to opt out"), "Hi there.")
+
+    def test_campaign_page_hides_the_opt_out_line_and_the_detail_page_shows_it(self):
+        from campaigns.models import Campaign, CampaignTemplate
+        from core.models import User
+        from messaging.models import PhoneNumber
+        owner = User.objects.create_user(email="stop@line.test", password="pw-123456789", organization=self.org_a,
+                                         role=User.Role.OWNER)
+        phone = PhoneNumber.objects.create(organization=self.org_a, e164="+14155550777", is_active=True)
+        CampaignTemplate.objects.create(organization=self.org_a, name="Quote", body="Hi {{ first_name }}! STOP to opt out.")
+        camp = Campaign.objects.create(organization=self.org_a, name="C", phone_number=phone,
+                                       message_template="Hello! STOP to opt out.")
+        self.client.force_login(owner)
+        html = self.client.get(f"/campaigns/{camp.id}/edit/").content.decode()
+        self.assertIn('data-body="Hi {{ first_name }}!"', html)
+        self.assertRegex(html, r">Hello!</textarea>")
+        self.assertIn("Hello! STOP to opt out.", self.client.get(f"/campaigns/{camp.id}/").content.decode())
+
     def test_resolve_campaign_contacts_multi_lists_deduplication(self):
         # Selecting both list 1 and list 2 should deduplicate contact 1
         contacts = resolve_campaign_contacts(
@@ -957,6 +989,7 @@ class DraftEditAndLaunchTests(TestCase):
 
         with patch("campaigns.services.can_text_now", return_value=True):          # not in quiet hours
             self.client.post(f"/campaigns/{campaign.id}/edit/", self.form())   # Save & Launch, later on
+            call_command("run_campaign_worker", once=True)
         campaign.refresh_from_db()
         self.assertIn(campaign.status, (Campaign.Status.SENDING, Campaign.Status.COMPLETED))
         self.assertEqual(Message.objects.filter(conversation__contact__phone="+14155550111").count(), 1)
@@ -1056,6 +1089,7 @@ class CampaignPageAuditTests(TestCase):
         self.lst.contacts.add(late)                               # joined the list after the draft was saved
         with patch("campaigns.services.can_text_now", return_value=True):
             self.client.post(f"/campaigns/{campaign.id}/action/", {"action": "send_now"})
+            call_command("run_campaign_worker", once=True)
         self.assertEqual(self.sent(), 2)
 
     def test_detail_send_now_asks_first(self):
@@ -1082,6 +1116,7 @@ class CampaignPageAuditTests(TestCase):
         night_in_ca = datetime(2026, 11, 25, 6, 0, tzinfo=UTC)      # 10 PM in CA, 8 PM in HI
         with patch("campaigns.services.timezone.now", return_value=night_in_ca):
             self.client.post("/campaigns/new/", self.form())
+            process_campaign_batch(Campaign.objects.get(name="Audit"))     # the worker's pass, that night
         campaign = Campaign.objects.get(name="Audit")
         self.assertEqual(campaign.status, Campaign.Status.SENDING)                 # not completed: Maria waits
         statuses = dict(campaign.recipients.values_list("contact__first_name", "status"))
@@ -1183,11 +1218,13 @@ class CampaignFlowTests(TestCase):
             lst.contacts.add(c)
         return c
 
-    def launch(self, lists, **extra):
+    def launch(self, lists, send=True, **extra):
         data = {"name": extra.pop("name", "Flow"), "phone_number_id": self.phone.id, "lists": [lst.id for lst in lists],
                 "message_template": extra.pop("message_template", "Hi {{ first_name }}! STOP to opt out."),
                 "ai_mode": "default", "timing": "immediate", **extra}
         self.client.post("/campaigns/new/", data)
+        if send and data["timing"] == "immediate":
+            call_command("run_campaign_worker", once=True)      # the worker sends it, not the page
         return Campaign.objects.get(name=data["name"])
 
     def texts(self, campaign):
@@ -1210,11 +1247,10 @@ class CampaignFlowTests(TestCase):
     def test_big_audience_finishes_through_the_worker(self):
         for n in range(120):
             self.contact(n, self.a)
-        campaign = self.launch([self.a])
+        campaign = self.launch([self.a], send=False)
         campaign.refresh_from_db()
-        self.assertEqual(campaign.status, Campaign.Status.SENDING)      # the page sends the first 50
-        self.assertEqual(len(self.texts(campaign)), 50)
-        for _ in range(5):                                               # each worker pass sends 25
+        self.assertEqual(len(self.texts(campaign)), 0)                   # the page sends nothing itself
+        for _ in range(6):                                               # each worker pass sends 25
             call_command("run_campaign_worker", once=True)
         campaign.refresh_from_db()
         self.assertEqual((campaign.status, campaign.sent_count), (Campaign.Status.COMPLETED, 120))
@@ -1223,12 +1259,12 @@ class CampaignFlowTests(TestCase):
     def test_cancel_stops_the_rest(self):
         for n in range(80):
             self.contact(n, self.a)
-        campaign = self.launch([self.a])
+        campaign = self.launch([self.a])                                 # one worker pass: 25 go out
         self.client.post(f"/campaigns/{campaign.id}/action/", {"action": "cancel"})
         call_command("run_campaign_worker", once=True)
         campaign.refresh_from_db()
         self.assertEqual(campaign.status, Campaign.Status.CANCELLED)
-        self.assertEqual(len(self.texts(campaign)), 50)
+        self.assertEqual(len(self.texts(campaign)), 25)                  # nothing more after cancelling
 
     def test_overlapping_lists_text_each_person_once(self):
         both = self.contact(1, self.a)
@@ -1248,6 +1284,7 @@ class CampaignFlowTests(TestCase):
         maria.sms_status = Contact.SMSStatus.OPTED_OUT                    # replied STOP to something else meanwhile
         maria.save()
         self.client.post(f"/campaigns/{campaign.id}/action/", {"action": "send_now"})
+        call_command("run_campaign_worker", once=True)
         campaign.refresh_from_db()
         self.assertEqual(self.texts(campaign), [])
         self.assertEqual((campaign.status, campaign.skipped_count), (Campaign.Status.COMPLETED, 3))
@@ -1265,7 +1302,7 @@ class CampaignFlowTests(TestCase):
         sent = []
         with patch("campaigns.ws_broadcast.broadcast_campaign_progress",
                    side_effect=lambda c, recips: sent.append((c.status, recips))):
-            self.launch([self.a])
+            self.launch([self.a])                                        # includes the worker's pass
         self.assertTrue(sent)
         self.assertEqual(sent[-1][0], Campaign.Status.COMPLETED)
 
@@ -1429,6 +1466,7 @@ class EditWaitingCampaignTests(TestCase):
             self.client.post(f"/campaigns/{self.campaign.id}/edit/", {
                 "name": "Waiting v2", "phone_number_id": self.phone.id, "lists": [self.lst.id],
                 "message_template": "Hello again! STOP to opt out.", "ai_mode": "default", "timing": "immediate"})
+            call_command("run_campaign_worker", once=True)
         self.campaign.refresh_from_db()
         self.assertEqual(self.campaign.name, "Waiting v2")
         bodies = set(Message.objects.filter(conversation__organization=self.org).values_list("body", flat=True))
@@ -1492,3 +1530,170 @@ class CampaignTestSendTests(TestCase):
         html = self.client.get("/campaigns/new/").content.decode()
         self.assertIn("openTestSend()", html)
         self.assertIn('id="testSendModal"', html)
+
+
+class CampaignNumbersAddUpTests(TestCase):
+    """Dispatched / delivered / failed come from the recipients, so they can't drift (was 275 dispatched, 307 delivered)."""
+
+    def setUp(self):
+        from campaigns.models import Campaign, CampaignRecipient
+        from messaging.models import PhoneNumber
+        self.org = Organization.objects.create(name="Count Org", slug="count-org")
+        phone = PhoneNumber.objects.create(organization=self.org, e164="+14155550500", is_active=True)
+        self.campaign = Campaign.objects.create(organization=self.org, name="C", phone_number=phone,
+                                                message_template="Hi", status=Campaign.Status.COMPLETED,
+                                                total_recipients=6)
+        S = CampaignRecipient.Status
+        for i, status in enumerate([S.DELIVERED, S.DELIVERED, S.DELIVERED, S.FAILED, S.SENT, S.SKIPPED]):
+            contact = Contact.objects.create(organization=self.org, phone=f"+1415555051{i}")
+            CampaignRecipient.objects.create(campaign=self.campaign, contact=contact, status=status)
+        # what the old running totals ended up as: a stale batch copy and lost +1s
+        type(self.campaign).objects.filter(pk=self.campaign.pk).update(sent_count=2, delivered_count=3, failed_count=0)
+
+    def test_numbers_are_counted_from_the_recipients(self):
+        from campaigns.services import refresh_campaign_counts
+        c = refresh_campaign_counts(self.campaign)
+        self.assertEqual((c.sent_count, c.delivered_count, c.failed_count, c.skipped_count), (5, 3, 1, 1))
+        c.refresh_from_db()
+        self.assertEqual((c.sent_count, c.delivered_count), (5, 3))
+        self.assertLessEqual(c.delivered_count, c.sent_count)
+        self.assertEqual(c.progress_percent, 100)          # finished campaign: the bar is full
+        self.assertEqual(c.delivery_rate, 60)              # 3 of 5, never over 100%
+
+    def test_deleting_its_leads_keeps_the_campaigns_numbers(self):
+        from campaigns.services import refresh_campaign_counts
+        refresh_campaign_counts(self.campaign)
+        Contact.objects.filter(organization=self.org).delete()          # e.g. Delete All on the Leads page
+        c = refresh_campaign_counts(self.campaign)
+        c.refresh_from_db()
+        self.assertEqual((c.sent_count, c.delivered_count, c.failed_count), (5, 3, 1))   # not wiped to 0
+
+    def test_the_campaign_page_and_the_migration_fix_old_numbers(self):
+        import importlib
+
+        from django.apps import apps
+
+        from campaigns.models import Campaign
+        from core.models import User
+        owner = User.objects.create_user(email="o@count.test", password="pw-123456789", organization=self.org,
+                                         role=User.Role.OWNER)
+        importlib.import_module("campaigns.migrations.0011_recount_campaign_numbers").recount(apps, None)
+        self.assertEqual(Campaign.objects.get(pk=self.campaign.pk).sent_count, 5)
+        Campaign.objects.filter(pk=self.campaign.pk).update(sent_count=2)
+        self.client.force_login(owner)
+        page = self.client.get(f"/campaigns/{self.campaign.id}/")
+        self.assertEqual(page.context["campaign"].sent_count, 5)
+
+
+class WhyTextsFailedTests(TestCase):
+    """A failed campaign text says why, in plain words, from the carrier's error code."""
+
+    def test_codes_become_plain_reasons(self):
+        from messaging.sms_errors import explain_failure
+        self.assertEqual(explain_failure("30007")[0], "Carrier filtered it as spam")
+        self.assertEqual(explain_failure("30006")[0], "Landline or can't receive texts")
+        self.assertEqual(explain_failure("", "Twilio error 30005: unknown handset")[0], "Number doesn't exist")
+        self.assertEqual(explain_failure("39999")[0], "Carrier error 39999")
+        self.assertEqual(explain_failure("", "{'non_field_errors': ['Marketing campaigns require active opt-in consent.']}")[0],
+                         "Marketing campaigns require active opt-in consent.")
+        self.assertEqual(explain_failure()[0], "Carrier didn't say why")
+
+    def test_failed_tab_shows_each_reason_and_a_summary(self):
+        from campaigns.models import Campaign, CampaignRecipient
+        from messaging.models import Conversation, Message, PhoneNumber
+        org = Organization.objects.create(name="Fail Org", slug="fail-org")
+        owner = User.objects.create_user(email="o@fail.test", password="pw-123456789", organization=org,
+                                         role=User.Role.OWNER)
+        phone = PhoneNumber.objects.create(organization=org, e164="+14155550600", is_active=True)
+        camp = Campaign.objects.create(organization=org, name="F", phone_number=phone, message_template="Hi",
+                                       status=Campaign.Status.COMPLETED, total_recipients=3)
+        for i, code in enumerate(["30007", "30007", "30006"]):
+            c = Contact.objects.create(organization=org, phone=f"+1415555061{i}", first_name=f"L{i}")
+            conv = Conversation.objects.create(organization=org, contact=c, phone_number=phone)
+            msg = Message.objects.create(conversation=conv, organization=org, direction="outbound", body="Hi",
+                                         sender_type="campaign", status="undelivered", error_code=code)
+            CampaignRecipient.objects.create(campaign=camp, contact=c, message=msg, status="failed", error_message=code)
+        self.client.force_login(owner)
+        page = self.client.get(f"/campaigns/{camp.id}/?status=failed").content.decode()
+        self.assertIn("Delivery rate", page)
+        self.assertNotIn("Carrier Confirmation Rate", page)
+        self.assertIn("Why they failed", page)
+        self.assertRegex(page, r"<strong class=\"text-rose-700\">2</strong> Carrier filtered it as spam")
+        self.assertIn("Landline or can&#x27;t receive texts", page)
+        self.assertNotIn("Why they failed", self.client.get(f"/campaigns/{camp.id}/").content.decode())
+        csv_text = self.client.get(f"/campaigns/{camp.id}/export/").content.decode()
+        self.assertIn("Carrier filtered it as spam: The carrier blocked", csv_text)
+
+
+class LaunchEfficiencyTests(TestCase):
+    """Launching: only the worker sends; one Twilio client is reused; the audience builds in a few queries."""
+
+    def test_send_now_leaves_the_sending_to_the_worker(self):
+        from messaging.models import PhoneNumber
+        org = Organization.objects.create(name="Eff Org", slug="eff-org")
+        owner = User.objects.create_user(email="o@eff.test", password="pw-123456789", organization=org,
+                                         role=User.Role.OWNER)
+        phone = PhoneNumber.objects.create(organization=org, e164="+14155550400", is_active=True)
+        lst = ContactList.objects.create(organization=org, name="L")
+        lst.contacts.add(Contact.objects.create(organization=org, phone="+14155550401", first_name="A",
+                                                sms_status=Contact.SMSStatus.OPTED_IN))
+        camp = Campaign.objects.create(organization=org, name="E", phone_number=phone, message_template="Hi",
+                                       status=Campaign.Status.DRAFT)
+        camp.lists.add(lst)
+        self.client.force_login(owner)
+        with patch("campaigns.services.can_text_now", return_value=True), \
+                patch("campaigns.services.process_campaign_batch") as page_send:
+            self.client.post(f"/campaigns/{camp.id}/action/", {"action": "send_now"})
+        page_send.assert_not_called()                          # the page never sends (it hung and overlapped)
+        camp.refresh_from_db()
+        self.assertEqual(camp.status, Campaign.Status.SENDING)
+        self.assertEqual(Message.objects.filter(organization=org).count(), 0)
+        with patch("campaigns.services.can_text_now", return_value=True):
+            call_command("run_campaign_worker", once=True)
+        self.assertEqual(Message.objects.filter(organization=org).count(), 1)
+
+    def test_one_twilio_client_is_reused(self):
+        from messaging.providers.twilio_provider import TwilioProvider
+        first = TwilioProvider("AC" + "1" * 32, "token-one")._get_client()
+        again = TwilioProvider("AC" + "1" * 32, "token-one")._get_client()
+        other = TwilioProvider("AC" + "2" * 32, "token-two")._get_client()
+        self.assertIs(first, again)                            # same connection to Twilio, text after text
+        self.assertIsNot(first, other)                         # new credentials: a new client
+
+    def test_env_file_is_read_only_when_it_changes(self):
+        import os
+        import tempfile
+
+        from messaging.providers import base
+        with tempfile.NamedTemporaryFile("w", suffix=".env", delete=False) as f:
+            f.write("SPARK_TEST_ENV_VALUE=one\n")
+        try:
+            with patch("environ.Env.read_env") as read:
+                base.refresh_env_if_changed(f.name)
+                base.refresh_env_if_changed(f.name)
+                self.assertEqual(read.call_count, 1)           # unchanged file: not read again
+                os.utime(f.name, (1, 1))
+                base.refresh_env_if_changed(f.name)
+                self.assertEqual(read.call_count, 2)           # changed: read again
+        finally:
+            os.unlink(f.name)
+
+    def test_building_the_audience_doesnt_query_per_lead(self):
+        from django.db import connection
+        from django.test.utils import CaptureQueriesContext
+
+        from campaigns.services import build_campaign_recipients
+        from messaging.models import PhoneNumber
+        org = Organization.objects.create(name="Q Org", slug="q-org")
+        phone = PhoneNumber.objects.create(organization=org, e164="+14155550450", is_active=True)
+        lst = ContactList.objects.create(organization=org, name="L")
+        lst.contacts.add(*Contact.objects.bulk_create([
+            Contact(organization=org, phone=f"+141555504{i:02d}", first_name=f"L{i}", sms_status="opted_in")
+            for i in range(60)]))
+        camp = Campaign.objects.create(organization=org, name="Q", phone_number=phone,
+                                       message_template="Hi {{ first_name }} from {{ business_name }}")
+        camp.lists.add(lst)
+        with CaptureQueriesContext(connection) as q:
+            total, eligible = build_campaign_recipients(camp)
+        self.assertEqual((total, eligible), (60, 60))
+        self.assertLess(len(q), 20)                            # was one query per lead

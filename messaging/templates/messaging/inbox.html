@@ -77,8 +77,8 @@
         <button type="button" onclick="switchStatusTab('open')" id="tab-btn-open" class="flex-auto min-w-0 truncate text-center py-1.5 px-2 rounded-lg text-[11px] font-semibold transition cursor-pointer {% if status_filter == 'open' %}bg-slate-900 text-white shadow-2xs{% else %}bg-white border border-gray-200 text-gray-600 hover:text-gray-900 hover:bg-gray-100{% endif %}">
           Open (<span id="tab-count-open">{{ counts.open }}</span>)
         </button>
-        <button type="button" onclick="switchStatusTab('needs_human')" id="tab-btn-needs_human" class="flex-auto min-w-0 truncate text-center py-1.5 px-2 rounded-lg text-[11px] font-semibold transition cursor-pointer {% if status_filter == 'needs_human' %}bg-amber-600 text-white shadow-2xs{% else %}bg-white border border-gray-200 text-gray-600 hover:text-gray-900 hover:bg-gray-100{% endif %}" title="Needs Human Attention ({{ counts.needs_human }})">
-          Needs Human (<span id="tab-count-needs_human">{{ counts.needs_human }}</span>)
+        <button type="button" onclick="switchStatusTab('needs_human')" id="tab-btn-needs_human" class="flex-auto min-w-0 truncate text-center py-1.5 px-2 rounded-lg text-[11px] font-semibold transition cursor-pointer {% if status_filter == 'needs_human' %}bg-amber-600 text-white shadow-2xs{% else %}bg-white border border-gray-200 text-gray-600 hover:text-gray-900 hover:bg-gray-100{% endif %}" title="Needs Agent Attention ({{ counts.needs_human }})">
+          Needs Agent (<span id="tab-count-needs_human">{{ counts.needs_human }}</span>)
         </button>
         <button type="button" onclick="switchStatusTab('closed')" id="tab-btn-closed" class="flex-auto min-w-0 truncate text-center py-1.5 px-2 rounded-lg text-[11px] font-semibold transition cursor-pointer {% if status_filter == 'closed' %}bg-slate-900 text-white shadow-2xs{% else %}bg-white border border-gray-200 text-gray-600 hover:text-gray-900 hover:bg-gray-100{% endif %}">
           Closed (<span id="tab-count-closed">{{ counts.closed }}</span>)
@@ -1594,7 +1594,7 @@
         const appliedStatus = data.new_status || newStatus;
         handleConversationStatusTransition(convId, appliedStatus, data.counts);
         if (typeof window.showAppToast === "function") {
-          const labels = { open: "Open", needs_human: "Needs Human", closed: "Closed" };
+          const labels = { open: "Open", needs_human: "Needs Agent", closed: "Closed" };
           window.showAppToast(`Moved to ${labels[appliedStatus] || appliedStatus}.`, "success", 2500);
         }
       }
@@ -1663,7 +1663,7 @@
     }
     if (document.hidden || !document.hasFocus()) {
       if (typeof window.startTitleFlashing === "function") {
-        window.startTitleFlashing("🔔 (1) Needs Human Attention! — SparkText");
+        window.startTitleFlashing("🔔 (1) Needs Agent Attention! — SparkText");
       }
     }
   }
@@ -1982,11 +1982,11 @@
           const isTabBackground = document.hidden || !document.hasFocus();
           if (isTabBackground) {
             if (typeof window.startTitleFlashing === "function") {
-              window.startTitleFlashing("🔔 (1) Needs Human Attention! — SparkText");
+              window.startTitleFlashing("🔔 (1) Needs Agent Attention! — SparkText");
             }
             if (typeof window.showDesktopNotification === "function") {
               window.showDesktopNotification({
-                title: "Needs Human Attention",
+                title: "Needs Agent Attention",
                 body: `${contactName}: ${m.body || "Customer requires human agent assistance."}`,
                 conversation_id: currentConvId,
                 direct_url: `/inbox/${currentConvId}/`,
@@ -2886,7 +2886,7 @@
     });
     const needsHumanBtn = document.getElementById("tab-btn-needs_human");
     if (needsHumanBtn && counts.needs_human !== undefined) {
-      needsHumanBtn.setAttribute("title", `Needs Human Attention (${counts.needs_human})`);
+      needsHumanBtn.setAttribute("title", `Needs Agent Attention (${counts.needs_human})`);
     }
   }
 
@@ -2900,7 +2900,7 @@
       return;
     }
     if (existingEmpty) return;
-    const statusLabelMap = { open: "open", needs_human: "needs human", closed: "closed" };
+    const statusLabelMap = { open: "open", needs_human: "needs agent", closed: "closed" };
     const statusLabel = statusLabelMap[currentStatusFilter] || currentStatusFilter || "matching";
     const emptyEl = document.createElement("div");
     emptyEl.id = "inbox-dynamic-empty-msg";

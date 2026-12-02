@@ -22,7 +22,7 @@
 </a>
 {% endblock %}
 {% block header_title %}<span id="listTitle">{{ cl.name }}</span>{% endblock %}
-{% block header_subtitle %}{{ counts.total }} member{{ counts.total|pluralize }} · created {{ cl.created_at|date:"M d, Y" }}{% endblock %}
+{% block header_subtitle %}{{ counts.total }} member{{ counts.total|pluralize }} · created {{ cl.created_at|date:"M d, Y · g:i A" }}{% endblock %}
 
 {% block header_actions %}
 <div class="flex items-center flex-wrap gap-2">

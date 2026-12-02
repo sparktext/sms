@@ -6,9 +6,11 @@ from twilio.base.exceptions import TwilioRestException
 from twilio.request_validator import RequestValidator
 from twilio.rest import Client
 
-from .base import BaseSMSProvider, ProviderResult
+from .base import BaseSMSProvider, ProviderResult, refresh_env_if_changed
 
 logger = logging.getLogger(__name__)
+
+_CLIENTS: dict = {}
 
 
 class TwilioProvider(BaseSMSProvider):
@@ -40,7 +42,7 @@ class TwilioProvider(BaseSMSProvider):
             env_file = Path(settings.BASE_DIR) / ".env"
             if env_file.exists():
                 env = environ.Env()
-                environ.Env.read_env(env_file, overwrite=True)
+                refresh_env_if_changed(env_file)      # only when .env changed
                 sid = env("TWILIO_ACCOUNT_SID", default=sid)
                 token = env("TWILIO_AUTH_TOKEN", default=token)
         except Exception as exc:
@@ -62,8 +64,15 @@ class TwilioProvider(BaseSMSProvider):
         sid, token = self._resolve_credentials()
         if not sid or not token:
             raise ValueError("Twilio credentials not configured (TWILIO_ACCOUNT_SID / TWILIO_AUTH_TOKEN).")
-        logger.info("Twilio client initialized with Account SID: %s...", sid[:8] if sid else "None")
-        return Client(sid, token)
+        # One client per set of credentials, reused: it keeps its connection to Twilio open instead of a new
+        # connection (and handshake) for every text. New credentials get a new client.
+        client = _CLIENTS.get((sid, token))
+        if client is None:
+            logger.info("Twilio client initialized with Account SID: %s...", sid[:8] if sid else "None")
+            client = Client(sid, token)
+            _CLIENTS.clear()
+            _CLIENTS[(sid, token)] = client
+        return client
 
     def send_sms(
         self,

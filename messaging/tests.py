@@ -380,10 +380,14 @@ class MessagingTests(TestCase):
         res_view_a = self.client.get(f"/inbox/{conv_a.id}/")
         self.assertEqual(res_view_a.status_code, 200)
 
-        # User B cannot view Conversation A
+        # User B cannot view Conversation A: sent to their own Inbox, exactly like a deleted chat (so it doesn't
+        # even tell them the chat exists), and nothing of it shows
         self.client.force_login(self.user_b)
         res_view = self.client.get(f"/inbox/{conv_a.id}/")
-        self.assertEqual(res_view.status_code, 404)
+        self.assertRedirects(res_view, "/inbox/", fetch_redirect_response=False)
+        inbox_b = self.client.get("/inbox/").content.decode()
+        self.assertNotIn(contact_a.phone, inbox_b)
+        self.assertEqual(self.client.get(f"/inbox/{conv_a.id}/", HTTP_X_REQUESTED_WITH="XMLHttpRequest").status_code, 404)
 
         # User B cannot send message in Conversation A
         with self.assertRaises(PermissionDenied):
@@ -1051,7 +1055,7 @@ class MessagingTests(TestCase):
         conv_1.refresh_from_db()
         self.assertEqual(conv_1.unread_count, 0)
 
-        # Switch conv_1 Open -> Needs Human returns live counts for tabs
+        # Switch conv_1 Open -> Needs Agent returns live counts for tabs
         to_human_res = self.client.post(
             f"/inbox/{conv_1.id}/status/",
             {"status": "needs_human"},
@@ -1067,7 +1071,7 @@ class MessagingTests(TestCase):
             },
         )
 
-        # Resume AI re-enables AI model without altering Needs Human status
+        # Resume AI re-enables AI model without altering Needs Agent status
         conv_1.refresh_from_db()
         conv_1.ai_mode = Conversation.AIMode.OFF
         conv_1.save(update_fields=["ai_mode"])
@@ -1117,7 +1121,7 @@ class MessagingTests(TestCase):
         dash_res = self.client.get("/dashboard/")
         self.assertEqual(dash_res.status_code, 200)
         self.assertContains(dash_res, 'href="/inbox/?status=needs_human"')
-        self.assertContains(dash_res, 'href="/contacts/?status=opted_out"')
+        self.assertContains(dash_res, 'href="/compliance/opt-outs/"')
         self.assertContains(dash_res, 'href="/inbox/?assigned=replied"')
 
         settings_res = self.client.get("/ai-assistant/")
@@ -1254,7 +1258,7 @@ class MessagingTests(TestCase):
             # Must attach needs_human alert toast
             self.assertIsNotNone(event_data2.get("toast"))
             self.assertEqual(event_data2["toast"]["type"], "needs_human")
-            self.assertEqual(event_data2["toast"]["title"], "Needs Human Attention")
+            self.assertEqual(event_data2["toast"]["title"], "Needs Agent Attention")
             self.assertEqual(event_data2["toast"]["conversation_id"], conv.id)
             self.assertIsNone(event_data2["toast"]["assigned_to_id"])
 
@@ -1601,3 +1605,71 @@ class DashboardLeadReachTests(TestCase):
         self.client.force_login(self.owner)
         page = self.client.get("/dashboard/")
         self.assertContains(page, "No leads texted yet today")
+
+
+class DeletedChatNotificationTests(TestCase):
+    """A notification for a lead that was deleted: the bell drops it, and an old link lands on the Inbox, not a 404."""
+
+    def setUp(self):
+        from core.models import User
+        self.org = Organization.objects.create(name="Gone Org", slug="gone-org")
+        self.user = User.objects.create_user(email="owner@gone.test", password="pw-123456789", organization=self.org,
+                                             role=User.Role.OWNER)
+        self.phone = PhoneNumber.objects.create(organization=self.org, e164="+14155550700", is_active=True)
+        self.lead = Contact.objects.create(organization=self.org, phone="+14155550701", first_name="Gone")
+        self.conv = Conversation.objects.create(organization=self.org, contact=self.lead, phone_number=self.phone)
+        self.client.force_login(self.user)
+
+    def test_old_link_goes_to_the_inbox(self):
+        cid = self.conv.id
+        self.lead.delete()
+        r = self.client.get(f"/inbox/{cid}/")
+        self.assertRedirects(r, "/inbox/", fetch_redirect_response=False)
+        page = self.client.get("/inbox/").content.decode()
+        self.assertIn("That chat was deleted", page)
+
+    def test_bell_learns_which_chats_still_exist(self):
+        other = Organization.objects.create(name="Else", slug="else-gone")
+        other_phone = PhoneNumber.objects.create(organization=other, e164="+14155550702", is_active=True)
+        theirs = Conversation.objects.create(organization=other, phone_number=other_phone,
+                                             contact=Contact.objects.create(organization=other, phone="+14155550703"))
+        live = self.conv.id
+        gone = live + 1000
+        r = self.client.get(f"/inbox/existing/?ids={live},{gone},{theirs.id},abc")
+        self.assertEqual(r.json()["existing"], [live])
+
+
+class LiveDashboardTests(TestCase):
+    """The dashboard refreshes itself over the socket: changes it shows are announced, and it can swap its parts."""
+
+    def setUp(self):
+        self.org = Organization.objects.create(name="Dash Org", slug="dash-org")
+        self.owner = User.objects.create_user(email="o@dash.test", password="pw-123456789", organization=self.org,
+                                              role=User.Role.OWNER)
+
+    def test_page_marks_its_live_parts_and_counts_the_opt_out_list(self):
+        from compliance.models import OptOut
+        OptOut.objects.create(organization=self.org, phone="+14155550901", source="keyword",
+                              opted_out_at=timezone.now())
+        self.client.force_login(self.owner)
+        html = self.client.get("/dashboard/").content.decode()
+        self.assertIn('data-live="metrics"', html)
+        self.assertIn('data-live="main"', html)
+        self.assertIn("dashboard_refresh", html)
+        self.assertEqual(self.client.get("/dashboard/").context["stats"]["opt_outs"], 1)   # list, not just leads
+
+    def test_opt_outs_and_availability_tell_open_dashboards(self):
+        from compliance.services import record_consent
+        sent = []
+        lead = Contact.objects.create(organization=self.org, phone="+14155550902")
+        with patch("messaging.ws_broadcast.broadcast_inbox_event", side_effect=lambda org_id, p: sent.append(p)), \
+                self.captureOnCommitCallbacks(execute=True):
+            record_consent(lead, ConsentEvent.EventType.OPT_OUT, ConsentEvent.Source.KEYWORD, "STOP")
+        self.assertIn({"event": "dashboard_refresh"}, sent)
+        sent.clear()
+        self.client.force_login(self.owner)
+        with patch("messaging.ws_broadcast.broadcast_inbox_event", side_effect=lambda org_id, p: sent.append(p)), \
+                self.captureOnCommitCallbacks(execute=True):
+            self.client.post("/settings/availability/toggle/", {"is_available": "false"},
+                             HTTP_X_REQUESTED_WITH="XMLHttpRequest")
+        self.assertIn({"event": "dashboard_refresh"}, sent)

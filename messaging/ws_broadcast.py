@@ -213,3 +213,19 @@ async def async_broadcast_user_event(user_id: int, payload: dict[str, Any]) -> N
         )
 
 
+
+
+def broadcast_dashboard_refresh(org_id) -> None:
+    """Tell open dashboards something they show changed (an opt-out, availability, leads deleted): they re-fetch.
+    Sent after the change is saved, so the dashboard reads the new numbers."""
+    if not org_id:
+        return
+    from django.db import transaction
+
+    def _send():
+        try:
+            broadcast_inbox_event(org_id, {"event": "dashboard_refresh"})
+        except Exception as exc:
+            logger.warning("Dashboard refresh broadcast failed for org %s: %s", org_id, exc)
+
+    transaction.on_commit(_send)

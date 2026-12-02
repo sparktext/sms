@@ -204,7 +204,7 @@ def _trigger_handoff(
                     "nav_unread_count": total_unread,
                     "counts": get_org_status_counts(conversation.organization_id),
                     "toast": {
-                        "title": "Needs Human Attention",
+                        "title": "Needs Agent Attention",
                         "body": f"{contact_name}: {display_reason}",
                         "conversation_id": conversation.id,
                         "type": "needs_human",

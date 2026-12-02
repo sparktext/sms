@@ -181,6 +181,11 @@ def _validate_contact_attributes(data: dict[str, Any]) -> None:
             raise ValidationError({"source": _("Source cannot exceed 100 characters.")})
 
 
+def _on_opt_out_list(organization, phone: str) -> bool:
+    from compliance.models import OptOut
+    return OptOut.objects.filter(organization=organization, phone=phone).exists()
+
+
 def save_contact(
     organization,
     data: dict[str, Any],
@@ -230,7 +235,9 @@ def save_contact(
                 "source": resolved_source,
                 "custom_fields": custom_fields,
                 "external_ids": external_ids,
-                "sms_status": Contact.SMSStatus.UNKNOWN,
+                # a number on the opt-out list comes back opted out (its STOP outlives the deleted lead)
+                "sms_status": (Contact.SMSStatus.OPTED_OUT if _on_opt_out_list(organization, normalized_phone)
+                               else Contact.SMSStatus.UNKNOWN),
             },
         )
 
@@ -823,6 +830,7 @@ def import_contacts_csv(
     processed_contacts: list[Contact] = []
     dnc_headers = dnc_columns(headers)
     dnc_opted_out = 0
+    opt_out_list_count = 0
 
     # Process in transactional batches
     for i in range(0, len(rows), batch_size):
@@ -912,6 +920,8 @@ def import_contacts_csv(
                         )
                         if created:
                             created_count += 1
+                            if contact.sms_status == Contact.SMSStatus.OPTED_OUT:
+                                opt_out_list_count += 1        # on the opt-out list: came back opted out
                         else:
                             updated_count += 1
                         processed_contacts.append(contact)
@@ -983,6 +993,7 @@ def import_contacts_csv(
         "errors": errors,
         "warning": warning,
         "dnc_opted_out": dnc_opted_out,
+        "opt_out_list": opt_out_list_count,
         "dnc_columns": dnc_headers,
     }
 

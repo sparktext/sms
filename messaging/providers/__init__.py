@@ -17,6 +17,7 @@ def get_sms_provider() -> BaseSMSProvider:
         return FakeProvider()
 
     # Single source of truth for "are we under test?" (works for manage.py test AND pytest)
+    from .base import refresh_env_if_changed
     is_testing = getattr(settings, "TESTING", False)
     if not is_testing:
         try:
@@ -26,7 +27,7 @@ def get_sms_provider() -> BaseSMSProvider:
             env_file = Path(settings.BASE_DIR) / ".env"
             if env_file.exists():
                 env = environ.Env()
-                environ.Env.read_env(env_file, overwrite=True)
+                refresh_env_if_changed(env_file)      # only when .env changed
                 provider_name = env("MESSAGING_PROVIDER", default=provider_name or "twilio").lower()
         except Exception:
             pass

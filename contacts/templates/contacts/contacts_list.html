@@ -204,7 +204,7 @@
   </button>
   {% endif %}
   <div class="h-4 w-px bg-slate-700"></div>
-  <button type="button" onclick="executeBulkAction('delete')" class="px-3 py-1.5 text-xs font-semibold text-rose-400 hover:text-rose-300 hover:bg-rose-950/40 rounded-lg cursor-pointer transition">
+  <button type="button" id="bulkDeleteBtn" onclick="executeBulkAction('delete')" class="px-3 py-1.5 text-xs font-semibold text-rose-400 hover:text-rose-300 hover:bg-rose-950/40 rounded-lg cursor-pointer transition">
     Delete Selected
   </button>
   <button type="button" onclick="deselectAll()" class="text-xs text-slate-400 hover:text-white cursor-pointer ml-1" title="Deselect all">
@@ -479,9 +479,20 @@
     return Array.from(document.querySelectorAll('.contact-checkbox:checked')).map(cb => cb.value);
   }
 
+  // "Select all N leads": the bulk actions then act on every lead matching the filters, on every page
+  let allMatchingSelected = false;
+  function matchingTotal() {
+    return parseInt(document.getElementById('selectAllBanner')?.getAttribute('data-total') || '0', 10);
+  }
+  function selectAllMatching(on) {
+    allMatchingSelected = !!on;
+    updateBulkBar();
+  }
+
   function toggleSelectAll(masterCb) {
     const checkboxes = document.querySelectorAll('.contact-checkbox');
     checkboxes.forEach(cb => { cb.checked = masterCb.checked; });
+    allMatchingSelected = false;
     updateBulkBar();
   }
 
@@ -489,14 +500,30 @@
     const master = document.getElementById('selectAllCheckbox');
     if (master) master.checked = false;
     document.querySelectorAll('.contact-checkbox').forEach(cb => { cb.checked = false; });
+    allMatchingSelected = false;
     updateBulkBar();
   }
 
   function updateBulkBar() {
     const selected = getSelectedContactIds();
+    const boxes = document.querySelectorAll('.contact-checkbox');
+    const wholePage = boxes.length > 0 && selected.length === boxes.length;
+    if (!wholePage) allMatchingSelected = false;            // unticking one lead goes back to just the ticked ones
+    const master = document.getElementById('selectAllCheckbox');
+    if (master) master.checked = wholePage;
+
+    const banner = document.getElementById('selectAllBanner');
+    if (banner) {
+      banner.classList.toggle('hidden', !wholePage);
+      document.getElementById('selectAllBannerPage')?.classList.toggle('hidden', allMatchingSelected);
+      document.getElementById('selectAllBannerAll')?.classList.toggle('hidden', !allMatchingSelected);
+    }
+
     const bar = document.getElementById('bulkActionBar');
     const counter = document.getElementById('selectedCount');
-    if (counter) counter.innerText = selected.length;
+    if (counter) counter.innerText = allMatchingSelected ? matchingTotal() : selected.length;
+    const delBtn = document.getElementById('bulkDeleteBtn');
+    if (delBtn) delBtn.textContent = allMatchingSelected ? 'Delete All' : 'Delete Selected';
 
     if (selected.length > 0) {
       bar.classList.remove('hidden');
@@ -508,6 +535,8 @@
   async function executeBulkAction(action, forcedListId, forcedListName) {
     const selected = getSelectedContactIds();
     if (selected.length === 0) return;
+    const everyone = allMatchingSelected;
+    const howMany = everyone ? matchingTotal() : selected.length;
 
     const listSelect = document.getElementById('bulkListSelect');
     const listId = forcedListId || (listSelect ? listSelect.value : '');
@@ -521,14 +550,19 @@
       const listName = forcedListName || (listSelect ? listSelect.options[listSelect.selectedIndex].text : "the list");
       const ok = await window.showAppConfirm({
         title: "Remove from List",
-        message: `Remove ${selected.length} lead(s) from "${listName}"? They stay in your leads; only their place in this list is removed.`,
+        message: `Remove ${howMany} lead(s) from "${listName}"? They stay in your leads; only their place in this list is removed.`,
         confirmText: "Remove",
       });
       if (!ok) return;
     }
 
     if (action === 'delete') {
-      const confirmed = await window.showAppConfirm({
+      const confirmed = await window.showAppConfirm(everyone ? {
+        title: `Delete all ${howMany} leads`,
+        message: `Permanently delete all ${howMany} leads${hasActiveFilters() ? " matching these filters" : ""}, with their chats and history? `
+               + `Numbers that texted STOP stay on your opt-out list, so they're never texted again. This cannot be undone.`,
+        confirmText: `Delete ${howMany} leads`,
+      } : {
         title: "Delete Selected Leads",
         message: `Are you sure you want to permanently delete these ${selected.length} lead(s)? This cannot be undone.`,
         confirmText: "Delete Leads",
@@ -539,7 +573,18 @@
     const formData = new FormData();
     formData.append('action', action);
     formData.append('list_id', listId);
-    selected.forEach(id => formData.append('contact_ids', id));
+    if (everyone) {
+      // the server works out "everyone matching" from the same filters the page shows
+      formData.append('select_all', '1');
+      const q = (document.getElementById('contactsSearchInput')?.value || '').trim();
+      const st = (document.getElementById('contactsStatusFilter')?.value || '').trim();
+      const ls = (document.getElementById('contactsListFilter')?.value || '').trim();
+      if (q) formData.append('q', q);
+      if (st) formData.append('status', st);
+      if (ls) formData.append('list', ls);
+    } else {
+      selected.forEach(id => formData.append('contact_ids', id));
+    }
 
     try {
       const resp = await fetch("{% url 'contacts:bulk_action' %}", {
@@ -552,13 +597,23 @@
       });
       const data = await resp.json();
       if (resp.ok && data.status === 'success') {
-        window.location.reload();
+        if (everyone) {
+          window.showAppToast(data.message || "Done.", "success");
+          setTimeout(() => window.location.reload(), 1500);
+        } else {
+          window.location.reload();
+        }
       } else {
         window.showAppToast(data.message || "Bulk action failed.", "error");
       }
     } catch (err) {
       window.showAppToast("Network error: " + err.message, "error");
     }
+  }
+
+  function hasActiveFilters() {
+    return ['contactsSearchInput', 'contactsStatusFilter', 'contactsListFilter']
+      .some(id => (document.getElementById(id)?.value || '').trim());
   }
 
   async function deleteContactRow(contactId, phone) {

@@ -151,7 +151,7 @@
             {% if active_conv.handoff_reason %}
             <div class="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-950 text-xs space-y-1">
               <div class="font-bold text-[11px] flex items-center gap-1 text-amber-800">
-                <span>⚠️</span> Needs Human Attention
+                <span>⚠️</span> Needs Agent Attention
               </div>
               <p class="text-[11px] text-amber-900 leading-relaxed">{{ active_conv.handoff_reason }}</p>
             </div>
@@ -406,7 +406,7 @@
               title="Update conversation status"
             >
               <option value="open" {% if active_conv.status == "open" %}selected{% endif %}>🟢 Open</option>
-              <option value="needs_human" {% if active_conv.status == "needs_human" %}selected{% endif %}>🟡 Needs Human</option>
+              <option value="needs_human" {% if active_conv.status == "needs_human" %}selected{% endif %}>🟡 Needs Agent</option>
               <option value="closed" {% if active_conv.status == "closed" %}selected{% endif %}>⚪ Closed</option>
             </select>
             <button type="button" onclick="openScheduleCall({conversationId: {{ active_conv.id }}, contactId: {{ contact.id }}})" title="Book a call with this lead"

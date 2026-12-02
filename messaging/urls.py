@@ -16,6 +16,7 @@ urlpatterns = [
     path("inbox/contacts-search/", views.search_inbox_contacts, name="search_contacts"),
     path("inbox/live-feed/", views.inbox_live_feed, name="inbox_live_feed"),
     path("inbox/new/", views.start_new_chat, name="start_new_chat"),
+    path("inbox/existing/", views.existing_conversations, name="existing_conversations"),
     path("inbox/<int:conversation_id>/", views.conversation_detail, name="conversation_detail"),
     path("inbox/<int:conversation_id>/read/", views.mark_conversation_read, name="mark_read"),
     path("inbox/<int:conversation_id>/unread/", views.mark_conversation_unread, name="mark_unread"),

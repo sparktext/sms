@@ -7,7 +7,7 @@ from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db.models import Count, OuterRef, Q, Subquery, Sum
-from django.http import HttpResponse, JsonResponse
+from django.http import Http404, HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.utils import timezone
@@ -293,6 +293,11 @@ def _lead_reach(org, since):
     return leads_texted, leads_replied
 
 
+def _opt_out_list_count(org) -> int:
+    from compliance.models import OptOut
+    return OptOut.objects.filter(organization=org).count() if org else 0
+
+
 @login_required
 def dashboard(request):
     org = request.user.organization
@@ -309,7 +314,8 @@ def dashboard(request):
         "sent_today": Message.objects.filter(organization=org, direction=Message.Direction.OUTBOUND, created_at__gte=today_start).count() if org else 0,
         "replies": Message.objects.filter(organization=org, direction=Message.Direction.INBOUND, created_at__gte=today_start).count() if org else 0,
         "needs_human": Conversation.objects.filter(organization=org, status=Conversation.Status.NEEDS_HUMAN).count() if org else 0,
-        "opt_outs": Contact.objects.filter(organization=org, sms_status=Contact.SMSStatus.OPTED_OUT).count() if org else 0,
+        # the opt-out list (it outlives deleted leads), like the Compliance page
+        "opt_outs": _opt_out_list_count(org),
     }
     # Leads, not messages: how many leads we texted today and how many of them replied
     leads_texted, leads_replied = _lead_reach(org, today_start)
@@ -619,11 +625,14 @@ def conversation_detail(request, conversation_id):
     if not org:
         raise PermissionDenied("User is not associated with an organization.")
 
-    conversation = get_object_or_404(
-        Conversation.objects.select_related("contact", "phone_number", "assigned_to"),
-        id=conversation_id,
-        organization=org,
-    )
+    conversation = (Conversation.objects.select_related("contact", "phone_number", "assigned_to")
+                    .filter(id=conversation_id, organization=org).first())
+    if conversation is None:
+        # Usually an old notification for a lead that was deleted: back to the Inbox with a note, not a 404 page
+        if _is_ajax_request(request):
+            raise Http404("That chat was deleted.")
+        messages.info(request, "That chat was deleted (its lead is gone).")
+        return redirect("messaging:inbox")
 
     # Mark conversation as read on open
     total_unread = _mark_conversation_read(conversation, org)
@@ -1121,6 +1130,10 @@ def start_new_chat(request):
 
     if contact_id:
         contact = get_object_or_404(Contact, id=contact_id, organization=org)
+        if consent and contact.sms_status == Contact.SMSStatus.OPTED_OUT:
+            # They texted STOP: a tick here can't opt them back in (only their own START can)
+            from compliance.services import OPTED_OUT_MESSAGE
+            return JsonResponse({"status": "error", "message": str(OPTED_OUT_MESSAGE)}, status=400)
         if consent and contact.sms_status != Contact.SMSStatus.OPTED_IN:
             from compliance.models import ConsentEvent
             from compliance.services import record_consent
@@ -1159,7 +1172,8 @@ def start_new_chat(request):
                     proof_text=f"Direct consent registered via Inbox New Chat (Source: {source})",
                 )
         except ValidationError as exc:
-            msg = exc.message_dict.get("non_field_errors", [str(exc)])[0] if hasattr(exc, "message_dict") else str(exc)
+            msg = (exc.message_dict.get("non_field_errors", [str(exc)])[0] if hasattr(exc, "error_dict")
+                   else " ".join(str(m) for m in exc.messages))
             return JsonResponse({"status": "error", "message": str(msg)}, status=400)
     else:
         return JsonResponse({"status": "error", "message": "Please enter a phone number or select a lead."}, status=400)
@@ -1187,6 +1201,15 @@ def start_new_chat(request):
 
     return redirect("messaging:conversation_detail", conversation_id=conversation.id)
 
+
+
+@login_required
+def existing_conversations(request):
+    """Which of these chat ids still exist: the notification bell drops entries for chats whose lead was deleted."""
+    org = request.user.organization
+    ids = [int(x) for x in request.GET.get("ids", "").split(",") if x.strip().isdigit()][:100]
+    found = list(Conversation.objects.filter(organization=org, id__in=ids).values_list("id", flat=True)) if org else []
+    return JsonResponse({"existing": found})
 
 
 @login_required

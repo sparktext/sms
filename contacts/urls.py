@@ -24,6 +24,7 @@ urlpatterns = [
     # Contact Lists Management
     path("contacts/lists/", views.lists_index, name="lists"),
     path("contacts/lists/new/", views.create_list, name="create_list"),
+    path("contacts/lists/bulk-delete/", views.bulk_delete_lists, name="bulk_delete_lists"),
     path("contacts/lists/<int:list_id>/", views.list_detail, name="list_detail"),
     path("contacts/lists/<int:list_id>/edit/", views.edit_list, name="edit_list"),
     path("contacts/lists/<int:list_id>/delete/", views.delete_list, name="delete_list"),
@@ -35,6 +36,7 @@ urlpatterns = [
     path("contacts/fields/new/", views.create_field, name="create_field"),
     path("contacts/fields/<int:field_id>/edit/", views.edit_field, name="edit_field"),
     path("contacts/fields/<int:field_id>/delete/", views.delete_field, name="delete_field"),
+    path("contacts/fields/bulk-delete/", views.bulk_delete_fields, name="bulk_delete_fields"),
 
     # Lead Ingestion REST / Webhook API & Remote URL Import
     path("contacts/api/leads/", views.lead_ingest_api, name="api_leads"),

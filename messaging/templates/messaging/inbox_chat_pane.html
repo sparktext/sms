@@ -108,7 +108,7 @@
           <div id="conv-status-pill" class="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg bg-white group-hover:bg-gray-50 border border-gray-200/90 text-gray-700 text-xs font-medium shadow-2xs transition pointer-events-none select-none whitespace-nowrap">
             <span id="conv-status-dot" class="w-1.5 h-1.5 rounded-full shrink-0 {% if conversation.status == 'needs_human' %}bg-amber-500{% elif conversation.status == 'closed' %}bg-gray-400{% else %}bg-emerald-500{% endif %}"></span>
             <span id="conv-status-pill-label">
-              {% if conversation.status == 'needs_human' %}Needs Human{% elif conversation.status == 'closed' %}Closed{% else %}Open{% endif %}
+              {% if conversation.status == 'needs_human' %}Needs Agent{% elif conversation.status == 'closed' %}Closed{% else %}Open{% endif %}
             </span>
             <svg class="w-3 h-3 text-gray-400 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"/>
@@ -116,7 +116,7 @@
           </div>
           <select name="status" onchange="syncChatHeaderSelectPill(this); updateConversationStatus(this.value)" class="absolute inset-0 w-full h-full opacity-0 cursor-pointer text-xs" title="Update conversation status">
             <option value="open" {% if conversation.status == "open" %}selected{% endif %}>Open</option>
-            <option value="needs_human" {% if conversation.status == "needs_human" %}selected{% endif %}>Needs Human</option>
+            <option value="needs_human" {% if conversation.status == "needs_human" %}selected{% endif %}>Needs Agent</option>
             <option value="closed" {% if conversation.status == "closed" %}selected{% endif %}>Closed</option>
           </select>
         </div>
@@ -164,12 +164,12 @@
       </div>
     </div>
 
-    <!-- Handoff Warning Banner when status is Needs Human (Drops down in real-time) -->
+    <!-- Handoff Warning Banner when status is Needs Agent (Drops down in real-time) -->
     <div id="handoff-warning-banner" class="{% if conversation.status != 'needs_human' %}hidden{% endif %} px-4 py-1.5 bg-amber-50/95 border-b border-amber-200 text-amber-900 text-xs flex items-center justify-between gap-3 shrink-0 shadow-2xs transition-all duration-300">
       <div class="flex items-center gap-2 min-w-0">
         <span class="text-amber-600 font-bold text-sm shrink-0">⚠️</span>
         <div class="truncate">
-          <strong class="font-bold">Needs Human Attention:</strong>
+          <strong class="font-bold">Needs Agent Attention:</strong>
           <span id="handoff-warning-reason" class="text-amber-800 ml-1">{{ conversation.handoff_reason|default:"Customer inquiry requires human assistance." }}</span>
         </div>
       </div>
