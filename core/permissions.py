@@ -1,14 +1,14 @@
 """Who may do what in a workspace.
 
-    Owner  - everything (the person who created the workspace). Can also hold the admin seat:
-             "remove the admin" makes the current admin an agent and the owner owner + admin.
-    Admin  - at most ONE per workspace (database constraint). Campaigns, automations, templates,
-             AI assistant, contacts management, workspace settings, and the agents
-             (invite / remove / languages / availability) - but never the owner or the admin role.
+    Owner  - everything (the person who created the workspace).
+    Admin  - any number per workspace. Campaigns, automations, templates, AI assistant, contacts
+             management, workspace settings, and the agents (invite / remove / languages / availability),
+             but never the owner or another admin's role. Admins also take leads, like agents.
     Agent  - works their leads: inbox, contacts, calendar, calls. Settings are read-only, no campaigns.
 
 Owner-only: inviting an admin, giving the admin role to an agent, removing the admin role.
 Views are protected server-side with the decorators below; templates only hide what you can't use.
+Every refusal is recorded in the audit trail (core.audit).
 """
 from functools import wraps
 
@@ -39,6 +39,9 @@ def _wants_json(request) -> bool:
 
 def deny(request, message: str):
     """403 for AJAX/API callers, otherwise a friendly redirect to the dashboard."""
+    from .audit import team_event
+    team_event(request, "team_access_denied", path=request.path, method=request.method,
+               role=getattr(request.user, "role", ""))
     if _wants_json(request):
         return JsonResponse({"status": "error", "message": message}, status=403)
     messages.error(request, message)

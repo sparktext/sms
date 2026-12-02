@@ -245,16 +245,6 @@ class User(AbstractUser):
     def __str__(self):
         return self.email
 
-    class Meta(AbstractUser.Meta):
-        constraints = [
-            # One admin per workspace. The owner can hold the admin seat themselves (no admin row).
-            models.UniqueConstraint(
-                fields=["organization"],
-                condition=models.Q(role="admin"),
-                name="core_user_one_admin_per_org",
-            ),
-        ]
-
     @property
     def is_admin_or_owner(self) -> bool:
         return self.role in [self.Role.OWNER, self.Role.ADMIN]
@@ -376,6 +366,16 @@ class AccountEvent(models.Model):
         ACCOUNT_SUSPENDED = 'account_suspended', 'Account Suspended'
         ACCOUNT_DELETED = 'account_deleted', 'Account Deleted'
         ACCOUNT_RECOVERED = 'account_recovered', 'Account Recovered'
+        # Team management (metadata always says who did it: by_id / by_email, and the workspace: org_id)
+        TEAM_INVITE_SENT = 'team_invite_sent', 'Team Invite Sent'
+        TEAM_INVITE_REVOKED = 'team_invite_revoked', 'Team Invite Revoked'
+        TEAM_INVITE_ACCEPTED = 'team_invite_accepted', 'Team Invite Accepted'
+        TEAM_ROLE_CHANGED = 'team_role_changed', 'Team Role Changed'
+        TEAM_LANGUAGES_CHANGED = 'team_languages_changed', 'Team Languages Changed'
+        TEAM_MEMBER_REMOVED = 'team_member_removed', 'Team Member Removed'
+        TEAM_AVAILABILITY_CHANGED = 'team_availability_changed', 'Availability Changed'
+        TEAM_ROUTING_CHANGED = 'team_routing_changed', 'Lead Routing Settings Changed'
+        TEAM_ACCESS_DENIED = 'team_access_denied', 'Access Denied'
 
     user = models.ForeignKey(
         User, on_delete=models.SET_NULL,

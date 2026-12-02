@@ -95,7 +95,7 @@ class SmartRoutingTests(TestCase):
         agent = self.make("agent@p.test", User.Role.AGENT, ["es"], idle_minutes=1)
         self.assertEqual(assign_qualified_lead(self.lead("Hi, I need a quote for my car")), agent)
 
-    def test_admin_before_owner_when_both_speak_it(self):
+    def test_admin_before_owner_when_both_speak_it(self):  # admins are reps; the owner is the backstop
         self.make("agent@p.test", User.Role.AGENT, ["en"])
         admin = self.make("admin@p.test", User.Role.ADMIN, ["es"], idle_minutes=1)
         self.owner.languages = ["en", "es"]
@@ -107,10 +107,23 @@ class SmartRoutingTests(TestCase):
         b = self.make("b@p.test", User.Role.AGENT, ["es"], idle_minutes=50)
         self.assertEqual(assign_qualified_lead(self.lead("Hola, gracias")), b)
 
-    def test_manager_who_speaks_the_language_before_non_speaking_agents(self):
+    def test_admin_who_speaks_the_language_before_non_speaking_agents(self):
         self.make("agent@p.test", User.Role.AGENT, ["en"])
         admin = self.make("admin@p.test", User.Role.ADMIN, ["en", "vi"])
         self.assertEqual(assign_qualified_lead(self.lead("Tôi muốn mua bảo hiểm")), admin)
+
+    def test_owner_who_speaks_the_language_when_no_agent_or_admin_does(self):
+        self.make("agent@p.test", User.Role.AGENT, ["en"])
+        self.owner.languages = ["en", "ko"]
+        self.owner.save()
+        self.assertEqual(assign_qualified_lead(self.lead("안녕하세요 보험 문의")), self.owner)
+
+    def test_admins_take_leads_like_agents(self):
+        self.make("agent@p.test", User.Role.AGENT, ["en"], idle_minutes=5)
+        admin = self.make("admin@p.test", User.Role.ADMIN, ["en"], idle_minutes=60)
+        conv = self.lead("hi")
+        self.assertEqual(assign_qualified_lead(conv), admin)
+        self.assertIn("idle the longest", self.last_system_note(conv))
 
     def test_no_language_match_goes_to_most_idle_available_agent(self):
         self.make("busy@p.test", User.Role.AGENT, ["en"], idle_minutes=2)
@@ -134,12 +147,12 @@ class SmartRoutingTests(TestCase):
         got = [assign_qualified_lead(self.lead("hi I need a quote")) for _ in range(4)]
         self.assertEqual(got, [a, b, a, b])
 
-    def test_no_available_agent_goes_to_admin(self):
+    def test_nobody_available_goes_to_the_owner(self):
         self.make("away@p.test", User.Role.AGENT, ["en"], available=False)
-        admin = self.make("admin@p.test", User.Role.ADMIN, ["en"])
+        self.make("admin@p.test", User.Role.ADMIN, ["en"], available=False)
         conv = self.lead("hi")
-        self.assertEqual(assign_qualified_lead(conv), admin)
-        self.assertIn("no agents available", self.last_system_note(conv))
+        self.assertEqual(assign_qualified_lead(conv), self.owner)
+        self.assertIn("no agents or admins available, so it goes to the owner", self.last_system_note(conv))
 
     def test_no_agents_and_no_admin_goes_to_owner(self):
         conv = self.lead("hi")
