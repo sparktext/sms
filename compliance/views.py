@@ -18,6 +18,7 @@ from .services import classify_keyword, record_consent
 
 
 @login_required
+@manager_required
 def compliance_dashboard(request):
     """
     Main compliance dashboard:
@@ -164,6 +165,7 @@ def record_consent_view(request):
 
 
 @login_required
+@manager_required
 def test_keyword_view(request):
     """
     Live test tool for classifying SMS keywords.
@@ -191,6 +193,7 @@ def test_keyword_view(request):
 
 @login_required
 @require_GET
+@manager_required
 def export_ledger_csv(request):
     """
     Download complete append-only audit trail as CSV for legal / carrier compliance audits.
@@ -235,6 +238,7 @@ def export_ledger_csv(request):
 
 
 @login_required
+@manager_required
 def opt_out_list(request):
     """The workspace's opt-out list: every number that must never be texted (it outlives deleted leads)."""
     org = request.user.organization
@@ -273,6 +277,7 @@ def opt_out_add(request):
 
 @login_required
 @require_GET
+@manager_required
 def opt_out_export(request):
     org = request.user.organization
     response = HttpResponse(content_type="text/csv")

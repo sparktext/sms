@@ -1711,6 +1711,7 @@ def update_conversation_ai_mode(request, conversation_id):
 
 
 @login_required
+@manager_required
 def phone_numbers_settings(request):
     """
     Settings page for managing organization phone numbers, primary default sending line,
@@ -1772,6 +1773,7 @@ def phone_numbers_settings(request):
 
 @login_required
 @require_POST
+@manager_required
 def phone_number_action(request, phone_id):
     """
     Handles actions on an individual phone number:

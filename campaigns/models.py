@@ -143,6 +143,11 @@ class Campaign(models.Model):
         return min(100, int((processed / self.total_recipients) * 100))
 
     @property
+    def no_receipt_count(self) -> int:
+        """Sent, but the carrier never confirmed delivered or failed (some carriers don't send receipts)."""
+        return max(0, self.sent_count - self.delivered_count - self.failed_count)
+
+    @property
     def delivery_rate(self) -> int:
         if not self.sent_count:
             return 0
