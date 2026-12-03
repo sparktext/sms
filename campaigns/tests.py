@@ -1815,6 +1815,21 @@ class VehicleTagTests(TestCase):
         self.assertEqual(vehicle_tags({"car_make": "FORD", "car_model": "F-150"})["vehicle"], "Ford F-150")
         self.assertEqual(vehicle_tags({"vehicle_make": "McLaren"})["vehicle"], "McLaren")          # written properly: kept
 
+    def test_cars_inside_api_lead_data(self):
+        """Everquote API leads keep the whole record as JSON text ("detail"): the cars are found inside it."""
+        import json
+
+        from campaigns.vehicles import tidy_name, vehicle_tags
+        detail = json.dumps({"person": {"firstName": "Ronda"}, "autoPolicy": {
+            "primaryCar": {"make": "SUBARU", "model": "OUTBACK", "year": 2025, "address": {}},
+            "additionalCars": [{"make": "CHEVROLET", "model": "SILVERADO", "year": 2019},
+                               {"make": "TOYOTA", "model": "4RUNNER", "year": 2012}]}})
+        tags = vehicle_tags({"detail": detail, "city": "Crescent City"})
+        self.assertEqual((tags["vehicle"], tags["vehicles"], tags["vehicle_year"]),
+                         ("Subaru Outback", "Subaru, Chevrolet and Toyota", "2025"))
+        self.assertEqual([tidy_name(x) for x in ("4RUNNER", "RAV4", "F-150", "CX-5")], ["4Runner", "RAV4", "F-150", "CX-5"])
+        self.assertEqual(vehicle_tags({"detail": "not json {"})["vehicle"], "your vehicle")
+
     def test_no_car_on_file_still_reads(self):
         lead = self.lead(zip="94030")
         self.assertTrue(render_campaign_message("A quote for your {{ vehicle }}?", lead, self.org)

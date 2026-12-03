@@ -20,8 +20,19 @@ _KEEP_UPPER = {"BMW", "GMC", "MINI", "AMC", "VW", "SRT", "AMG", "GT", "GTI", "SU
 def _tidy(word: str) -> str:
     if not word:
         return word
-    if word.upper() in _KEEP_UPPER or any(ch.isdigit() for ch in word):
-        return word.upper()                                               # "RAV4", "F-150", "BMW"
+    if word.upper() in _KEEP_UPPER:
+        return word.upper()                                               # "BMW", "GTI"
+    if any(ch.isdigit() for ch in word):
+        # short codes stay in capitals ("RAV4", "F-150", "CX-5"); longer names don't ("4RUNNER" -> "4Runner")
+        parts = []
+        for part in word.split("-"):
+            letters = sum(ch.isalpha() for ch in part)
+            if letters <= 3:
+                parts.append(part.upper())
+            else:
+                i = next(k for k, ch in enumerate(part) if ch.isalpha())
+                parts.append(part[:i] + part[i].upper() + part[i + 1:].lower())
+        return "-".join(parts)
     return "-".join(part[:1].upper() + part[1:].lower() for part in word.split("-"))
 
 
@@ -47,14 +58,49 @@ def vehicles_of(custom_fields) -> list[dict]:
             continue
         n = int(m.group("n1") or m.group("n2") or 1)
         cars.setdefault(n, {})[m.group("part")] = text
-    out = []
-    for n in sorted(cars):
-        car = cars[n]
-        if not car.get("make") and not car.get("model"):
-            continue
-        out.append({"make": tidy_name(car.get("make")), "model": tidy_name(car.get("model")),
-                    "year": str(car.get("year") or "").split(".")[0]})
+    found = [cars[n] for n in sorted(cars) if cars[n].get("make") or cars[n].get("model")]
+    if not found:
+        # Leads from an API (e.g. Everquote) keep the whole record as nested data, often a JSON text column:
+        # {"autoPolicy": {"primaryCar": {"make": "GMC", ...}, "additionalCars": [...]}}
+        for value in custom_fields.values():
+            _nested_cars(value, found, depth=0)
+    out, seen = [], set()
+    for car in found:
+        item = {"make": tidy_name(car.get("make")), "model": tidy_name(car.get("model")),
+                "year": str(car.get("year") or "").split(".")[0]}
+        key = (item["make"].lower(), item["model"].lower(), item["year"])
+        if key not in seen:
+            seen.add(key)
+            out.append(item)
     return out
+
+
+def _nested_cars(value, found: list, depth: int) -> None:
+    """Anything shaped like a car (a make plus a model or year), in the order it appears: main car, then others."""
+    if depth > 6 or len(found) >= 10:
+        return
+    if isinstance(value, str):
+        text = value.strip()
+        if text[:1] in "{[" and len(text) < 500_000 and '"make"' in text.lower():
+            import json
+            try:
+                value = json.loads(text)
+            except ValueError:
+                return
+        else:
+            return
+    if isinstance(value, dict):
+        lowered = {str(k).lower(): v for k, v in value.items()}
+        make, model, year = lowered.get("make"), lowered.get("model"), lowered.get("year")
+        if isinstance(make, (str, int)) and (isinstance(model, (str, int)) or isinstance(year, (str, int))) \
+                and str(make).strip():
+            found.append({"make": str(make), "model": str(model or ""), "year": str(year or "")})
+            return
+        for child in value.values():
+            _nested_cars(child, found, depth + 1)
+    elif isinstance(value, list):
+        for child in value:
+            _nested_cars(child, found, depth + 1)
 
 
 def _join(names: list[str]) -> str:
