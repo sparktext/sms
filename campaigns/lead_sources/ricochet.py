@@ -21,7 +21,8 @@ logger = logging.getLogger(__name__)
 
 TIMEOUT = (5, 20)                 # connect, read seconds
 RETRIES = 2
-PAGE_SIZE = 50
+PAGE_SIZE = 200                   # a 200-lead page takes about as long as a 50-lead one (measured)
+POOL_SIZE = 16                    # keep-alive connections, enough for the parallel detail fetches
 _HOST_RE = re.compile(r"^[a-z0-9-]+\.ricochet\.me$")
 
 
@@ -60,7 +61,11 @@ class RicochetClient:
     def __init__(self, base_url: str, api_key: str, session: requests.Session | None = None):
         self.base = normalize_base_url(base_url) + "/api/v4"
         self.api_key = (api_key or "").strip()
-        self.session = session or requests.Session()
+        if session is None:
+            session = requests.Session()
+            adapter = requests.adapters.HTTPAdapter(pool_connections=1, pool_maxsize=POOL_SIZE)
+            session.mount("https://", adapter)
+        self.session = session
 
     # -- transport ---------------------------------------------------------------------------------------------
     def _get(self, path: str, **params) -> dict:
@@ -149,7 +154,10 @@ _SKIP_FIELDS = {
 def lead_category(detail: dict) -> str:
     """The lead's line of business ("Auto", "Home"...), as Ricochet's LeadType says; "Other" when it doesn't."""
     raw = str(detail.get("LeadType") or detail.get("lead_type") or "").strip()
-    return raw[:80].title() if raw else "Other"
+    if not raw:
+        return "Other"
+    raw = raw[:80]
+    return raw if raw.isupper() and len(raw) <= 3 else raw.title()      # "CRM" stays, "auto"/"HOME" -> Auto/Home
 
 
 def do_not_text_reason(detail: dict, row: dict | None = None) -> str:

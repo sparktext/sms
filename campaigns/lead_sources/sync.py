@@ -28,9 +28,12 @@ from .errors import LeadSourceAuthError, LeadSourceError
 
 logger = logging.getLogger("campaigns.lead_sync")
 
-DISCOVER_MAX_PAGES = 20            # 1,000 leads a pass: far more than a day's leads
-DETAIL_BATCH = 40
-DETAIL_THREADS = 4
+DISCOVER_MAX_PAGES = 20            # 4,000 leads a pass: far more than a day's leads
+# The category (LeadType) is only in each lead's own record (the list has no such field and Ricochet ignores
+# field selection), so that call can't be skipped: ~1s each, so they run in parallel (~12 a second measured)
+DETAIL_BATCH = 120
+DETAIL_THREADS = 12
+REDISCOVER_AFTER = timedelta(seconds=60)
 MAX_DETAIL_ATTEMPTS = 5
 POLL_EVERY = timedelta(seconds=60)
 BACKLOG_POLL = timedelta(seconds=5)
@@ -58,7 +61,7 @@ def _release(source) -> None:
 # The pass
 # ------------------------------------------------------------------------------------------------------------------
 
-def sync_source(source: LeadSource, budget_seconds: float = 10.0) -> dict:
+def sync_source(source: LeadSource, budget_seconds: float = 10.0, force_discover: bool = False) -> dict:
     """One bounded sync pass. Never raises: problems are recorded on the source and returned in "error"."""
     result = {"discovered": 0, "ready": 0, "ignored": 0, "failed": 0, "routed": 0, "error": "", "skipped": False}
     if not source.is_active or source.auth_failed:
@@ -72,7 +75,9 @@ def sync_source(source: LeadSource, budget_seconds: float = 10.0) -> dict:
     now = timezone.now()
     try:
         client = get_client(source)
-        result["discovered"] = _discover(client, source, deadline)
+        # While a first scan is still reading lead details, don't spend the pass re-reading the list
+        if force_discover or _needs_discovery(source, now):
+            result["discovered"] = _discover(client, source, deadline)
         stats = _enrich(client, source, deadline)
         result.update(stats)
         backlog = RemoteLead.objects.filter(source=source, state=RemoteLead.State.PENDING).exists()
@@ -111,6 +116,15 @@ def sync_source(source: LeadSource, budget_seconds: float = 10.0) -> dict:
         source.save(update_fields=["last_sync_at", "last_ok_at", "next_sync_at", "consecutive_failures",
                                    "last_error", "last_error_at", "auth_failed", "high_water_id", "sync_lock_until"])
     return result
+
+
+def _needs_discovery(source, now) -> bool:
+    """False while leads found under a minute ago are still waiting for their details."""
+    pending = RemoteLead.objects.filter(source=source, state=RemoteLead.State.PENDING)
+    if not pending.exists():
+        return True
+    newest = RemoteLead.objects.filter(source=source).order_by("-created_at").values_list("created_at", flat=True).first()
+    return newest is None or now - newest >= REDISCOVER_AFTER
 
 
 def _org_tz(source) -> str:

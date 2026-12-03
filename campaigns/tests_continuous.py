@@ -35,6 +35,7 @@ class FakeRicochet:
 
     def __init__(self):
         self.rows, self.details, self.detail_calls = [], {}, []
+        self.list_calls = 0
         self.fail_with = None
 
     def add(self, rid, *, when=None, status_id=8, lead_type="Auto", phone=None, **extra):
@@ -48,6 +49,7 @@ class FakeRicochet:
         self.details[rid] = detail
 
     def list_page(self, page):
+        self.list_calls += 1
         if self.fail_with:
             raise self.fail_with
         start = (page - 1) * 50
@@ -109,6 +111,7 @@ class RicochetHelpersTests(TestCase):
     def test_category_comes_from_lead_type(self):
         self.assertEqual(lead_category({"LeadType": "auto"}), "Auto")
         self.assertEqual(lead_category({"LeadType": "HOME"}), "Home")
+        self.assertEqual(lead_category({"LeadType": "CRM"}), "CRM")
         self.assertEqual(lead_category({}), "Other")
 
     def test_do_not_text_flags(self):
@@ -176,6 +179,25 @@ class SyncTests(ContinuousBase):
         self.assertEqual(result["discovered"], 1)
         self.assertEqual(self.fake.detail_calls, [202])
         self.assertEqual(self.source.high_water_id, 202)
+
+    def test_list_is_not_reread_while_fresh_leads_wait_for_details(self):
+        self.fake.add(251)
+        self.fake.add(252)
+        RemoteLead.objects.create(source=self.source, remote_id=252, state=RemoteLead.State.PENDING)
+        self.sync()
+        self.assertEqual(self.fake.list_calls, 0)               # spent the pass on details instead
+        self.assertEqual(RemoteLead.objects.get(remote_id=252).state, RemoteLead.State.READY)
+        self.sync()                                              # backlog done: the list is read again
+        self.assertEqual(self.fake.list_calls, 1)
+        self.assertTrue(RemoteLead.objects.filter(remote_id=251, state=RemoteLead.State.READY).exists())
+
+    def test_reading_details_in_parallel_is_bounded_by_the_budget(self):
+        from campaigns.lead_sources import sync as sync_mod
+        self.assertGreaterEqual(sync_mod.DETAIL_THREADS, 8)
+        for rid in range(1101, 1131):
+            self.fake.add(rid)
+        result = self.sync()
+        self.assertEqual(result["ready"], 30)
 
     def test_lead_joins_the_live_campaign_for_its_category(self):
         live = self.continuous("Auto")

@@ -157,7 +157,7 @@ def source_connect(request):
     logger.info("CRM connected org=%s source=%s provider=%s host=%s window_days=%d", org.id, source.id, provider,
                 base_url, days)
 
-    result = sync_source(source, budget_seconds=12)
+    result = sync_source(source, budget_seconds=12, force_discover=True)
     source.refresh_from_db()
     return JsonResponse({"status": "success", "source": _source_json(source), "sync": result,
                          **_summary_with_templates(source)})
