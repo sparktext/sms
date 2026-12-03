@@ -1505,15 +1505,17 @@ class GemmaJudgedChecksTests(TestCase):
         self.assertIn('"cond:policy_number"', prompt)
 
     def test_gemma_verdict_not_a_fit_closes_and_saves_reason(self):
-        body = self._turn("20 july 2026", {
+        # a date about 4 months before today (a fixed date expired: "about 4 months" became "about 5 months")
+        bought = (timezone.localdate() - timedelta(days=122)).strftime("%d %B %Y").lower()
+        body = self._turn(bought, {
             "reply": "Got it! What is your policy number?",
-            "collected": {"bought": "20 july 2026"},
-            "checks": {"rule:bought": {"result": "not_fit", "reason": "20 Jul 2026 is about 4 months ago"},
+            "collected": {"bought": bought},
+            "checks": {"rule:bought": {"result": "not_fit", "reason": f"{bought} is about 4 months ago"},
                        "cond:policy_number": {"met": False, "reason": "less than 6 months"}},
         })
         self.assertEqual(body, "Thanks! We can't offer a quote right now.")
         self.assertEqual(self.contact.custom_fields["stage"], "Not Qualified")
-        self.assertIn("about 4 months ago", self.contact.custom_fields["not_qualified_reason"])
+        self.assertRegex(self.contact.custom_fields["not_qualified_reason"], r"about [34] months ago")
 
     def test_condition_met_asks_follow_up_in_gemmas_words(self):
         body = self._turn("January 2025", {

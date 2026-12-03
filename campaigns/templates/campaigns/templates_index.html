@@ -390,6 +390,22 @@
                 >
                   + Phone
                 </button>
+                <button
+                  type="button"
+                  onclick="insertTmplTag('vehicle')"
+                  title="The lead's car, e.g. Honda Civic (or 'your vehicle' if none is on file)"
+                  class="px-2 py-0.5 text-[10px] font-semibold bg-gray-100 hover:bg-brand-50 hover:text-brand-700 text-gray-700 rounded-md transition cursor-pointer border border-gray-200"
+                >
+                  + Vehicle
+                </button>
+                <button
+                  type="button"
+                  onclick="insertTmplTag('vehicles')"
+                  title="All the lead's cars, e.g. Honda, Toyota and Ford"
+                  class="px-2 py-0.5 text-[10px] font-semibold bg-gray-100 hover:bg-brand-50 hover:text-brand-700 text-gray-700 rounded-md transition cursor-pointer border border-gray-200"
+                >
+                  + All vehicles
+                </button>
               </div>
 
               <textarea
@@ -1090,7 +1106,12 @@
         .replace(/\{\{\s*first_name\s*\}\}/g, 'Alex')
         .replace(/\{\{\s*last_name\s*\}\}/g, 'Morgan')
         .replace(/\{\{\s*business_name\s*\}\}/g, '{{ org.name }}')
-        .replace(/\{\{\s*phone\s*\}\}/g, '+1 (650) 555-0199');
+        .replace(/\{\{\s*phone\s*\}\}/g, '+1 (650) 555-0199')
+        .replace(/\{\{\s*vehicles\s*\}\}/g, 'Honda, Toyota and Ford')
+        .replace(/\{\{\s*vehicle\s*\}\}/g, 'Honda Civic')
+        // a tag with no sample disappears, as it does when sent (no raw tag text, no gaps)
+        .replace(/\{\{\s*[\w.\-]+\s*\}\}/g, '')
+        .replace(/[ \t]{2,}/g, ' ').replace(/[ \t]+([,.!?;:])/g, '$1').trim();
       bubble.innerText = preview;
       bubble.className = 'bg-brand-600 text-white rounded-2xl rounded-bl-xs p-2.5 text-[11px] leading-relaxed shadow-xs';
     }

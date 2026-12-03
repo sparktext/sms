@@ -1297,7 +1297,7 @@ class CampaignFlowTests(TestCase):
         self.a.contacts.add(nameless)
         campaign = self.launch([self.a], message_template="Hi {{ first_name }}, still with {{ current_insurer }}? STOP to opt out.")
         self.assertEqual(sorted(self.texts(campaign)), ["Hi Lead1, still with GEICO? STOP to opt out.",
-                                                        "Hi there, still with ? STOP to opt out."])
+                                                        "Hi there, still with? STOP to opt out."])
 
     def test_live_progress_tells_the_page_when_it_is_done(self):
         self.contact(1, self.a)
@@ -1788,3 +1788,96 @@ class AudienceWithManyListsTests(TestCase):
         page = self.client.get(f"/campaigns/{camp.id}/edit/").content.decode()
         first = page.index('data-name="list 00"')
         self.assertLess(first, page.index('data-name="list 09"'))
+
+
+class VehicleTagTests(TestCase):
+    """{{ vehicle }} / {{ vehicles }}: the lead's car(s), tidied, from whatever the lead file called the columns."""
+
+    def setUp(self):
+        self.org = Organization.objects.create(name="Cars Org", slug="cars-org")
+
+    def lead(self, **fields):
+        return Contact.objects.create(organization=self.org, phone=f"+1415555{len(fields):04d}", first_name="alex",
+                                      custom_fields=fields)
+
+    def test_one_and_all_vehicles_tidied(self):
+        lead = self.lead(field_1st_vehicle_make="HONDA", field_1st_vehicle_model="CIVIC", field_2nd_vehicle_make="TOYOTA",
+                         field_3rd_vehicle_make="MERCEDES-BENZ", field_4th_vehicle_make="FORD", field_5th_vehicle_make="")
+        text = render_campaign_message("Hi {{ first_name }}, about your {{ vehicle }}. You drive {{ vehicles }}!",
+                                       lead, self.org)
+        self.assertTrue(text.startswith("Hi Alex, about your Honda Civic. You drive Honda, Toyota, Mercedes-Benz and Ford!"))
+
+    def test_other_vendors_column_names_and_codes(self):
+        from campaigns.vehicles import vehicle_tags
+        self.assertEqual(vehicle_tags({"Vehicle 1 Make": "bmw", "Vehicle 1 Model": "x5", "Vehicle 1 Year": "2021.0"})["vehicle"],
+                         "BMW X5")
+        self.assertEqual(vehicle_tags({"make": "TOYOTA", "model": "RAV4"})["vehicle"], "Toyota RAV4")
+        self.assertEqual(vehicle_tags({"car_make": "FORD", "car_model": "F-150"})["vehicle"], "Ford F-150")
+        self.assertEqual(vehicle_tags({"vehicle_make": "McLaren"})["vehicle"], "McLaren")          # written properly: kept
+
+    def test_cars_inside_api_lead_data(self):
+        """Everquote API leads keep the whole record as JSON text ("detail"): the cars are found inside it."""
+        import json
+
+        from campaigns.vehicles import tidy_name, vehicle_tags
+        detail = json.dumps({"person": {"firstName": "Ronda"}, "autoPolicy": {
+            "primaryCar": {"make": "SUBARU", "model": "OUTBACK", "year": 2025, "address": {}},
+            "additionalCars": [{"make": "CHEVROLET", "model": "SILVERADO", "year": 2019},
+                               {"make": "TOYOTA", "model": "4RUNNER", "year": 2012}]}})
+        tags = vehicle_tags({"detail": detail, "city": "Crescent City"})
+        self.assertEqual((tags["vehicle"], tags["vehicles"], tags["vehicle_year"]),
+                         ("Subaru Outback", "Subaru, Chevrolet and Toyota", "2025"))
+        self.assertEqual([tidy_name(x) for x in ("4RUNNER", "RAV4", "F-150", "CX-5")], ["4Runner", "RAV4", "F-150", "CX-5"])
+        self.assertEqual(vehicle_tags({"detail": "not json {"})["vehicle"], "your vehicle")
+
+    def test_no_car_on_file_still_reads(self):
+        lead = self.lead(zip="94030")
+        self.assertTrue(render_campaign_message("A quote for your {{ vehicle }}?", lead, self.org)
+                        .startswith("A quote for your vehicle?"))
+
+    def test_a_missing_tag_leaves_no_gap(self):
+        lead = self.lead(field_1st_vehicle_make="FORD")
+        text = render_campaign_message("Cars: {{ field_1st_vehicle_make }} {{ field_5th_vehicle_make }} . Thanks",
+                                       lead, self.org)
+        self.assertTrue(text.startswith("Cars: FORD. Thanks"), text)
+
+    def test_editor_offers_the_vehicle_buttons(self):
+        from core.models import User
+        owner = User.objects.create_user(email="o@cars.test", password="pw-123456789", organization=self.org,
+                                         role=User.Role.OWNER)
+        self.client.force_login(owner)
+        html = self.client.get("/campaigns/templates/").content.decode()
+        self.assertIn("insertTmplTag('vehicle')", html)
+        self.assertIn("+ All vehicles", html)
+
+
+class RealLeadPreviewTests(TestCase):
+    """The campaign preview shows a real lead of the audience, filled in by the same code that sends."""
+
+    def setUp(self):
+        self.org = Organization.objects.create(name="Prev Org", slug="prev-org")
+        self.owner = User.objects.create_user(email="o@prev.test", password="pw-123456789", organization=self.org,
+                                              role=User.Role.OWNER)
+        self.lst = ContactList.objects.create(organization=self.org, name="L")
+        self.abe = Contact.objects.create(organization=self.org, phone="+15595740951", first_name="Abelardo",
+                                          last_name="Aguilera", custom_fields={
+                                              "field_1st_vehicle_make": "GMC", "field_1st_vehicle_model": "YUKON",
+                                              "field_2nd_vehicle_make": "Chevrolet"})
+        self.lst.contacts.add(self.abe)
+        self.client.force_login(self.owner)
+
+    def test_audience_names_a_real_lead(self):
+        data = self.client.get(f"/campaigns/api/audience-preview/?lists={self.lst.id}").json()
+        self.assertEqual(data["sample_lead"], {"id": self.abe.id, "name": "Abelardo Aguilera", "eligible": False})
+
+    def test_preview_is_their_real_message(self):
+        r = self.client.post("/campaigns/api/preview-message/",
+                             {"lead": self.abe.id, "text": "Hi {{ first_name }}, your {{ vehicles }}? A {{ vehicle }}."})
+        self.assertEqual(r.json()["text"],
+                         "Hi Abelardo, your GMC and Chevrolet? A GMC Yukon. Reply STOP to opt out.")
+
+    def test_only_this_workspaces_leads(self):
+        other = Organization.objects.create(name="Other Prev", slug="other-prev")
+        theirs = Contact.objects.create(organization=other, phone="+15595740952", first_name="Secret")
+        r = self.client.post("/campaigns/api/preview-message/", {"lead": theirs.id, "text": "Hi {{ first_name }}"})
+        self.assertEqual(r.status_code, 404)

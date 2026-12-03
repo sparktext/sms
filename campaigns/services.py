@@ -65,13 +65,23 @@ def render_campaign_message(
         for k, v in contact.custom_fields.items():
             context_vars[k.lower()] = str(v) if v is not None else ""
 
+    # {{ vehicle }} / {{ vehicles }}: the lead's car(s), tidied, found whatever the lead file called the columns
+    from .vehicles import vehicle_tags
+    cars = vehicle_tags(contact.custom_fields)
+    for key, val in cars.items():
+        context_vars.setdefault(key, val)
+    if not cars["vehicle_make"] and not cars["vehicle_model"]:
+        # no car on file: "a quote for your {{ vehicle }}" -> "your vehicle", not "your your vehicle"
+        template = re.sub(r"(?i)\b(your|the|my)\s+\{\{\s*vehicles?\s*\}\}", r"\1 vehicle", template)
+
     rendered = template
     for key, val in context_vars.items():
         pattern = re.compile(r"\{\{\s*" + re.escape(key) + r"\s*\}\}", re.IGNORECASE)
         rendered = pattern.sub(val, rendered)
 
-    # Clean up any un-matched {{ ... }} placeholders cleanly
-    rendered = re.sub(r"\{\{\s*[\w\.\-_]+\s*\}\}", "", rendered).strip()
+    # Clean up any un-matched {{ ... }} placeholders cleanly, without leaving gaps ("FORD  Following" / "car .")
+    from .vehicles import tidy_spacing
+    rendered = tidy_spacing(re.sub(r"\{\{\s*[\w\.\-_]+\s*\}\}", "", rendered))
 
     # Append TCPA opt-out disclosure if missing
     if auto_append_opt_out:

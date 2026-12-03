@@ -136,8 +136,14 @@ def _lead_merge_tags(org, sample_size=400):
                 continue
             counts[key] += 1
             samples.setdefault(key, text)
-    return [{"key": k, "label": labels.get(k) or label_for(k), "count": n, "sample": samples.get(k, "")}
-            for k, n in counts.most_common()]
+    from .vehicles import vehicle_tags
+    cars = next((t for t in (vehicle_tags(cf) for cf in Contact.objects.filter(organization=org).order_by("-id")
+                             .values_list("custom_fields", flat=True)[:sample_size]) if t["vehicle_make"]), None)
+    cars = cars or {"vehicle": "Honda Civic", "vehicles": "Honda, Toyota and Ford"}
+    built_in = [{"key": "vehicle", "label": "Vehicle", "count": 0, "sample": cars["vehicle"]},
+                {"key": "vehicles", "label": "All vehicles", "count": 0, "sample": cars["vehicles"]}]
+    return built_in + [{"key": k, "label": labels.get(k) or label_for(k), "count": n, "sample": samples.get(k, "")}
+                       for k, n in counts.most_common() if k not in ("vehicle", "vehicles")]
 
 
 def _workspace_zone(org):
@@ -995,11 +1001,34 @@ def audience_preview_ajax(request):
         "no_consent": no_consent,
         "will_send": opted_in,
         "will_skip": total - opted_in,
+        # a real lead from this audience (one who'll get it, if any) for the message preview
+        "sample_lead": _sample_lead(contacts),
         # New campaigns: a name and template from what these leads asked a quote for ("Auto Campaign 2")
         "suggestion": (suggest_campaign(org, contacts, exclude_id=int(request.GET.get("campaign") or 0) or None)
                        if request.GET.get("suggest") == "1" and str(request.GET.get("campaign") or "0").isdigit()
                        else None),
     })
+
+
+def _sample_lead(contacts):
+    lead = (contacts.filter(sms_status=Contact.SMSStatus.OPTED_IN).order_by("-id").first()
+            or contacts.order_by("-id").first())
+    if lead is None:
+        return None
+    name = f"{lead.first_name} {lead.last_name}".strip() or lead.phone
+    return {"id": lead.id, "name": name, "eligible": lead.sms_status == Contact.SMSStatus.OPTED_IN}
+
+
+@login_required
+@require_POST
+def preview_message(request):
+    """The message exactly as one lead of the audience will get it (same code as sending), for the live preview."""
+    org = request.user.organization
+    lead = Contact.objects.filter(organization=org, id=str(request.POST.get("lead") or "0")).first()         if str(request.POST.get("lead") or "").isdigit() else None
+    if org is None or lead is None:
+        return JsonResponse({"status": "error", "message": "No such lead."}, status=404)
+    text = (request.POST.get("text") or "")[:1600]
+    return JsonResponse({"status": "success", "text": render_campaign_message(text, lead, org) if text.strip() else ""})
 
 
 # =========================================================================
