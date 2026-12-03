@@ -145,7 +145,7 @@
 
     <!-- What a lead gets -->
     <div class="rounded-xl bg-gray-50 px-4 py-3 text-xs leading-relaxed">
-      <p class="text-[11px] font-medium text-gray-400 mb-1">Preview</p>
+      <p id="preview-label" class="text-[11px] font-medium text-gray-400 mb-1">Preview</p>
       <div class="whitespace-pre-wrap"><p id="preview-text" class="text-gray-400 italic">Start typing your message above to see sample output...</p></div>
     </div>
   </section>
@@ -534,11 +534,40 @@
         for (const [key, value] of Object.entries(LEAD_TAG_SAMPLES)) {
           sample = sample.replace(new RegExp("\\{\\{\\s*" + key + "\\s*\\}\\}", "gi"), value || "");
         }
+        // same as sending: a tag this lead has no value for disappears without leaving a gap
+        sample = sample.replace(/\{\{\s*[\w.\-]+\s*\}\}/g, "")
+          .replace(/[ \t]{2,}/g, " ").replace(/[ \t]+([,.!?;:])/g, "$1").trim();
 
         preview.textContent = withOptOut(sample);
         preview.className = "text-gray-900";
+        showLeadPreview(text);                          // then swap in the real text for a real lead, if any
       }
     }
+  }
+
+  // The preview as a real lead of the audience will get it: filled in by the same code that sends it, so their own
+  // name and car show (not a sample "John" with someone else's Cadillac).
+  let sampleLead = null, leadPreviewTimer = null, leadPreviewSeq = 0;
+  function showLeadPreview(text) {
+    const label = document.getElementById("preview-label");
+    if (label) label.textContent = sampleLead ? `Preview · as ${sampleLead.name} will get it` : "Preview · sample lead";
+    clearTimeout(leadPreviewTimer);
+    if (!sampleLead || !text.trim()) return;
+    const seq = ++leadPreviewSeq, leadId = sampleLead.id;
+    leadPreviewTimer = setTimeout(async () => {
+      try {
+        const body = new FormData();
+        body.append("lead", leadId);
+        body.append("text", text);
+        const csrf = document.querySelector("[name=csrfmiddlewaretoken]")?.value || "";
+        const resp = await fetch("{% url 'campaigns:preview_message' %}", { method: "POST", body,
+          headers: { "X-CSRFToken": csrf, "X-Requested-With": "XMLHttpRequest" } });
+        const data = await resp.json();
+        const preview = document.getElementById("preview-text");
+        if (seq !== leadPreviewSeq || !preview || data.status !== "success" || !data.text) return;   // typed since
+        preview.textContent = data.text;
+      } catch (e) { /* the sample preview stays */ }
+    }, 350);
   }
 
   const IS_EDIT = {{ is_edit|yesno:"true,false" }};
@@ -592,6 +621,8 @@
         setText("val-eligible", data.eligible ?? data.will_send);
         setText("val-skipped", data.skipped ?? data.will_skip);
         applyCampaignSuggestion(data.suggestion);
+        sampleLead = data.sample_lead || null;          // a real lead of this audience: the preview shows theirs
+        updateMessageMetrics();
       })
       .catch(err => {
         console.debug("Audience calc error:", err);

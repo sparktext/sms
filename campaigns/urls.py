@@ -13,6 +13,7 @@ urlpatterns = [
     path("campaigns/<int:campaign_id>/clone/", views.campaign_clone, name="clone"),
     path("campaigns/<int:campaign_id>/action/", views.campaign_action, name="action"),
     path("campaigns/api/audience-preview/", views.audience_preview_ajax, name="audience_preview"),
+    path("campaigns/api/preview-message/", views.preview_message, name="preview_message"),
 
     # Continuous campaigns (new leads from a connected CRM)
     path("campaigns/continuous/new/", views_continuous.continuous_create, name="continuous_create"),
