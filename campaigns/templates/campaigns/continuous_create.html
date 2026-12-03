@@ -14,13 +14,15 @@
   <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 19l-7-7m0 0l7-7m-7 7h18"/></svg>
 </a>
 {% endblock %}
-{% block header_title %}New continuous campaign{% endblock %}
-{% block header_subtitle %}Text every new lead of a category the moment it lands in your CRM{% endblock %}
+{% block header_title %}<input id="name" type="text" maxlength="200" value="New continuous campaign" aria-label="Campaign name"
+  class="cc-title min-w-[16rem] bg-transparent border-0 border-b border-transparent hover:border-gray-200 focus:border-brand-500 focus:outline-none focus:ring-0 p-0 text-xl sm:text-2xl font-bold text-gray-900 leading-tight">{% endblock %}
+{% block header_subtitle %}{% endblock %}
 
 {% block content %}
 <style>
   .cc-step[data-locked="1"] { opacity: .45; pointer-events: none; filter: saturate(.6); }
   .cc-num { width: 22px; height: 22px; }
+  .cc-title { field-sizing: content; max-width: 100%; }
   .cc-step[data-done="1"] .cc-num { background: #10b981; color: #fff; border-color: #10b981; }
   .cc-spin { width: 14px; height: 14px; border: 2px solid currentColor; border-right-color: transparent; border-radius: 9999px; animation: ccspin .7s linear infinite; display: inline-block; }
   @keyframes ccspin { to { transform: rotate(360deg); } }
@@ -89,8 +91,7 @@
     <header class="px-5 py-4 border-b border-gray-100 flex items-center gap-3">
       <span class="cc-num rounded-full border border-gray-300 text-[11px] font-bold text-gray-600 flex items-center justify-center">3</span>
       <div class="flex-1 min-w-0">
-        <h2 class="text-sm font-bold text-gray-900">What should the text say?</h2>
-        <p class="text-xs text-gray-500">We pick the SMS template that matches the category. Change it if you like.</p>
+        <h2 class="text-sm font-bold text-gray-900">Message</h2>
       </div>
     </header>
     <div class="p-5 space-y-4">
@@ -109,43 +110,52 @@
           <span id="msg-count">0 chars</span>
         </div>
       </div>
-      <div class="grid sm:grid-cols-2 gap-3">
-        <div>
-          <label for="phone" class="block text-xs font-bold text-gray-700 mb-1">Send from</label>
-          <select id="phone" class="w-full px-3 py-2 text-sm bg-white border border-gray-300 rounded-xl">
-            {% for ph in phones %}
-            <option value="{{ ph.id }}" {% if ph.id == default_phone_id %}selected{% endif %}>{{ ph.e164 }}{% if ph.label %} · {{ ph.label }}{% endif %}</option>
-            {% empty %}
-            <option value="">No sending number yet</option>
-            {% endfor %}
-          </select>
-        </div>
-        <div>
-          <label for="name" class="block text-xs font-bold text-gray-700 mb-1">Campaign name</label>
-          <input id="name" type="text" maxlength="200" class="w-full px-3 py-2 text-sm bg-white border border-gray-300 rounded-xl" placeholder="Auto Leads · Continuous">
-        </div>
+      {% if phones|length > 1 %}
+      <div>
+        <label for="phone" class="block text-xs font-bold text-gray-700 mb-1">Send from</label>
+        <select id="phone" class="w-full px-3 py-2 text-sm bg-white border border-gray-300 rounded-xl">
+          {% for ph in phones %}
+          <option value="{{ ph.id }}" {% if ph.id == default_phone_id %}selected{% endif %}>{{ ph.e164 }}{% if ph.label %} · {{ ph.label }}{% endif %}</option>
+          {% endfor %}
+        </select>
       </div>
+      {% else %}
+      <input type="hidden" id="phone" value="{{ default_phone_id|default_if_none:'' }}">
+      {% endif %}
     </div>
   </section>
 
-  <!-- STEP 4: Launch -->
-  <section id="step-4" class="cc-step bg-white rounded-2xl border border-gray-200 shadow-2xs" data-locked="1">
-    <header class="px-5 py-4 border-b border-gray-100 flex items-center gap-3">
-      <span class="cc-num rounded-full border border-gray-300 text-[11px] font-bold text-gray-600 flex items-center justify-center">4</span>
-      <div class="flex-1 min-w-0">
-        <h2 class="text-sm font-bold text-gray-900">Launch</h2>
-        <p class="text-xs text-gray-500">It keeps running until you pause or delete it. Only opted-in leads are texted, within legal hours.</p>
+  <!-- Actions -->
+  <div id="actions" class="cc-step space-y-2" data-locked="1">
+    <div id="save-error" class="hidden text-xs p-2.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-800" role="alert"></div>
+    <div id="schedule-box" class="hidden flex flex-wrap items-end justify-end gap-2">
+      <div>
+        <label for="scheduled-at" class="block text-[11px] font-medium text-gray-500 mb-1">Start on</label>
+        <input type="datetime-local" id="scheduled-at" min="{{ schedule_min_local }}"
+               class="px-3 py-2 text-sm border border-gray-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-brand-500/20 focus:border-brand-500 bg-white">
       </div>
-    </header>
-    <div class="p-5 space-y-4">
-      <p id="launch-summary" class="text-xs text-gray-700 leading-relaxed"></p>
-      <div id="save-error" class="hidden text-xs p-2.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-800" role="alert"></div>
-      <div class="flex flex-wrap items-center justify-end gap-2">
-        <button type="button" id="btn-save-paused" onclick="saveCampaign(false)" class="px-4 py-2 text-xs font-semibold text-gray-700 bg-gray-100 hover:bg-gray-200 rounded-xl transition cursor-pointer">Save paused</button>
-        <button type="button" id="btn-launch" onclick="saveCampaign(true)" class="px-4 py-2 text-xs font-semibold text-white bg-brand-600 hover:bg-brand-700 rounded-xl transition shadow-xs cursor-pointer">Launch campaign</button>
-      </div>
+      <button type="button" onclick="saveCampaign('schedule')" data-act="schedule-confirm"
+              class="px-4 py-2 text-xs font-semibold text-white bg-gray-900 hover:bg-gray-800 rounded-xl transition cursor-pointer">Schedule</button>
+      <p class="basis-full text-right text-[10px] text-gray-400">{{ workspace_tz_label }}</p>
     </div>
-  </section>
+    <div class="flex items-center gap-2">
+      <button type="button" onclick="discardCampaign()" data-act="delete"
+              class="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-rose-600 hover:bg-rose-50 rounded-xl transition cursor-pointer">
+        <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/></svg>
+        Delete
+      </button>
+      <div class="flex-1"></div>
+      <button type="button" onclick="saveCampaign('save')" data-act="save" title="Save it paused: leads queue, nothing is sent until you press Start"
+              class="px-4 py-2 text-xs font-semibold text-gray-700 bg-white hover:bg-gray-50 border border-gray-200 rounded-xl transition cursor-pointer">Save</button>
+      <button type="button" onclick="toggleSchedule()" data-act="schedule"
+              class="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-gray-700 bg-white hover:bg-gray-50 border border-gray-200 rounded-xl transition cursor-pointer">
+        <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z"/></svg>
+        Schedule
+      </button>
+      <button type="button" onclick="saveCampaign('launch')" data-act="launch"
+              class="px-5 py-2 text-xs font-semibold text-white bg-brand-600 hover:bg-brand-700 rounded-xl transition shadow-xs cursor-pointer">Launch →</button>
+    </div>
+  </div>
 </div>
 
 <!-- Connect modal -->
@@ -359,7 +369,7 @@
     const note = $("category-note");
     note.classList.add("hidden");
     setStep(2, { done: !!cat && !cat.campaign_id });
-    if (!cat) { setStep(3, { locked: true }); setStep(4, { locked: true }); return; }
+    if (!cat) { setStep(3, { locked: true }); setActions(false); return; }
     if (cat.campaign_id) {
       note.innerHTML = "";
       note.append(`“${cat.campaign_name}” already texts new ${cat.name} leads. `);
@@ -369,15 +379,15 @@
       a.textContent = "Open it";
       note.append(a);
       note.classList.remove("hidden");
-      setStep(3, { locked: true }); setStep(4, { locked: true });
+      setStep(3, { locked: true }); setActions(false);
       return;
     }
     setStep(3, { locked: false });
     if (!state.userEditedName) $("name").value = `${cat.name} Leads · Continuous`;
     fillTemplates(cat, keepTemplate === true);
-    setStep(4, { locked: false });
-    updateSummary();
+    setActions(true);
   };
+  function setActions(on) { $("actions").dataset.locked = on ? "0" : "1"; }
 
   // ---------- Step 3: template ----------
   function fillTemplates(cat, keep) {
@@ -421,47 +431,41 @@
     const len = $("message").value.length;
     const segs = len <= 160 ? (len ? 1 : 0) : Math.ceil(len / 153);
     $("msg-count").textContent = `${len} chars · ${segs} SMS`;
-    updateSummary();
   };
   $("message").addEventListener("input", () => { state.userEditedMessage = true; });
-  $("name").addEventListener("input", () => { state.userEditedName = true; updateSummary(); });
+  $("name").addEventListener("input", () => { state.userEditedName = true; });
+  $("name").addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); e.target.blur(); } });
 
-  function updateSummary() {
-    const cat = state.categories.find(c => c.name === $("category").value);
-    if (!cat) return;
-    const s = document.getElementById("launch-summary");
-    s.innerHTML = "";
-    const b = t => { const x = document.createElement("strong"); x.textContent = t; return x; };
-    if (cat.count) {
-      s.append("Launching texts the ", b(`${cat.count} new ${cat.name} lead${cat.count === 1 ? "" : "s"}`),
-        " already found, then every new ", b(cat.name), " lead from ", b(state.source.provider_name),
-        " within about a minute of it arriving.");
-    } else {
-      s.append("No new ", b(cat.name), " leads yet. Once launched, every new ", b(cat.name), " lead from ",
-        b(state.source.provider_name), " is texted within about a minute of it arriving.");
-    }
-    s.append(" Saved paused, leads queue up and nothing is sent until you press Start.");
-  }
-
-  // ---------- Step 4: save ----------
-  window.saveCampaign = async function (launch) {
+  // ---------- Save / Launch / Schedule / Delete ----------
+  window.toggleSchedule = function () {
+    const box = $("schedule-box");
+    box.classList.toggle("hidden");
+    if (!box.classList.contains("hidden")) $("scheduled-at").focus();
+  };
+  window.discardCampaign = async function () {
+    const ok = await window.showAppConfirm({ title: "Delete campaign", message: "Discard this campaign? Nothing has been saved or sent.", confirmText: "Delete" });
+    if (ok) window.location.href = "{% url 'campaigns:list' %}";
+  };
+  window.saveCampaign = async function (mode) {
     const cat = state.categories.find(c => c.name === $("category").value);
     if (!state.source || !cat) return;
     const message = $("message").value.trim();
     if (!message) { toast("Write the message first.", "error"); $("message").focus(); return; }
-    if (launch) {
+    const when = $("scheduled-at").value;
+    if (mode === "schedule" && !when) { toast("Pick when it should start.", "error"); $("scheduled-at").focus(); return; }
+    if (mode === "launch") {
       const ok = await window.showAppConfirm({
-        title: "Launch continuous campaign",
+        title: "Launch campaign",
         message: (cat.count ? `This texts ${cat.count} ${cat.name} lead${cat.count === 1 ? "" : "s"} now (within legal hours), then` : "This texts")
           + ` every new ${cat.name} lead as it arrives, until you pause it.`,
         confirmText: "Launch", variant: "primary",
       });
       if (!ok) return;
     }
-    const btns = [$("btn-launch"), $("btn-save-paused")];
-    btns.forEach(b => b.disabled = true);
-    const active = launch ? $("btn-launch") : $("btn-save-paused");
-    const label = active.textContent;
+    const buttons = [...document.querySelectorAll("#actions button")];
+    buttons.forEach(b => b.disabled = true);
+    const active = document.querySelector(`#actions [data-act="${mode === "schedule" ? "schedule-confirm" : mode}"]`);
+    const label = active.innerHTML;
     active.innerHTML = '<span class="cc-spin"></span>';
     $("save-error").classList.add("hidden");
     const fd = new FormData();
@@ -470,8 +474,10 @@
     fd.append("template_id", $("template").value);
     fd.append("message", message);
     fd.append("phone_number_id", $("phone").value);
-    fd.append("name", $("name").value.trim());
-    fd.append("launch", launch ? "1" : "0");
+    const name = $("name").value.trim();
+    fd.append("name", name === "New continuous campaign" ? "" : name);
+    fd.append("mode", mode);
+    if (mode === "schedule") fd.append("scheduled_at", when);
     try {
       const resp = await fetch(URLS.save, { method: "POST", headers: { "X-CSRFToken": CSRF, "X-Requested-With": "XMLHttpRequest" }, body: fd });
       const data = await resp.json().catch(() => ({ message: "Unexpected response from the server." }));
@@ -483,8 +489,8 @@
     } catch (err) {
       $("save-error").textContent = err.message;
       $("save-error").classList.remove("hidden");
-      btns.forEach(b => b.disabled = false);
-      active.textContent = label;
+      buttons.forEach(b => b.disabled = false);
+      active.innerHTML = label;
     }
   };
 

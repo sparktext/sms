@@ -276,14 +276,15 @@ def _import_contact(source, data):
 # Routing leads into campaigns
 # ------------------------------------------------------------------------------------------------------------------
 
-ROUTABLE = (Campaign.Status.SENDING, Campaign.Status.PAUSED)
+# Live, paused and scheduled campaigns all take new leads (they queue until the campaign is live)
+ROUTABLE = (Campaign.Status.SENDING, Campaign.Status.PAUSED, Campaign.Status.SCHEDULED)
 
 
 def campaign_for_category(source, category):
     """The continuous campaign texting this category of this source's leads (Live ones first, then oldest)."""
     return (Campaign.objects.filter(kind=Campaign.Kind.CONTINUOUS, lead_source=source,
                                     lead_category__iexact=category, status__in=ROUTABLE)
-            .order_by("-status", "created_at").first())       # "sending" sorts after "paused": Live first
+            .order_by("-status", "created_at").first())       # sending > scheduled > paused: Live first
 
 
 def route_lead(rl: RemoteLead) -> Campaign | None:

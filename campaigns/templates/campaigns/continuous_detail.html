@@ -53,38 +53,23 @@
   <!-- Health / notices -->
   <div id="notices" class="space-y-2" aria-live="polite"></div>
 
-  <!-- Source + message summary -->
-  <div class="bg-white rounded-2xl border border-gray-200 shadow-2xs p-4 flex flex-wrap items-start gap-4">
-    <div class="flex items-center gap-3 min-w-0">
-      <span class="w-9 h-9 rounded-xl text-white font-bold text-sm flex items-center justify-center shrink-0" style="background: {{ provider.color|default:'#64748b' }}">{{ provider.monogram|default:"?" }}</span>
-      <div class="min-w-0">
-        <div class="text-xs font-bold text-gray-900">New <span class="text-violet-700">{{ campaign.lead_category }}</span> leads · {{ provider.name|default:"CRM" }}</div>
-        <div class="text-[11px] text-gray-500 truncate">
-          {% if source %}{{ source.base_url|cut:"https://" }} · {% endif %}<span id="last-check">checking…</span>
-        </div>
-      </div>
-    </div>
-    <div class="flex-1 min-w-[240px] text-[11px] text-gray-600 bg-gray-50 border border-gray-100 rounded-xl px-3 py-2 leading-relaxed">
-      <span class="font-semibold text-gray-500 uppercase tracking-wide text-[9px] block mb-0.5">Message</span>
-      <span class="whitespace-pre-line">{{ campaign.message_template }}</span>
-    </div>
-    <div class="text-[11px] text-gray-500 shrink-0">
-      <span class="font-semibold text-gray-500 uppercase tracking-wide text-[9px] block mb-0.5">From</span>
-      {{ campaign.phone_number.e164|default:"Default number" }}
+  <!-- Stats: queue is right now; the rest are for the chosen dates -->
+  <div class="bg-white rounded-2xl border border-gray-200 shadow-2xs flex flex-wrap items-stretch divide-x divide-gray-100">
+    <div class="flex-1 min-w-[88px] px-4 py-3"><div class="text-[10px] font-semibold uppercase tracking-wide text-gray-400">In queue</div><div id="s-queue" class="text-lg font-bold text-gray-900 tabular-nums leading-tight mt-0.5">0</div></div>
+    <div class="flex-1 min-w-[88px] px-4 py-3"><div class="text-[10px] font-semibold uppercase tracking-wide text-gray-400">Sent</div><div id="s-sent" class="text-lg font-bold text-brand-600 tabular-nums leading-tight mt-0.5">0</div></div>
+    <div class="flex-1 min-w-[88px] px-4 py-3"><div class="text-[10px] font-semibold uppercase tracking-wide text-gray-400">Delivered</div><div id="s-delivered" class="text-lg font-bold text-emerald-600 tabular-nums leading-tight mt-0.5">0</div></div>
+    <div class="flex-1 min-w-[88px] px-4 py-3"><div class="text-[10px] font-semibold uppercase tracking-wide text-gray-400">Failed</div><div id="s-failed" class="text-lg font-bold text-rose-600 tabular-nums leading-tight mt-0.5">0</div></div>
+    <div class="flex-1 min-w-[88px] px-4 py-3"><div class="text-[10px] font-semibold uppercase tracking-wide text-gray-400">Skipped</div><div id="s-skipped" class="text-lg font-bold text-gray-500 tabular-nums leading-tight mt-0.5">0</div></div>
+    <div class="flex items-center px-3 py-2">
+      <label for="period" class="sr-only">Dates</label>
+      <select id="period" onchange="changePeriod()" class="text-xs font-medium text-gray-700 bg-gray-50 border border-gray-200 rounded-lg px-2.5 py-1.5 focus:outline-none focus:ring-2 focus:ring-brand-500/20 cursor-pointer">
+        {% for key, label in periods %}<option value="{{ key }}">{{ label }}</option>{% endfor %}
+      </select>
     </div>
   </div>
 
-  <!-- Stats -->
-  <div class="grid grid-cols-2 sm:grid-cols-5 gap-3">
-    <div class="bg-white rounded-2xl border border-gray-200 shadow-2xs p-3.5"><div class="text-[10px] font-semibold uppercase tracking-wide text-gray-500">In queue</div><div id="s-queue" class="text-xl font-bold text-gray-900 mt-0.5 tabular-nums">0</div></div>
-    <div class="bg-white rounded-2xl border border-gray-200 shadow-2xs p-3.5"><div class="text-[10px] font-semibold uppercase tracking-wide text-gray-500">Sent</div><div id="s-sent" class="text-xl font-bold text-brand-600 mt-0.5 tabular-nums">0</div></div>
-    <div class="bg-white rounded-2xl border border-gray-200 shadow-2xs p-3.5"><div class="text-[10px] font-semibold uppercase tracking-wide text-gray-500">Delivered</div><div id="s-delivered" class="text-xl font-bold text-emerald-600 mt-0.5 tabular-nums">0</div></div>
-    <div class="bg-white rounded-2xl border border-gray-200 shadow-2xs p-3.5"><div class="text-[10px] font-semibold uppercase tracking-wide text-gray-500">Failed</div><div id="s-failed" class="text-xl font-bold text-rose-600 mt-0.5 tabular-nums">0</div></div>
-    <div class="bg-white rounded-2xl border border-gray-200 shadow-2xs p-3.5 col-span-2 sm:col-span-1"><div class="text-[10px] font-semibold uppercase tracking-wide text-gray-500">Skipped</div><div id="s-skipped" class="text-xl font-bold text-gray-500 mt-0.5 tabular-nums">0</div></div>
-  </div>
-
-  <!-- Lanes -->
-  <div class="grid lg:grid-cols-[1fr_auto_1fr] gap-3 items-stretch">
+  <!-- Lanes: queue -> sent -->
+  <div class="grid grid-cols-2 gap-3 items-stretch">
     <section class="bg-white rounded-2xl border border-gray-200 shadow-2xs flex flex-col min-w-0">
       <header class="px-4 py-3 border-b border-gray-100 flex items-center justify-between">
         <h2 class="text-xs font-bold text-gray-900 flex items-center gap-2">Queue <span id="q-count" class="px-1.5 py-0.5 rounded-md bg-gray-100 text-gray-600 text-[10px] tabular-nums">0</span></h2>
@@ -92,11 +77,6 @@
       </header>
       <ul id="lane-queue" class="lv-lane p-2 space-y-1.5 flex-1" aria-label="Leads waiting to be texted"></ul>
     </section>
-
-    <div class="hidden lg:flex flex-col items-center justify-center text-gray-300 px-1" aria-hidden="true">
-      <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 7l5 5m0 0l-5 5m5-5H6"/></svg>
-    </div>
-
     <section class="bg-white rounded-2xl border border-gray-200 shadow-2xs flex flex-col min-w-0">
       <header class="px-4 py-3 border-b border-gray-100 flex items-center justify-between">
         <h2 class="text-xs font-bold text-gray-900 flex items-center gap-2">Sent &amp; delivered <span id="d-count" class="px-1.5 py-0.5 rounded-md bg-gray-100 text-gray-600 text-[10px] tabular-nums">0</span></h2>
@@ -112,6 +92,8 @@
 (function () {
   const CID = {{ campaign.id }};
   const CSRF = document.querySelector("[name=csrfmiddlewaretoken]").value;
+  let period = "today";
+  let scheduledLabel = "";
   const URLS = { live: `/campaigns/${CID}/live/`, action: `/campaigns/${CID}/continuous-action/`, list: "{% url 'campaigns:list' %}" };
   const ACTIVE = new Set(["pending", "queued"]);
   const BADGE = {
@@ -262,6 +244,12 @@
       pill.append(" Live");
       btn.className = "inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-gray-700 bg-white hover:bg-gray-50 border border-gray-200 rounded-xl transition shadow-2xs cursor-pointer";
       btn.innerHTML = '<svg class="w-3.5 h-3.5" fill="currentColor" viewBox="0 0 24 24"><path d="M6 5h4v14H6zM14 5h4v14h-4z"/></svg>Pause';
+    } else if (s === "scheduled") {
+      pill.className = "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold border bg-violet-50 text-violet-700 border-violet-200";
+      pill.insertAdjacentHTML("beforeend", '<span class="w-1.5 h-1.5 rounded-full bg-violet-500"></span>');
+      pill.append(" Starts " + (scheduledLabel || "soon"));
+      btn.className = "inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-brand-600 hover:bg-brand-700 rounded-xl transition shadow-xs cursor-pointer";
+      btn.innerHTML = '<svg class="w-3.5 h-3.5" fill="currentColor" viewBox="0 0 24 24"><path d="M7 5v14l12-7z"/></svg>Start now';
     } else {
       pill.className = "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold border bg-gray-50 text-gray-600 border-gray-200";
       pill.insertAdjacentHTML("beforeend", '<span class="w-1.5 h-1.5 rounded-full bg-gray-400"></span>');
@@ -269,7 +257,7 @@
       btn.className = "inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-brand-600 hover:bg-brand-700 rounded-xl transition shadow-xs cursor-pointer";
       btn.innerHTML = '<svg class="w-3.5 h-3.5" fill="currentColor" viewBox="0 0 24 24"><path d="M7 5v14l12-7z"/></svg>Start';
     }
-    $("q-hint").textContent = s === "sending" ? "Texted in order" : "Held until you press Start";
+    $("q-hint").textContent = s === "sending" ? "Texted in order" : (s === "scheduled" ? "Held until it starts" : "Held until you press Start");
   }
   function setStats(d) {
     const set = (id, v) => { if (v !== undefined && v !== null) $(id).textContent = Number(v).toLocaleString(); };
@@ -293,11 +281,11 @@
     else if (src.last_error) box.append(notice("warn", "Last check of your CRM had a problem: " + src.last_error + " We keep retrying automatically."));
     if (d.status === "sending" && d.worker_running === false) box.append(notice("warn", "The sending worker isn't running, so texts are on hold. They'll go out as soon as it's back."));
     if (d.status === "sending" && d.waiting) box.append(notice("info", "Outside texting hours. Queued leads will be texted " + d.waiting + "."));
-    $("last-check").textContent = src.last_ok_at ? "last checked " + src.last_ok_at : (src.auth_failed ? "not connected" : "checking…");
   }
 
   // ---------- full snapshot (first paint + polling) ----------
   function applySnapshot(d, animate) {
+    scheduledLabel = d.scheduled_label || "";
     setStatus(d.status);
     const seen = new Set();
     if (!animate) {
@@ -316,9 +304,13 @@
     refreshEmpty();
   }
 
+  window.changePeriod = function () { period = $("period").value; poll(); };
+  let soonTimer = null;
+  const pollSoon = () => { clearTimeout(soonTimer); soonTimer = setTimeout(poll, 800); };
+
   async function poll() {
     try {
-      const resp = await fetch(URLS.live, { headers: { "X-Requested-With": "XMLHttpRequest" }, cache: "no-store" });
+      const resp = await fetch(`${URLS.live}?period=${encodeURIComponent(period)}`, { headers: { "X-Requested-With": "XMLHttpRequest" }, cache: "no-store" });
       if (resp.status === 404) { window.location.href = URLS.list; return; }
       const d = await resp.json();
       if (d.status === "success") applySnapshot(d, true);
@@ -337,7 +329,8 @@
       if (p.event !== "campaign_progress") return;
       if (p.status && p.status !== status) setStatus(p.status);
       (p.recipients || []).forEach(r => applyRecipient(r, true));
-      setStats({ sent_count: p.sent_count, delivered_count: p.delivered_count, failed_count: p.failed_count, skipped_count: p.skipped_count });
+      $("s-queue").textContent = $("lane-queue").querySelectorAll("li[data-rid]").length.toLocaleString();
+      pollSoon();                                  // the numbers are per date range: ask the server
     };
     ws.onclose = () => { ws = null; setTimeout(connect, wsRetry); wsRetry = Math.min(wsRetry * 2, 30000); };
   }
@@ -355,7 +348,7 @@
     if (busy) return;
     const starting = status !== "sending";
     if (starting) {
-      const ok = await window.showAppConfirm({ title: "Start campaign", message: "Queued leads will be texted now (within texting hours), and every new lead from then on.", confirmText: "Start", variant: "primary" });
+      const ok = await window.showAppConfirm({ title: "Start campaign", message: (status === "scheduled" ? "Start now instead of at the scheduled time? " : "") + "Queued leads will be texted now (within texting hours), and every new lead from then on.", confirmText: "Start", variant: "primary" });
       if (!ok) return;
     }
     busy = true; $("btn-toggle").disabled = true;

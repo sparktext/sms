@@ -495,3 +495,73 @@ class LiveUpdateResilienceTests(ContinuousBase):
         ws_broadcast.send_to_group(layer, "g", {})         # skipped: no second wait on a dead connection
         ws_broadcast.send_to_group(layer, "g", {})
         self.assertEqual(DeadLayer.calls, 1)
+
+
+class ScheduleAndStatsTests(ContinuousBase):
+    def _local(self, dt):
+        return dt.astimezone(ZoneInfo(self.org.timezone)).strftime("%Y-%m-%dT%H:%M")
+
+    def test_schedule_creates_a_scheduled_campaign_that_still_collects_leads(self):
+        self.source.auto_create_campaigns = False
+        self.source.save()
+        when = timezone.now() + timedelta(days=1)
+        resp = self.web.post(reverse("campaigns:continuous_save"), {
+            "source_id": self.source.id, "category": "Auto", "message": "Hi!", "mode": "schedule",
+            "scheduled_at": self._local(when)})
+        self.assertEqual(resp.status_code, 200, resp.content)
+        camp = Campaign.objects.get(id=resp.json()["campaign_id"])
+        self.assertEqual(camp.status, Campaign.Status.SCHEDULED)
+        self.assertLess(abs((camp.scheduled_at - when).total_seconds()), 61)
+        self.fake.add(1701)
+        self.sync()
+        self.assertEqual(camp.recipients.count(), 1)              # queued, waiting for the start time
+        self.assertEqual(camp.recipients.get().status, CampaignRecipient.Status.PENDING)
+
+    def test_schedule_needs_a_future_time(self):
+        resp = self.web.post(reverse("campaigns:continuous_save"), {
+            "source_id": self.source.id, "category": "Auto", "message": "Hi!", "mode": "schedule",
+            "scheduled_at": self._local(timezone.now() - timedelta(hours=1))})
+        self.assertEqual(resp.status_code, 400)
+        self.assertFalse(Campaign.objects.exists())
+
+    def test_save_keeps_it_paused(self):
+        resp = self.web.post(reverse("campaigns:continuous_save"), {
+            "source_id": self.source.id, "category": "Auto", "message": "Hi!", "mode": "save"})
+        self.assertEqual(Campaign.objects.get(id=resp.json()["campaign_id"]).status, Campaign.Status.PAUSED)
+
+    def test_scheduled_campaign_can_start_now_or_be_paused(self):
+        camp = self.continuous(status=Campaign.Status.SCHEDULED, scheduled_at=timezone.now() + timedelta(days=1))
+        url = reverse("campaigns:continuous_action", args=[camp.id])
+        xhr = {"HTTP_X_REQUESTED_WITH": "XMLHttpRequest"}
+        self.assertEqual(self.web.post(url, {"action": "pause"}, **xhr).json()["campaign_status"], "paused")
+        camp.refresh_from_db()
+        self.assertIsNone(camp.scheduled_at)
+        Campaign.objects.filter(pk=camp.pk).update(status=Campaign.Status.SCHEDULED,
+                                                   scheduled_at=timezone.now() + timedelta(days=1))
+        self.assertEqual(self.web.post(url, {"action": "start"}, **xhr).json()["campaign_status"], "sending")
+
+    def test_stats_are_per_date_but_queue_is_now(self):
+        camp = self.continuous()
+        for rid in (1801, 1802, 1803):
+            self.fake.add(rid)
+        self.sync()
+        process_campaign_batch(camp, limit=2)                     # 2 sent today, 1 still queued
+        old = camp.recipients.filter(status=CampaignRecipient.Status.SENT).first()
+        CampaignRecipient.objects.filter(pk=old.pk).update(sent_at=timezone.now() - timedelta(days=3))
+        live = reverse("campaigns:continuous_live", args=[camp.id])
+        today = self.web.get(live, {"period": "today"}).json()
+        week = self.web.get(live, {"period": "7d"}).json()
+        yesterday = self.web.get(live, {"period": "yesterday"}).json()
+        self.assertEqual((today["sent_count"], week["sent_count"], yesterday["sent_count"]), (1, 2, 0))
+        self.assertEqual(today["queue_count"], 1)
+        self.assertEqual(week["queue_count"], 1)
+        self.assertEqual(self.web.get(live, {"period": "nonsense"}).json()["period"], "today")
+
+    def test_wizard_hides_phone_with_one_number_and_has_editable_name(self):
+        page = self.web.get(reverse("campaigns:continuous_create")).content.decode()
+        self.assertIn('id="name"', page)
+        self.assertIn('type="hidden" id="phone"', page)
+        self.assertNotIn("Send from", page)
+        PhoneNumber.objects.create(organization=self.org, e164="+14155550001", is_active=True, label="Second")
+        page = self.web.get(reverse("campaigns:continuous_create")).content.decode()
+        self.assertIn("Send from", page)

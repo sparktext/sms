@@ -53,10 +53,21 @@ def _error(message: str, status: int = 400):
     return JsonResponse({"status": "error", "message": message}, status=status)
 
 
+def _zone(org) -> ZoneInfo:
+    from core.timezones import org_timezone
+    return ZoneInfo(org_timezone(org))
+
+
 def _start_of_day(org, days_back: int):
-    tz = ZoneInfo(getattr(org, "timezone", "") or "America/Los_Angeles")
+    tz = _zone(org)
     today = timezone.now().astimezone(tz).date() - timedelta(days=days_back)
     return timezone.datetime(today.year, today.month, today.day, tzinfo=tz)
+
+
+def _schedule_label(campaign) -> str:
+    if campaign.status != Campaign.Status.SCHEDULED or not campaign.scheduled_at:
+        return ""
+    return timezone.localtime(campaign.scheduled_at, _zone(campaign.organization)).strftime("%b %d, %I:%M %p")
 
 
 def _source_json(source: LeadSource) -> dict:
@@ -94,7 +105,11 @@ def continuous_create(request):
                  .order_by("name")]
     phones = list(PhoneNumber.objects.filter(organization=org, is_active=True))
     default_phone = PhoneNumber.get_default_for_org(org)
+    from core.timezones import timezone_label
+    zone = _zone(org)
     return render(request, "campaigns/continuous_create.html", {
+        "schedule_min_local": timezone.localtime(timezone.now(), zone).strftime("%Y-%m-%dT%H:%M"),
+        "workspace_tz_label": timezone_label(str(zone)),
         "providers": PROVIDERS,
         "sources_json": json.dumps([_source_json(s) for s in sources]),
         "templates_json": json.dumps(templates),
@@ -207,7 +222,21 @@ def continuous_save(request):
         body = template.body if template else default_message_for(category)
     if len(body) > 1600:
         return _error("The message is too long (1,600 characters max).")
-    launch = request.POST.get("launch") == "1"
+    # save = paused (nothing sent until Start), launch = live now, schedule = goes live at scheduled_at
+    mode = request.POST.get("mode") or ("launch" if request.POST.get("launch") == "1" else "save")
+    if mode not in ("save", "launch", "schedule"):
+        return _error("Unknown action.")
+    scheduled_at = None
+    if mode == "schedule":
+        from datetime import datetime
+        raw = request.POST.get("scheduled_at", "").strip()
+        try:
+            scheduled_at = timezone.make_aware(datetime.strptime(raw, "%Y-%m-%dT%H:%M"), _zone(org))
+        except ValueError:
+            return _error("Pick the date and time to start.")
+        if scheduled_at <= timezone.now():
+            return _error("Pick a time in the future to schedule it.")
+    launch = mode == "launch"
     name = request.POST.get("name", "").strip()[:200]
     if not name:
         from .services import _next_campaign_name
@@ -215,18 +244,20 @@ def continuous_save(request):
 
     campaign = Campaign.objects.create(
         organization=org, name=name, phone_number=phone, message_template=body, kind=Campaign.Kind.CONTINUOUS,
-        status=Campaign.Status.SENDING if launch else Campaign.Status.PAUSED,
+        status={"launch": Campaign.Status.SENDING, "schedule": Campaign.Status.SCHEDULED}.get(mode, Campaign.Status.PAUSED),
+        scheduled_at=scheduled_at,
         started_at=timezone.now() if launch else None, lead_source=source, lead_category=category,
         created_by=request.user,
     )
     queued = backfill(campaign)
     team_event(request, AccountEvent.EventType.CAMPAIGN_CREATED, campaign_id=campaign.id, kind="continuous",
                category=category, source_id=source.id, template=template.name if template else "",
-               launched=launch, leads_queued=queued)
+               launched=launch, mode=mode, scheduled_at=scheduled_at.isoformat() if scheduled_at else "",
+               leads_queued=queued)
     if launch:
         team_event(request, AccountEvent.EventType.CAMPAIGN_STARTED, campaign_id=campaign.id)
-    logger.info("Continuous campaign #%s created org=%s category=%s launched=%s queued=%d", campaign.id, org.id,
-                category, launch, queued)
+    logger.info("Continuous campaign #%s created org=%s category=%s mode=%s queued=%d", campaign.id, org.id,
+                category, mode, queued)
     try:
         from .ws_broadcast import broadcast_campaign_list_update
         broadcast_campaign_list_update(campaign, action="created")
@@ -246,12 +277,38 @@ def render_continuous_detail(request, campaign):
         "source": campaign.lead_source,
         "provider": next((p for p in PROVIDERS if campaign.lead_source and p["id"] == campaign.lead_source.provider), {}),
         "snapshot_json": json.dumps(live_snapshot(campaign)),
+        "periods": PERIODS,
     })
 
 
-def live_snapshot(campaign) -> dict:
+PERIODS = [("today", "Today"), ("yesterday", "Yesterday"), ("7d", "Last 7 days"), ("30d", "Last 30 days"),
+           ("all", "All time")]
+
+
+def period_stats(campaign, period: str) -> dict:
+    """Sent / delivered / failed / skipped in a date range (the workspace's days). Sent = a send was attempted."""
+    from django.db.models import Count, Q
+    from django.db.models.functions import Coalesce
+    S = CampaignRecipient.Status
+    qs = CampaignRecipient.objects.filter(campaign=campaign).annotate(when=Coalesce("sent_at", "created_at"))
+    if period != "all":
+        days_back = {"today": 0, "yesterday": 1, "7d": 6, "30d": 29}.get(period, 0)
+        start = _start_of_day(campaign.organization, days_back)
+        end = _start_of_day(campaign.organization, 0) + timedelta(days=1) if period != "yesterday" \
+            else _start_of_day(campaign.organization, 0)
+        qs = qs.filter(when__gte=start, when__lt=end)
+    return qs.aggregate(
+        sent_count=Count("id", filter=Q(status__in=[S.SENT, S.DELIVERED, S.FAILED])),
+        delivered_count=Count("id", filter=Q(status=S.DELIVERED)),
+        failed_count=Count("id", filter=Q(status=S.FAILED)),
+        skipped_count=Count("id", filter=Q(status=S.SKIPPED)),
+    )
+
+
+def live_snapshot(campaign, period: str = "today") -> dict:
     from .services import refresh_campaign_counts, waiting_summary
     refresh_campaign_counts(campaign)
+    period = period if period in dict(PERIODS) else "today"
     S = CampaignRecipient.Status
     recips = CampaignRecipient.objects.filter(campaign=campaign).select_related("contact", "message")
     queue = [recipient_payload(r) for r in recips.filter(status__in=[S.PENDING, S.QUEUED]).order_by("id")[:LIVE_LIMIT]]
@@ -274,9 +331,10 @@ def live_snapshot(campaign) -> dict:
         "status": campaign.status, "status_display": campaign.get_status_display(),
         "queue": queue, "done": done,
         "queue_count": recips.filter(status__in=[S.PENDING, S.QUEUED]).count(),
-        "sent_count": campaign.sent_count, "delivered_count": campaign.delivered_count,
-        "failed_count": campaign.failed_count, "skipped_count": campaign.skipped_count,
+        "period": period,
+        **period_stats(campaign, period),
         "total": campaign.total_recipients,
+        "scheduled_label": _schedule_label(campaign),
         "waiting": waiting_label,
         "worker_running": worker_running,
         "source": {
@@ -292,7 +350,7 @@ def live_snapshot(campaign) -> dict:
 @manager_required
 def continuous_live(request, campaign_id):
     campaign = get_object_or_404(Campaign, id=campaign_id, organization=_org(request), kind=Campaign.Kind.CONTINUOUS)
-    return JsonResponse({"status": "success", **live_snapshot(campaign)})
+    return JsonResponse({"status": "success", **live_snapshot(campaign, request.GET.get("period", "today"))})
 
 
 @login_required
@@ -313,22 +371,24 @@ def continuous_action(request, campaign_id):
     if action == "start":
         if campaign.lead_source and campaign.lead_source.auth_failed:
             return done(False, "The CRM rejected the saved API key. Reconnect it before starting.", 400)
-        if campaign.status not in (Campaign.Status.PAUSED, Campaign.Status.DRAFT):
+        if campaign.status not in (Campaign.Status.PAUSED, Campaign.Status.DRAFT, Campaign.Status.SCHEDULED):
             return done(False, "This campaign is already live.", 400)
         other = campaign_for_category(campaign.lead_source, campaign.lead_category)
         if other and other.id != campaign.id and other.status == Campaign.Status.SENDING:
             return done(False, f"“{other.name}” is already live for {campaign.lead_category} leads.", 409)
         campaign.status = Campaign.Status.SENDING
         campaign.started_at = campaign.started_at or timezone.now()
-        campaign.save(update_fields=["status", "started_at"])
+        campaign.scheduled_at = None                      # started by hand: any schedule is done with
+        campaign.save(update_fields=["status", "started_at", "scheduled_at"])
         team_event(request, AccountEvent.EventType.CAMPAIGN_STARTED, campaign_id=campaign.id)
         logger.info("Continuous campaign #%s started by user=%s", campaign.id, request.user.id)
         message = "Campaign is live. Queued leads are being texted, and new leads will be texted as they arrive."
     elif action == "pause":
-        if campaign.status != Campaign.Status.SENDING:
+        if campaign.status not in (Campaign.Status.SENDING, Campaign.Status.SCHEDULED):
             return done(False, "This campaign isn't live.", 400)
         campaign.status = Campaign.Status.PAUSED
-        campaign.save(update_fields=["status"])
+        campaign.scheduled_at = None                      # pausing a scheduled campaign cancels the schedule
+        campaign.save(update_fields=["status", "scheduled_at"])
         # Claims taken for a batch that hasn't sent yet go back to the queue
         CampaignRecipient.objects.filter(campaign=campaign, status=CampaignRecipient.Status.QUEUED,
                                          message__isnull=True).update(status=CampaignRecipient.Status.PENDING,
