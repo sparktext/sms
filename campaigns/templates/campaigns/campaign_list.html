@@ -50,6 +50,7 @@
     </a>
   </div>
 
+  {% if request.user.is_owner %}{# analytics: owner only #}
   <!-- Summary Metric Tiles -->
   <div class="grid grid-cols-2 lg:grid-cols-4 gap-4">
     <div class="bg-white rounded-2xl p-4 border border-gray-100 shadow-2xs">
@@ -96,6 +97,7 @@
       <p class="text-[11px] text-gray-400 mt-1">Opt-out filters auto-applied</p>
     </div>
   </div>
+  {% endif %}
 
   <!-- Main Card with Filter Tabs & Table -->
   <div class="bg-white rounded-2xl border border-gray-200 shadow-2xs overflow-hidden">
@@ -145,7 +147,7 @@
             <th class="py-3 px-4">Campaign</th>
             <th class="py-3 px-4">Audience & Targeting</th>
             <th class="py-3 px-4">Status</th>
-            <th class="py-3 px-4">Progress / Delivery</th>
+            {% if request.user.is_owner %}<th class="py-3 px-4">Progress / Delivery</th>{% endif %}
             <th class="py-3 px-4">Timing</th>
             <th class="py-3 px-4 text-right">Actions</th>
           </tr>
@@ -227,7 +229,8 @@
               {% endif %}
             </td>
 
-            <!-- Progress Bar -->
+            <!-- Progress Bar (owner only) -->
+            {% if request.user.is_owner %}
             <td class="py-3.5 px-4 min-w-[140px]">
               {% if c.is_continuous %}
               <div class="text-[11px] text-gray-500 font-medium">{{ c.sent_count }} sent · {{ c.delivered_count }} delivered</div>
@@ -247,6 +250,7 @@
               {% endif %}
               {% endif %}
             </td>
+            {% endif %}
 
             <!-- Timing -->
             <td class="py-3.5 px-4 text-gray-500 text-[11px]">
@@ -424,6 +428,7 @@
 
 <!-- Real-Time Dynamic Campaign Synchronization & BFCache Neutralizer -->
 <script>
+  const SHOW_ANALYTICS = {{ request.user.is_owner|yesno:"true,false" }};   // progress column: owner only
 window.openDeleteCampaignModal = function(campaignId, campaignName) {
   const modal = document.getElementById("deleteCampaignModal");
   const label = document.getElementById("deleteCampaignNameLabel");
@@ -530,7 +535,7 @@ window.closeDeleteCampaignModal = function() {
       <td class="py-3.5 px-4 status-cell">
         ${renderStatusBadge(c.status)}
       </td>
-      <td class="py-3.5 px-4 min-w-[140px] progress-cell">
+      ${SHOW_ANALYTICS ? `<td class="py-3.5 px-4 min-w-[140px] progress-cell">
         <div class="flex items-center justify-between text-[11px] text-gray-500 mb-1 font-medium">
           <span>${c.sent_count || 0} / ${c.total_recipients || 0} sent</span>
           <span class="font-bold text-gray-700">${c.progress_percent || 0}%</span>
@@ -538,7 +543,7 @@ window.closeDeleteCampaignModal = function() {
         <div class="w-full h-1.5 bg-gray-100 rounded-full overflow-hidden">
           <div class="h-full bg-brand-600 rounded-full transition-all duration-300" style="width: ${c.progress_percent || 0}%"></div>
         </div>
-      </td>
+      </td>` : ""}
       <td class="py-3.5 px-4 text-gray-500 text-[11px]">
         ${timingHtml}
       </td>

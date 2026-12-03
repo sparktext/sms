@@ -69,11 +69,11 @@ class SlackSettingsPageTests(TestCase):
         self.org.refresh_from_db()
         self.assertEqual(self.org.slack_webhook_url, "")
 
-    def test_agents_can_look_but_not_change(self):
+    def test_agents_cant_open_or_change_it(self):
         self.post(self.agent, action="save", slack_webhook_url=HOOK)
         self.org.refresh_from_db()
         self.assertEqual(self.org.slack_webhook_url, "")
-        self.assertIn("Viewing mode", self.client.get("/settings/slack/").content.decode())
+        self.assertRedirects(self.client.get("/settings/slack/"), "/dashboard/", fetch_redirect_response=False)
 
     def test_test_message_and_disconnect(self):
         self.post(self.owner, action="save", slack_webhook_url=HOOK, slack_events=["hot_lead"])

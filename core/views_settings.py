@@ -76,6 +76,7 @@ def _clock_text(dt) -> str:
 
 
 @login_required
+@manager_required
 def settings_redirect(request):
     """Redirect top-level /settings/ to company profile."""
     return redirect("company_profile")
@@ -87,6 +88,7 @@ def settings_redirect(request):
 
 @login_required
 @require_http_methods(["GET", "POST"])
+@manager_required
 def company_profile(request):
     org = request.user.organization
     if not org:
@@ -242,6 +244,7 @@ def _json_or_redirect(request, ok: bool, message: str, status: int = 200, **extr
 
 
 @login_required
+@manager_required
 def team_members(request):
     org = request.user.organization
     if not org:
@@ -548,6 +551,7 @@ def accept_invite(request, token):
 
 @login_required
 @require_http_methods(["GET", "POST"])
+@manager_required
 def lead_routing_settings(request):
     org = request.user.organization
     if not org:
@@ -713,6 +717,7 @@ def _broadcast_sound_update(org):
 
 @login_required
 @require_http_methods(["GET", "POST"])
+@manager_required
 def notification_sound_settings(request):
     org = request.user.organization
     if not org:
@@ -819,6 +824,7 @@ def notification_sound_settings(request):
 
 @login_required
 @require_http_methods(["GET", "POST"])
+@manager_required
 def slack_settings(request):
     from . import slack
 

@@ -191,7 +191,11 @@ def _render_campaign_form(request, org, *, campaign=None, is_edit=False, list_id
         "campaign": campaign,
         "campaign_list_ids": list_ids,
         "phone_numbers": PhoneNumber.objects.filter(organization=org, is_active=True),
-        "contact_lists": ContactList.objects.filter(organization=org).annotate(total_contacts=Count("contacts")),
+        # ticked lists first, then newest: the page shows the first few and the rest behind search / "Show all"
+        "contact_lists": sorted(
+            ContactList.objects.filter(organization=org).annotate(total_contacts=Count("contacts")).order_by("-created_at"),
+            key=lambda lst: lst.id not in (list_ids or []),
+        ),
         "custom_fields": ContactField.objects.filter(organization=org),
         "lead_merge_tags": _lead_merge_tags(org),
         "saved_templates": MessageTemplate.objects.filter(organization=org),

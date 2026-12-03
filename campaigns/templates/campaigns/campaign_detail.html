@@ -187,12 +187,14 @@
         </div>
       </div>
 
-      <!-- Quick Delivery Rate Badge -->
+      <!-- Quick Delivery Rate Badge (owner only: admins get a simpler page) -->
+      {% if request.user.is_owner %}
       <div class="text-right">
         <div id="campaign-delivery-rate" class="text-2xl font-black text-brand-600">{{ campaign.delivery_rate }}%</div>
         <div class="text-[11px] text-gray-500 font-medium">Delivery rate</div>
         <div class="text-[10px] text-gray-400">Texts the carrier confirmed reached the phone</div>
       </div>
+      {% endif %}
     </div>
 
     {% if sending_paused %}
@@ -242,7 +244,8 @@
     </div>
     {% endif %}
 
-    <!-- Progress Bar -->
+    {% if request.user.is_owner %}
+    <!-- Progress Bar (owner only) -->
     <div>
       <div class="flex items-center justify-between text-xs text-gray-600 font-medium mb-1.5">
         <span id="campaign-progress-dispatch-text">Dispatch Progress (<span id="progress-sent-count">{{ campaign.sent_count }}</span> / <span id="progress-total-count">{{ campaign.total_recipients }}</span> messages)</span>
@@ -258,7 +261,8 @@
     </div>
 
     <!-- Metrics Cards Grid -->
-    <div class="grid grid-cols-2 sm:grid-cols-5 gap-3 pt-2">
+    <!-- Top: who, and how many went out. Bottom: what happened to each text (no receipt + delivered + failed = dispatched) -->
+    <div class="grid grid-cols-2 sm:grid-cols-3 gap-3 pt-2">
       <div class="bg-gray-50 rounded-xl p-3 border border-gray-100 text-center">
         <div id="metric-total-recipients" class="text-lg font-bold text-gray-900">{{ campaign.total_recipients }}</div>
         <div class="text-[11px] text-gray-500 font-medium">Total Audience</div>
@@ -271,6 +275,11 @@
         <div id="metric-delivered-count" class="text-lg font-bold text-emerald-600">{{ campaign.delivered_count }}</div>
         <div class="text-[11px] text-gray-500 font-medium">Delivered</div>
       </div>
+      <a href="?status=sent{% if q %}&q={{ q }}{% endif %}" class="bg-gray-50 hover:bg-sky-50/70 rounded-xl p-3 border border-gray-100 hover:border-sky-200 text-center transition block" title="Sent, but the carrier never confirmed it: see who">
+        <div id="metric-no-receipt-count" class="text-lg font-bold text-sky-700">{{ campaign.no_receipt_count }}</div>
+        <div class="text-[11px] text-gray-500 font-medium">No receipt</div>
+        <div class="text-[10px] text-gray-400">Carrier never confirmed</div>
+      </a>
       <a href="?status=failed{% if q %}&q={{ q }}{% endif %}" class="bg-gray-50 hover:bg-rose-50/70 rounded-xl p-3 border border-gray-100 hover:border-rose-200 text-center transition block" title="Filter failed recipients">
         <div id="metric-failed-count" class="text-lg font-bold text-rose-600">{{ campaign.failed_count }}</div>
         <div class="text-[11px] text-gray-500 font-medium">Failed</div>
@@ -280,6 +289,7 @@
         <div class="text-[11px] text-gray-500 font-medium">Skipped (not opted in)</div>
       </a>
     </div>
+    {% endif %}
   </div>
 
   <!-- Middle Grid: Template Preview & Audience Criteria -->
@@ -714,6 +724,8 @@
     if (metricSent) metricSent.textContent = data.sent_count;
     if (metricDelivered) metricDelivered.textContent = data.delivered_count;
     if (metricFailed) metricFailed.textContent = data.failed_count;
+    const metricNoReceipt = document.getElementById("metric-no-receipt-count");
+    if (metricNoReceipt) metricNoReceipt.textContent = Math.max(0, (data.sent_count || 0) - (data.delivered_count || 0) - (data.failed_count || 0));
     if (metricSkipped) metricSkipped.textContent = data.skipped_count;
     if (metricTotal && data.total_recipients) metricTotal.textContent = data.total_recipients;
     if (deliveryRate) deliveryRate.textContent = data.delivery_rate + "%";

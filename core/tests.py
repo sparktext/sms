@@ -71,7 +71,7 @@ class SettingsAndTeamTests(TestCase):
         resp = self.client.post("/settings/profile/", {
             "name": "Hacked Name",
         })
-        self.assertRedirects(resp, "/settings/profile/")
+        self.assertRedirects(resp, "/dashboard/", fetch_redirect_response=False)    # agents don't see Settings
         self.org.refresh_from_db()
         self.assertNotEqual(self.org.name, "Hacked Name")
 
@@ -104,7 +104,7 @@ class SettingsAndTeamTests(TestCase):
         resp = self.client.post("/settings/sounds/", {
             "notification_sound": Organization.NotificationSound.BRIGHT_POP,
         })
-        self.assertRedirects(resp, "/settings/sounds/")
+        self.assertRedirects(resp, "/dashboard/", fetch_redirect_response=False)
         self.org.refresh_from_db()
         self.assertNotEqual(self.org.notification_sound, Organization.NotificationSound.BRIGHT_POP)
 

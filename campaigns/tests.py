@@ -395,7 +395,9 @@ class CampaignsTestSuite(TestCase):
             self.assertIn("status", recip_updates[0])
 
     def test_campaign_detail_renders_websocket_elements(self):
-        self.client.force_login(self.user_a)
+        owner = User.objects.create_user(email="owner_a@example.com", password="password123",
+                                         organization=self.org_a, role=User.Role.OWNER)
+        self.client.force_login(owner)                        # the progress numbers are the owner's view
         campaign = Campaign.objects.create(
             organization=self.org_a,
             created_by=self.user_a,
@@ -1560,6 +1562,18 @@ class CampaignNumbersAddUpTests(TestCase):
         self.assertEqual(c.progress_percent, 100)          # finished campaign: the bar is full
         self.assertEqual(c.delivery_rate, 60)              # 3 of 5, never over 100%
 
+    def test_no_receipt_makes_the_numbers_add_up(self):
+        from campaigns.services import refresh_campaign_counts
+        from core.models import User
+        c = refresh_campaign_counts(self.campaign)
+        self.assertEqual(c.no_receipt_count, 1)            # 5 dispatched = 3 delivered + 1 failed + 1 no receipt
+        owner = User.objects.create_user(email="nr@count.test", password="pw-123456789", organization=self.org,
+                                         role=User.Role.OWNER)
+        self.client.force_login(owner)
+        page = self.client.get(f"/campaigns/{self.campaign.id}/").content.decode()
+        self.assertIn('id="metric-no-receipt-count" class="text-lg font-bold text-sky-700">1<', page)
+        self.assertIn('href="?status=sent"', page)          # opens the leads without a receipt
+
     def test_deleting_its_leads_keeps_the_campaigns_numbers(self):
         from campaigns.services import refresh_campaign_counts
         refresh_campaign_counts(self.campaign)
@@ -1697,3 +1711,80 @@ class LaunchEfficiencyTests(TestCase):
             total, eligible = build_campaign_recipients(camp)
         self.assertEqual((total, eligible), (60, 60))
         self.assertLess(len(q), 20)                            # was one query per lead
+
+
+class CampaignAnalyticsOwnerOnlyTests(TestCase):
+    """Campaign numbers (delivery rate, progress, number cards, summary tiles) are for the owner; admins get a
+    simpler page with the same campaign, message, targeting and recipients."""
+
+    def setUp(self):
+        from messaging.models import PhoneNumber
+        self.org = Organization.objects.create(name="Own Org", slug="own-org")
+        self.owner = User.objects.create_user(email="o@own.test", password="pw-123456789", organization=self.org,
+                                              role=User.Role.OWNER)
+        self.admin = User.objects.create_user(email="a@own.test", password="pw-123456789", organization=self.org,
+                                              role=User.Role.ADMIN)
+        phone = PhoneNumber.objects.create(organization=self.org, e164="+14155550300", is_active=True)
+        self.camp = Campaign.objects.create(organization=self.org, name="Numbers", phone_number=phone,
+                                            message_template="Hi", status=Campaign.Status.COMPLETED)
+
+    def pages(self, user):
+        self.client.force_login(user)
+        return (self.client.get(f"/campaigns/{self.camp.id}/").content.decode(),
+                self.client.get("/campaigns/").content.decode())
+
+    def test_owner_sees_the_numbers(self):
+        detail, listing = self.pages(self.owner)
+        for bit in ('id="campaign-delivery-rate"', 'id="campaign-progress-bar"', 'id="metric-delivered-count"',
+                    'id="metric-no-receipt-count"'):
+            self.assertIn(bit, detail)
+        self.assertIn('id="metric-total-campaigns"', listing)
+        self.assertIn("Progress / Delivery", listing)
+        self.assertIn("const SHOW_ANALYTICS = true", listing)
+
+    def test_admin_gets_the_simple_page(self):
+        detail, listing = self.pages(self.admin)
+        for bit in ('id="campaign-delivery-rate"', 'id="campaign-progress-bar"', 'id="metric-delivered-count"',
+                    'id="metric-no-receipt-count"', "Delivery rate"):
+            self.assertNotIn(bit, detail)
+        self.assertIn("Numbers", detail)                              # the campaign itself is still there
+        self.assertIn("All Recipients", detail)                       # and its recipients
+        self.assertNotIn('id="metric-total-campaigns"', listing)
+        self.assertNotIn("Progress / Delivery", listing)
+        self.assertIn("const SHOW_ANALYTICS = false", listing)
+
+
+class AudienceWithManyListsTests(TestCase):
+    """Many lists on the campaign page: the 6 newest (ticked ones first) show; search and "Show all" for the rest."""
+
+    def setUp(self):
+        from messaging.models import PhoneNumber
+        self.org = Organization.objects.create(name="Many Lists", slug="many-lists")
+        self.owner = User.objects.create_user(email="o@many.test", password="pw-123456789", organization=self.org,
+                                              role=User.Role.OWNER)
+        PhoneNumber.objects.create(organization=self.org, e164="+14155550310", is_active=True)
+        self.client.force_login(self.owner)
+
+    def test_few_lists_look_as_before(self):
+        for i in range(3):
+            ContactList.objects.create(organization=self.org, name=f"L{i}")
+        html = self.client.get("/campaigns/new/").content.decode()
+        self.assertNotIn('id="list-search"', html)
+        self.assertNotIn('id="list-show-all"', html)
+
+    def test_many_lists_show_six_with_search_and_show_all(self):
+        lists = [ContactList.objects.create(organization=self.org, name=f"List {i:02d}") for i in range(10)]
+        html = self.client.get("/campaigns/new/").content.decode()
+        self.assertIn('id="list-search"', html)
+        self.assertIn("Show all 10 lists", html)
+        self.assertEqual(html.count('list-checkbox-card flex'), 10)                # all there, for search
+        self.assertEqual(html.count('has-checked:bg-brand-50/50 hidden"'), 4)      # only 6 visible at first
+        # editing a campaign: its ticked list comes first, even if it's an old one
+        from campaigns.models import Campaign
+        from messaging.models import PhoneNumber
+        camp = Campaign.objects.create(organization=self.org, name="C", message_template="Hi",
+                                       phone_number=PhoneNumber.objects.get(organization=self.org))
+        camp.lists.add(lists[0])
+        page = self.client.get(f"/campaigns/{camp.id}/edit/").content.decode()
+        first = page.index('data-name="list 00"')
+        self.assertLess(first, page.index('data-name="list 09"'))

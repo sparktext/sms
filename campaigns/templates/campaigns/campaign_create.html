@@ -47,17 +47,26 @@
     </div>
 
     <!-- Contact lists (refreshed in place after leads are added) -->
-    <div id="campaign-lists">
+    <div id="campaign-lists" data-few="6">
       {% if contact_lists %}
-      <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 max-h-56 overflow-y-auto">
+      {% if contact_lists|length > 6 %}
+      <!-- Many lists: search them, see what's ticked; only the 6 newest (and ticked ones) show until you search -->
+      <div class="flex flex-wrap items-center gap-2 mb-2">
+        <input type="search" id="list-search" placeholder="Find a list…" oninput="applyListView()" autocomplete="off"
+               class="flex-1 min-w-[12rem] text-xs px-3 py-1.5 bg-white border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-brand-500/20 focus:border-brand-500">
+        <span id="lists-picked" class="text-[11px] text-gray-500"></span>
+      </div>
+      {% endif %}
+      <div id="list-grid" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 max-h-72 overflow-y-auto">
         {% for lst in contact_lists %}
-        <label class="list-checkbox-card flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl border border-gray-200 cursor-pointer transition hover:border-gray-300 has-checked:border-brand-500 has-checked:bg-brand-50/50">
+        <label class="list-checkbox-card flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl border border-gray-200 cursor-pointer transition hover:border-gray-300 has-checked:border-brand-500 has-checked:bg-brand-50/50{% if forloop.counter > 6 and lst.id not in campaign_list_ids %} hidden{% endif %}"
+               data-name="{{ lst.name|lower }}">
           <input
             type="checkbox"
             name="lists"
             value="{{ lst.id }}"
             {% if lst.id in campaign_list_ids %}checked{% endif %}
-            onchange="recalculateAudience()"
+            onchange="recalculateAudience(); applyListView()"
             class="rounded border-gray-300 text-brand-600 focus:ring-brand-500 cursor-pointer"
           />
           <span class="min-w-0 flex-1">
@@ -67,7 +76,14 @@
         </label>
         {% endfor %}
       </div>
-      <p class="text-[11px] text-gray-400 mt-2">Nothing ticked sends to all eligible leads.</p>
+      <p id="list-none-match" class="hidden text-xs text-gray-500 py-2">No list matches that.</p>
+      <div class="flex flex-wrap items-center gap-3 mt-2">
+        <p class="text-[11px] text-gray-400">Nothing ticked sends to all eligible leads.</p>
+        {% if contact_lists|length > 6 %}
+        <button type="button" id="list-show-all" onclick="toggleAllLists()" class="text-[11px] font-semibold text-brand-700 hover:underline cursor-pointer"
+                data-all="Show all {{ contact_lists|length }} lists">Show all {{ contact_lists|length }} lists</button>
+        {% endif %}
+      </div>
       {% else %}
       <p class="text-xs text-gray-500">No lists yet: it goes to all eligible leads.</p>
       {% endif %}
@@ -798,6 +814,48 @@
     if (isoInput) isoInput.value = "";
   }
 
+  // Many lists: the 6 newest plus any ticked ones show; "Show all" or typing in the search shows the rest.
+  let showAllLists = false;
+  function applyListView() {
+    const box = document.getElementById("campaign-lists");
+    if (!box) return;
+    const cards = [...box.querySelectorAll(".list-checkbox-card")];
+    const few = parseInt(box.dataset.few || "6", 10);
+    const term = (document.getElementById("list-search")?.value || "").trim().toLowerCase();
+    let shown = 0, unticked = 0;
+    cards.forEach(card => {
+      const ticked = card.querySelector("input").checked;
+      let show;
+      if (term) show = (card.dataset.name || "").includes(term);
+      else if (showAllLists || cards.length <= few) show = true;
+      else show = ticked || unticked < few;
+      if (!ticked) unticked++;
+      card.classList.toggle("hidden", !show);
+      if (show) shown++;
+    });
+    document.getElementById("list-none-match")?.classList.toggle("hidden", shown > 0 || !term);
+    const picked = cards.filter(c => c.querySelector("input").checked).length;
+    const pickedEl = document.getElementById("lists-picked");
+    if (pickedEl) {
+      pickedEl.innerHTML = picked
+        ? `${picked} selected · <button type="button" onclick="clearPickedLists()" class="font-semibold text-gray-700 hover:underline cursor-pointer">Clear</button>`
+        : "";
+    }
+    const btn = document.getElementById("list-show-all");
+    if (btn) {
+      btn.textContent = showAllLists ? "Show fewer" : btn.dataset.all;
+      btn.classList.toggle("hidden", !!term);
+    }
+  }
+  function toggleAllLists() { showAllLists = !showAllLists; applyListView(); }
+  function clearPickedLists() {
+    document.querySelectorAll("#campaign-lists input[name='lists']:checked").forEach(cb => { cb.checked = false; });
+    recalculateAudience();
+    window.campaignAutosave?.touch();
+    applyListView();
+  }
+  document.addEventListener("DOMContentLoaded", applyListView);
+
   // Leads added from this page (Upload CSV / Add one lead): refresh the lists in place, keep what was ticked, tick
   // the list they went into, and recount the audience. Nothing typed in the campaign is lost.
   window.onLeadsAdded = async function (info) {
@@ -811,6 +869,7 @@
       if (fresh && box) {
         box.innerHTML = fresh.innerHTML;
         box.querySelectorAll("input[name='lists']").forEach(cb => { cb.checked = ticked.has(cb.value); });
+        applyListView();                                   // a new list goes in at the top, ticked
       }
     } catch (e) { /* the counter below still updates */ }
     recalculateAudience();

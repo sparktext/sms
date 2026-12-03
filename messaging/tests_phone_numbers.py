@@ -185,13 +185,10 @@ class MultiNumberRoutingTests(TestCase):
         """Agents have read-only access to phone numbers: cannot add numbers or trigger actions."""
         self.client.force_login(self.agent)
 
-        # GET should show read-only banner and hide action buttons
+        # Agents don't see Settings: the page sends them back to their dashboard
         url = reverse("messaging:phone_numbers_settings")
         resp = self.client.get(url)
-        self.assertEqual(resp.status_code, 200)
-        self.assertContains(resp, "read-only access to Phone Numbers")
-        self.assertNotContains(resp, "+ Add Phone Number")
-        self.assertNotContains(resp, "★ Set as Primary")
+        self.assertRedirects(resp, "/dashboard/", fetch_redirect_response=False)
 
         # POST to add number must be blocked
         add_resp = self.client.post(url, {
@@ -201,7 +198,7 @@ class MultiNumberRoutingTests(TestCase):
         }, follow=True)
         self.assertEqual(add_resp.status_code, 200)
         self.assertFalse(PhoneNumber.objects.filter(e164="+16615559999").exists())
-        self.assertContains(add_resp, "Only Organization Owners and Admins")
+        self.assertContains(add_resp, "Only the workspace owner or admin can do that.")
 
         # POST action must be blocked
         action_url = reverse("messaging:phone_number_action", kwargs={"phone_id": self.num_sales.id})
@@ -209,5 +206,5 @@ class MultiNumberRoutingTests(TestCase):
         self.assertEqual(act_resp.status_code, 200)
         self.num_sales.refresh_from_db()
         self.assertFalse(self.num_sales.is_default)  # Remains false
-        self.assertContains(act_resp, "Only Organization Owners and Admins")
+        self.assertContains(act_resp, "Only the workspace owner or admin can do that.")
 

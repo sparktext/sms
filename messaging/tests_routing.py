@@ -242,11 +242,9 @@ class LeadRoutingTests(TestCase):
         """Agents have read-only access to lead routing: cannot save changes."""
         self.client.force_login(self.agent_bob)
 
-        # GET should show read-only banner and hide save button
+        # Agents don't see Settings: the page sends them back to their dashboard
         resp = self.client.get("/settings/routing/")
-        self.assertEqual(resp.status_code, 200)
-        self.assertContains(resp, "read-only access to Lead Routing")
-        self.assertNotContains(resp, "Save Routing Configuration")
+        self.assertRedirects(resp, "/dashboard/", fetch_redirect_response=False)
 
         # POST must be blocked
         post_resp = self.client.post("/settings/routing/", {
@@ -254,6 +252,6 @@ class LeadRoutingTests(TestCase):
             "max_leads_per_agent": "2",
         }, follow=True)
         self.assertEqual(post_resp.status_code, 200)
-        self.assertContains(post_resp, "Only Owners and Admins")
+        self.assertContains(post_resp, "Only the workspace owner or admin can do that.")
         self.org.refresh_from_db()
         self.assertNotEqual(self.org.max_leads_per_agent, 2)

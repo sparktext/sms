@@ -969,14 +969,21 @@ class SettingsAreForOwnersAndAdminsTests(Base):
         self.owner.refresh_from_db()
         self.assertEqual(self.owner.role, User.Role.OWNER)
 
-    def test_agents_see_settings_read_only(self):
+    def test_agents_dont_see_settings_or_compliance(self):
         self.client.force_login(self.agent)
-        for page in ("/settings/profile/", "/settings/team/", "/settings/phone-numbers/", "/settings/sounds/"):
-            html = self.client.get(page).content.decode()
-            self.assertIn("read-only access", html, page)
-        profile = self.client.get("/settings/profile/").content.decode()
-        self.assertIn('name="call_start" disabled', profile)
-        self.assertIn('name="call_end" disabled', profile)
+        for page in ("/settings/", "/settings/profile/", "/settings/team/", "/settings/phone-numbers/",
+                     "/settings/sounds/", "/settings/slack/", "/settings/routing/", "/compliance/",
+                     "/compliance/opt-outs/", "/compliance/export/", "/compliance/opt-outs/export/"):
+            self.assertRedirects(self.client.get(page), "/dashboard/", fetch_redirect_response=False,
+                                 msg_prefix=page)
+        nav = self.client.get("/dashboard/").content.decode()
+        self.assertNotIn('title="Compliance"', nav)                   # not in the side menu
+        self.assertNotIn('title="Settings"', nav)
+        self.assertNotIn('title: "Compliance Ledger"', nav)           # nor in quick search
+        # what agents still use: switching availability, and recording consent from a lead's page
+        r = self.client.post("/settings/availability/toggle/", {"is_available": "false"},
+                             HTTP_X_REQUESTED_WITH="XMLHttpRequest")
+        self.assertEqual(r.status_code, 200)
 
     def test_admins_can_change_settings(self):
         admin = User.objects.create_user(email="admin@calls.test", password="pw-123456789", organization=self.org,

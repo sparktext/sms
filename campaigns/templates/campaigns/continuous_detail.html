@@ -56,11 +56,11 @@
   <!-- Stats: queue is right now; the rest are for the chosen dates -->
   <div class="bg-white rounded-2xl border border-gray-200 shadow-2xs flex flex-wrap items-stretch divide-x divide-gray-100">
     <div class="flex-1 min-w-[88px] px-4 py-3"><div class="text-[10px] font-semibold uppercase tracking-wide text-gray-400">In queue</div><div id="s-queue" class="text-lg font-bold text-gray-900 tabular-nums leading-tight mt-0.5">0</div></div>
-    <div class="flex-1 min-w-[88px] px-4 py-3"><div class="text-[10px] font-semibold uppercase tracking-wide text-gray-400">Sent</div><div id="s-sent" class="text-lg font-bold text-brand-600 tabular-nums leading-tight mt-0.5">0</div></div>
-    <div class="flex-1 min-w-[88px] px-4 py-3"><div class="text-[10px] font-semibold uppercase tracking-wide text-gray-400">Delivered</div><div id="s-delivered" class="text-lg font-bold text-emerald-600 tabular-nums leading-tight mt-0.5">0</div></div>
-    <div class="flex-1 min-w-[88px] px-4 py-3"><div class="text-[10px] font-semibold uppercase tracking-wide text-gray-400">Failed</div><div id="s-failed" class="text-lg font-bold text-rose-600 tabular-nums leading-tight mt-0.5">0</div></div>
-    <div class="flex-1 min-w-[88px] px-4 py-3"><div class="text-[10px] font-semibold uppercase tracking-wide text-gray-400">Skipped</div><div id="s-skipped" class="text-lg font-bold text-gray-500 tabular-nums leading-tight mt-0.5">0</div></div>
-    <div class="flex items-center px-3 py-2">
+    <div class="flex-1 min-w-[88px] px-4 py-3{% if not request.user.is_owner %} hidden{% endif %}"><div class="text-[10px] font-semibold uppercase tracking-wide text-gray-400">Sent</div><div id="s-sent" class="text-lg font-bold text-brand-600 tabular-nums leading-tight mt-0.5">0</div></div>
+    <div class="flex-1 min-w-[88px] px-4 py-3{% if not request.user.is_owner %} hidden{% endif %}"><div class="text-[10px] font-semibold uppercase tracking-wide text-gray-400">Delivered</div><div id="s-delivered" class="text-lg font-bold text-emerald-600 tabular-nums leading-tight mt-0.5">0</div></div>
+    <div class="flex-1 min-w-[88px] px-4 py-3{% if not request.user.is_owner %} hidden{% endif %}"><div class="text-[10px] font-semibold uppercase tracking-wide text-gray-400">Failed</div><div id="s-failed" class="text-lg font-bold text-rose-600 tabular-nums leading-tight mt-0.5">0</div></div>
+    <div class="flex-1 min-w-[88px] px-4 py-3{% if not request.user.is_owner %} hidden{% endif %}"><div class="text-[10px] font-semibold uppercase tracking-wide text-gray-400">Skipped</div><div id="s-skipped" class="text-lg font-bold text-gray-500 tabular-nums leading-tight mt-0.5">0</div></div>
+    <div class="flex items-center px-3 py-2{% if not request.user.is_owner %} hidden{% endif %}">{# numbers: owner only #}
       <label for="period" class="sr-only">Dates</label>
       <select id="period" onchange="changePeriod()" class="text-xs font-medium text-gray-700 bg-gray-50 border border-gray-200 rounded-lg px-2.5 py-1.5 focus:outline-none focus:ring-2 focus:ring-brand-500/20 cursor-pointer">
         {% for key, label in periods %}<option value="{{ key }}">{{ label }}</option>{% endfor %}

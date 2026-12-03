@@ -191,6 +191,7 @@ class ComplianceViewsTests(TestCase):
             email="legal@compcafe.com",
             password="secretpassword123",
             organization=self.org,
+            role=User.Role.OWNER,                 # Compliance is for owners/admins (agents don't see it)
         )
         self.client.force_login(self.user)
         self.contact = Contact.objects.create(
@@ -425,13 +426,14 @@ class OptOutListTests(TestCase):
         from compliance.models import OptOut
         self.stop()
         self.client.force_login(self.agent)
-        page = self.client.get("/compliance/opt-outs/").content.decode()
-        self.assertIn("+14155550901", page)
-        self.assertIn("Texted STOP", page)
-        self.assertNotIn("+ Add number", page)                                      # agents can't add
+        self.assertRedirects(self.client.get("/compliance/opt-outs/"), "/dashboard/",
+                             fetch_redirect_response=False)                       # agents don't see Compliance
         r = self.client.post("/compliance/opt-outs/add/", {"phone": "+14155550950"}, **self.ajax)
         self.assertEqual(r.status_code, 403)
         self.client.force_login(self.owner)
+        page = self.client.get("/compliance/opt-outs/").content.decode()
+        self.assertIn("+14155550901", page)
+        self.assertIn("Texted STOP", page)
         r = self.client.post("/compliance/opt-outs/add/", {"phone": "(415) 555-0950", "reason": "Asked on a call"},
                              **self.ajax)
         self.assertEqual(r.json()["phone"], "+14155550950")
