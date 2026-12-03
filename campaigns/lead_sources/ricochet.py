@@ -181,6 +181,22 @@ def first_phone(detail: dict, row: dict | None = None) -> str:
     return ""
 
 
+def field_key(raw) -> str:
+    """A Ricochet column name as a SparkText custom field key: lowercase snake_case starting with a letter
+    ("VehicleMake" -> "vehicle_make", "RefID" -> "ref_id"); "" when it can't be one (reserved / no letters)."""
+    from contacts.models import KEY_REGEX, RESERVED_FIELD_NAMES
+    text = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", str(raw or "").strip())        # camelCase -> camel_Case
+    text = re.sub(r"([A-Z]+)([A-Z][a-z])", r"\1_\2", text)                        # HTMLCode -> HTML_Code
+    text = re.sub(r"[^a-z0-9_]", "_", text.lower())
+    text = re.sub(r"_+", "_", re.sub(r"^[^a-z]+", "", text)).strip("_")[:60]
+    if not text or text in RESERVED_FIELD_NAMES or not KEY_REGEX.match(text):
+        return ""
+    return text
+
+
+CORE_FIELDS = ("lead_type", "lead_source", "ricochet_lead_id", "lead_created_at")
+
+
 def to_ingest_dict(detail: dict, row: dict | None, *, lead_id: int, vendor: str, category: str) -> dict:
     """The dict contacts.services.ingest_lead_data understands."""
     row = row or {}
@@ -188,9 +204,9 @@ def to_ingest_dict(detail: dict, row: dict | None, *, lead_id: int, vendor: str,
     for key, value in detail.items():
         if key in _SKIP_FIELDS or value in (None, "", [], {}) or isinstance(value, (dict, list)):
             continue
-        clean = re.sub(r"[^a-zA-Z0-9_]", "_", str(key)).strip("_")
-        if clean:
-            fields[clean[:60]] = str(value)[:500]
+        clean = field_key(key)
+        if clean and clean not in fields:
+            fields[clean] = str(value)[:500]
     fields.update({
         "lead_type": category,                      # lets lead_kind() / template matching read the category
         "lead_source": vendor,

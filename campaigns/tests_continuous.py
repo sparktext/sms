@@ -123,7 +123,7 @@ class RicochetHelpersTests(TestCase):
         data = to_ingest_dict({"firstName": "Ann", "phone": "4155550101", "ssn": "x", "VehicleMake": "Honda",
                                "office_id": 3}, None, lead_id=7, vendor="Everquote", category="Auto")
         self.assertEqual(data["phone"], "4155550101")
-        self.assertEqual(data["custom_fields"]["VehicleMake"], "Honda")
+        self.assertEqual(data["custom_fields"]["vehicle_make"], "Honda")
         self.assertEqual(data["custom_fields"]["lead_type"], "Auto")
         self.assertNotIn("ssn", data["custom_fields"])
         self.assertNotIn("office_id", data["custom_fields"])
@@ -147,6 +147,7 @@ class LeadSourceSecretTests(ContinuousBase):
 
 class SyncTests(ContinuousBase):
     def test_new_leads_since_cutoff_are_imported_and_routed(self):
+        self.continuous("Life")                                    # continuous campaigns already running here
         yesterday = self.today - timedelta(hours=2)
         self.fake.add(101, when=yesterday)                         # before the window: left alone
         self.fake.add(102, status_id=9)                            # not in a "new" status
@@ -184,12 +185,32 @@ class SyncTests(ContinuousBase):
         self.fake.add(251)
         self.fake.add(252)
         RemoteLead.objects.create(source=self.source, remote_id=252, state=RemoteLead.State.PENDING)
+        self.source.last_discovered_at = timezone.now() - timedelta(seconds=20)
+        self.source.save()
         self.sync()
         self.assertEqual(self.fake.list_calls, 0)               # spent the pass on details instead
         self.assertEqual(RemoteLead.objects.get(remote_id=252).state, RemoteLead.State.READY)
         self.sync()                                              # backlog done: the list is read again
         self.assertEqual(self.fake.list_calls, 1)
         self.assertTrue(RemoteLead.objects.filter(remote_id=251, state=RemoteLead.State.READY).exists())
+
+    def test_old_backlog_still_rereads_the_list_once_a_minute(self):
+        RemoteLead.objects.create(source=self.source, remote_id=260, state=RemoteLead.State.PENDING)
+        self.fake.add(260)
+        self.source.last_discovered_at = timezone.now() - timedelta(minutes=5)
+        self.source.save()
+        self.sync()
+        self.assertEqual(self.fake.list_calls, 1)
+        self.assertIsNotNone(self.source.last_discovered_at)
+
+    def test_one_dashboard_refresh_per_pass_not_per_lead(self):
+        for rid in (271, 272, 273):
+            self.fake.add(rid)
+        with patch("messaging.ws_broadcast.broadcast_inbox_event") as sent:
+            self.sync()
+        refreshes = [c for c in sent.call_args_list if c.args[1].get("event") == "dashboard_refresh"]
+        self.assertEqual(RemoteLead.objects.filter(state=RemoteLead.State.READY).count(), 3)
+        self.assertEqual(len(refreshes), 1)
 
     def test_reading_details_in_parallel_is_bounded_by_the_budget(self):
         from campaigns.lead_sources import sync as sync_mod
@@ -198,6 +219,50 @@ class SyncTests(ContinuousBase):
             self.fake.add(rid)
         result = self.sync()
         self.assertEqual(result["ready"], 30)
+
+    def test_ricochet_field_names_are_imported_not_refused(self):
+        # Real Ricochet leads carry columns like RefID / VehicleMake: they used to make every import fail
+        self.fake.add(1201, RefID="A-77", VehicleMake="Honda", Vehicle1Year="2019", **{"First Name": "dup"})
+        result = self.sync()
+        self.assertEqual(result["failed"], 0)
+        rl = RemoteLead.objects.get(remote_id=1201)
+        self.assertEqual(rl.state, RemoteLead.State.READY, rl.note)
+        fields = rl.contact.custom_fields
+        self.assertEqual(fields["ref_id"], "A-77")
+        self.assertEqual(fields["vehicle_make"], "Honda")
+        self.assertEqual(fields["vehicle1_year"], "2019")
+        self.assertEqual(fields["lead_type"], "Auto")
+
+    def test_refused_extra_fields_do_not_lose_the_lead(self):
+        from django.core.exceptions import ValidationError
+
+        from contacts import services as contact_services
+        real = contact_services.ingest_lead_data
+
+        def picky(**kw):
+            if set(kw["raw_dict"]["custom_fields"]) - {"lead_type", "lead_source", "ricochet_lead_id", "lead_created_at"}:
+                raise ValidationError("Unknown custom field 'x'. This field is not approved for this business.")
+            return real(**kw)
+        self.fake.add(1301, SomethingOdd="1")
+        with patch("contacts.services.ingest_lead_data", side_effect=picky):
+            self.sync()
+        rl = RemoteLead.objects.get(remote_id=1301)
+        self.assertEqual(rl.state, RemoteLead.State.READY, rl.note)
+        self.assertNotIn("something_odd", rl.contact.custom_fields)
+
+    def test_invalid_phone_is_skipped_not_failed(self):
+        self.fake.add(1401, phone="19999999999")
+        result = self.sync()
+        self.assertEqual(result["failed"], 0)
+        self.assertEqual(RemoteLead.objects.get(remote_id=1401).state, RemoteLead.State.IGNORED)
+
+    def test_categories_offered_before_any_lead_arrives(self):
+        from campaigns.lead_sources.sync import category_summary
+        ensure_default_campaign_templates(self.org)
+        summary = category_summary(self.source)
+        names = {c["name"]: c["count"] for c in summary["categories"]}
+        self.assertEqual(names.get("Auto"), 0)
+        self.assertEqual(summary["found"], 0)
 
     def test_lead_joins_the_live_campaign_for_its_category(self):
         live = self.continuous("Auto")
@@ -211,9 +276,16 @@ class SyncTests(ContinuousBase):
         ensure_default_campaign_templates(self.org)
         template = match_template(self.org, "Auto")
         self.assertIsNotNone(template)
+        self.continuous("Life")
         self.fake.add(401)
         self.sync()
         self.assertEqual(Campaign.objects.get(lead_category="Auto").message_template, template.body)
+
+    def test_first_scan_creates_no_campaigns_so_the_wizard_can(self):
+        self.fake.add(451)
+        self.sync()
+        self.assertFalse(Campaign.objects.exists())
+        self.assertEqual(RemoteLead.objects.get(remote_id=451).state, RemoteLead.State.READY)
 
     def test_lead_without_type_is_other(self):
         self.fake.add(501, lead_type="")
@@ -291,6 +363,19 @@ class ContinuousViewTests(ContinuousBase):
         self.assertEqual(source.base_url, "https://newco.ricochet.me")
         self.assertNotIn(KEY, source.api_key_encrypted)
         self.assertTrue(AccountEvent.objects.filter(event_type="lead_source_connected").exists())
+
+    @patch("campaigns.lead_sources.ricochet.RicochetClient.new_status_ids", return_value=[8])
+    def test_reconnect_retries_failed_leads(self, _status):
+        self.fake.add(1501)
+        RemoteLead.objects.create(source=self.source, remote_id=1501, state=RemoteLead.State.FAILED, attempts=1,
+                                  note="Couldn't import: Unknown custom field 'RefID'.")
+        self.source.high_water_id = 1501
+        self.source.save()
+        resp = self.web.post(reverse("campaigns:source_connect"), {
+            "provider": "ricochet", "base_url": "acme.ricochet.me", "api_key": "", "collect_days": "0"})
+        self.assertEqual(resp.status_code, 200, resp.content)
+        self.assertEqual(RemoteLead.objects.get(remote_id=1501).state, RemoteLead.State.READY)
+        self.assertEqual(resp.json()["failed"], 0)
 
     def test_connect_rejects_other_hosts_and_bad_keys(self):
         resp = self.web.post(reverse("campaigns:source_connect"), {

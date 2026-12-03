@@ -34,7 +34,7 @@ from .lead_sources.sync import (
     recipient_payload,
     sync_source,
 )
-from .models import Campaign, CampaignRecipient, CampaignTemplate, LeadSource
+from .models import Campaign, CampaignRecipient, CampaignTemplate, LeadSource, RemoteLead
 
 logger = logging.getLogger("campaigns.continuous")
 
@@ -151,6 +151,11 @@ def source_connect(request):
         source.is_active, source.auth_failed = True, False
         source.consecutive_failures, source.last_error, source.next_sync_at = 0, "", None
         source.save()
+        # Reconnecting retries leads that failed to import (e.g. after a fix); they were never texted
+        retried = RemoteLead.objects.filter(source=source, state=RemoteLead.State.FAILED).update(
+            state=RemoteLead.State.PENDING, attempts=0, note="")
+    if retried:
+        logger.info("CRM reconnect source=%s: retrying %d lead(s) that failed before", source.id, retried)
     team_event(request, AccountEvent.EventType.LEAD_SOURCE_CONNECTED, provider=provider, base_url=base_url,
                ok=True, source_id=source.id, key_hint=source.api_key_hint, collect_days=days,
                reconnected=bool(existing))

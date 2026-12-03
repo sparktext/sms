@@ -78,7 +78,10 @@ def sync_source(source: LeadSource, budget_seconds: float = 10.0, force_discover
         # While a first scan is still reading lead details, don't spend the pass re-reading the list
         if force_discover or _needs_discovery(source, now):
             result["discovered"] = _discover(client, source, deadline)
-        stats = _enrich(client, source, deadline)
+            source.last_discovered_at = now
+        from messaging.ws_broadcast import batched_dashboard_refresh
+        with batched_dashboard_refresh():           # one dashboard refresh per pass, not one per imported lead
+            stats = _enrich(client, source, deadline)
         result.update(stats)
         backlog = RemoteLead.objects.filter(source=source, state=RemoteLead.State.PENDING).exists()
         source.last_ok_at = now
@@ -113,18 +116,16 @@ def sync_source(source: LeadSource, budget_seconds: float = 10.0, force_discover
     finally:
         source.last_sync_at = now
         source.sync_lock_until = None
-        source.save(update_fields=["last_sync_at", "last_ok_at", "next_sync_at", "consecutive_failures",
+        source.save(update_fields=["last_sync_at", "last_ok_at", "last_discovered_at", "next_sync_at", "consecutive_failures",
                                    "last_error", "last_error_at", "auth_failed", "high_water_id", "sync_lock_until"])
     return result
 
 
 def _needs_discovery(source, now) -> bool:
-    """False while leads found under a minute ago are still waiting for their details."""
-    pending = RemoteLead.objects.filter(source=source, state=RemoteLead.State.PENDING)
-    if not pending.exists():
+    """While leads are waiting for their details, read the list at most once a minute (the pass goes on details)."""
+    if not RemoteLead.objects.filter(source=source, state=RemoteLead.State.PENDING).exists():
         return True
-    newest = RemoteLead.objects.filter(source=source).order_by("-created_at").values_list("created_at", flat=True).first()
-    return newest is None or now - newest >= REDISCOVER_AFTER
+    return source.last_discovered_at is None or now - source.last_discovered_at >= REDISCOVER_AFTER
 
 
 def _org_tz(source) -> str:
@@ -194,9 +195,12 @@ def _enrich(client, source, deadline) -> dict:
     with ThreadPoolExecutor(max_workers=DETAIL_THREADS) as pool:
         fetched = list(pool.map(fetch, pending))
 
+    import_deadline = deadline + 5                     # details already fetched: allow a little longer to save them
     for rl, detail, error in fetched:
         if detail is None and error is None:
             continue                                   # out of time: next pass
+        if time.monotonic() > import_deadline:
+            break                                      # the rest stay pending for the next pass
         if error is not None:
             rl.attempts += 1
             rl.note = error.message[:255]
@@ -221,17 +225,19 @@ def _enrich(client, source, deadline) -> dict:
             stats["ignored"] += 1
             continue
         try:
-            from contacts.services import ingest_lead_data
-            with transaction.atomic():
-                contact, _created = ingest_lead_data(organization=source.organization, raw_dict=data,
-                                                     source="api", default_consent=True)
+            contact = _import_contact(source, data)
         except Exception as exc:
             rl.attempts += 1
-            msg = "; ".join(getattr(exc, "messages", []) or [str(exc)])[:255]
-            rl.note = f"Couldn't import: {msg}"
-            if rl.attempts >= MAX_DETAIL_ATTEMPTS or exc.__class__.__name__ == "ValidationError":
-                rl.state = RemoteLead.State.FAILED
-                stats["failed"] += 1
+            msg = "; ".join(getattr(exc, "messages", []) or [str(exc)])[:220]
+            if "valid phone number" in msg:
+                # A fake / foreign number: nothing to text, so it's skipped like a do-not-text lead
+                rl.state, rl.note = RemoteLead.State.IGNORED, "Phone number isn't a valid US mobile number"
+                stats["ignored"] += 1
+            else:
+                rl.note = f"Couldn't import: {msg}"
+                if rl.attempts >= MAX_DETAIL_ATTEMPTS or exc.__class__.__name__ == "ValidationError":
+                    rl.state = RemoteLead.State.FAILED
+                    stats["failed"] += 1
             rl.save(update_fields=["category", "attempts", "note", "state", "updated_at"])
             logger.warning("lead_sync source=%s lead=%s import failed: %s", source.id, rl.remote_id, msg)
             continue
@@ -241,6 +247,29 @@ def _enrich(client, source, deadline) -> dict:
         if route_lead(rl):
             stats["routed"] += 1
     return stats
+
+
+def _import_contact(source, data):
+    """Save the lead as a contact (consent, phone check, custom fields). If one of the CRM's extra fields is refused,
+    the lead still comes in with its core fields rather than being lost."""
+    from django.core.exceptions import ValidationError
+
+    from contacts.services import ingest_lead_data
+
+    from .ricochet import CORE_FIELDS
+    try:
+        with transaction.atomic():
+            return ingest_lead_data(organization=source.organization, raw_dict=data, source="api",
+                                    default_consent=True)[0]
+    except ValidationError as exc:
+        if "custom field" not in " ".join(getattr(exc, "messages", []) or [str(exc)]).lower():
+            raise
+        logger.warning("lead_sync source=%s extra fields refused (%s); importing with core fields only",
+                       source.id, "; ".join(exc.messages)[:200])
+        core = {k: v for k, v in data["custom_fields"].items() if k in CORE_FIELDS}
+        with transaction.atomic():
+            return ingest_lead_data(organization=source.organization, raw_dict={**data, "custom_fields": core},
+                                    source="api", default_consent=True)[0]
 
 
 # ------------------------------------------------------------------------------------------------------------------
@@ -261,7 +290,10 @@ def route_lead(rl: RemoteLead) -> Campaign | None:
     if not rl.contact_id or rl.state != RemoteLead.State.READY:
         return None
     campaign = campaign_for_category(rl.source, rl.category)
-    if campaign is None and rl.source.auto_create_campaigns:
+    # A new category gets its own (paused) campaign only once continuous campaigns are running from this CRM:
+    # during setup the leads just wait, and the campaign the user creates in the wizard takes them (backfill)
+    if campaign is None and rl.source.auto_create_campaigns and Campaign.objects.filter(
+            lead_source=rl.source, kind=Campaign.Kind.CONTINUOUS).exists():
         campaign = auto_create_campaign(rl.source, rl.category)
     if campaign is None:
         return None
@@ -380,22 +412,43 @@ def backfill(campaign: Campaign) -> int:
 # For the wizard and the worker
 # ------------------------------------------------------------------------------------------------------------------
 
+def template_categories(organization) -> list[str]:
+    """Lines of business the workspace has SMS templates for ("Auto Quote 1 ..." -> "Auto")."""
+    import re
+
+    from campaigns.models import CampaignTemplate
+    names = CampaignTemplate.objects.filter(organization=organization).values_list("name", flat=True)
+    found = {m.group(1).title() for n in names if (m := re.match(r"\s*([A-Za-z]+)\s+quote\s+\d", n or "", re.I))}
+    return sorted(found)
+
+
 def category_summary(source: LeadSource) -> dict:
-    """Categories of new leads found so far (with counts) and how many are still being looked at."""
-    rows = (RemoteLead.objects.filter(source=source, state=RemoteLead.State.READY)
-            .values("category").annotate(n=Count("id")).order_by("-n", "category"))
+    """Categories to offer (with how many new leads of each are ready to text) and how the scan is going.
+
+    Offered: categories of leads found in the window, plus ones seen on skipped / failed leads and the ones the
+    workspace has templates for, so a campaign can be set up before the first lead of the day arrives."""
+    leads = RemoteLead.objects.filter(source=source)
+    ready = dict(leads.filter(state=RemoteLead.State.READY).values_list("category").annotate(n=Count("id")))
+    seen = set(leads.exclude(category="").values_list("category", flat=True).distinct())
+    names = {n or "Other" for n in ready} | seen | set(template_categories(source.organization))
     existing = {c.lead_category.lower(): c for c in Campaign.objects.filter(
         lead_source=source, kind=Campaign.Kind.CONTINUOUS, status__in=ROUTABLE)}
     categories = []
-    for row in rows:
-        camp = existing.get((row["category"] or "").lower())
-        categories.append({"name": row["category"] or "Other", "count": row["n"],
+    for name in names:
+        camp = existing.get(name.lower())
+        categories.append({"name": name, "count": ready.get(name, 0) + (ready.get("", 0) if name == "Other" else 0),
                            "campaign_id": camp.id if camp else None, "campaign_name": camp.name if camp else ""})
+    categories.sort(key=lambda c: (-c["count"], c["name"]))
+    failed = leads.filter(state=RemoteLead.State.FAILED)
+    top_failure = failed.exclude(note="").values_list("note").annotate(n=Count("id")).order_by("-n").first()
     return {
         "categories": categories,
-        "pending": RemoteLead.objects.filter(source=source, state=RemoteLead.State.PENDING).count(),
-        "ignored": RemoteLead.objects.filter(source=source, state=RemoteLead.State.IGNORED).count(),
-        "failed": RemoteLead.objects.filter(source=source, state=RemoteLead.State.FAILED).count(),
+        "found": sum(ready.values()),
+        "pending": leads.filter(state=RemoteLead.State.PENDING).count(),
+        "ignored": leads.filter(state=RemoteLead.State.IGNORED).count(),
+        "failed": failed.count(),
+        "failed_reason": top_failure[0] if top_failure else "",
+        "collect_since": source.collect_since.isoformat(),
         "last_error": source.last_error,
         "auth_failed": source.auth_failed,
         "last_ok_at": source.last_ok_at.isoformat() if source.last_ok_at else "",

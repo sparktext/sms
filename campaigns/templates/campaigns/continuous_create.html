@@ -79,6 +79,7 @@
         <option value="">Connect a CRM first</option>
       </select>
       <div id="scan-state" class="text-[11px] text-gray-500 flex items-center gap-2" role="status" aria-live="polite"></div>
+      <div id="scan-warning" class="hidden text-[11px] p-2.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-800" role="alert"></div>
       <div id="category-note" class="hidden text-[11px] p-2.5 rounded-lg bg-amber-50 border border-amber-200 text-amber-900"></div>
     </div>
   </section>
@@ -303,22 +304,34 @@
     state.categories.forEach(c => {
       const o = document.createElement("option");
       o.value = c.name;
-      o.textContent = `${c.name} · ${c.count} new lead${c.count === 1 ? "" : "s"}` + (c.campaign_id ? " · already has a campaign" : "");
+      o.textContent = `${c.name} · ` + (c.count ? `${c.count} new lead${c.count === 1 ? "" : "s"}` : "no new leads yet")
+        + (c.campaign_id ? " · already has a campaign" : "");
       sel.appendChild(o);
     });
     if (prev && state.categories.some(c => c.name === prev)) sel.value = prev;
     const scan = $("scan-state");
     scan.innerHTML = "";
+    state.since = data.collect_since ? new Date(data.collect_since).toLocaleDateString(undefined, { month: "short", day: "numeric" }) : "";
+    const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
     if (data.auth_failed) {
       scan.innerHTML = '<span class="text-rose-700">The CRM rejected the key. Reconnect to continue.</span>';
     } else if (data.pending) {
-      scan.innerHTML = `<span class="cc-spin text-brand-500"></span><span>Reading ${data.pending} more lead${data.pending === 1 ? "" : "s"}…</span>`;
+      scan.innerHTML = `<span class="cc-spin text-brand-500"></span><span>${data.found ? plural(data.found, "lead") + " ready · " : ""}reading ${plural(data.pending, "more lead")}…</span>`;
     } else if (data.last_error) {
       scan.textContent = "Last check had a problem: " + data.last_error;
     } else {
-      const extra = [];
-      if (data.ignored) extra.push(`${data.ignored} skipped (do-not-text / no phone)`);
-      scan.textContent = "All new leads found." + (extra.length ? " " + extra.join(", ") + "." : "") + " New ones keep coming in automatically.";
+      const parts = [data.found ? `${plural(data.found, "new lead")} ready to text since ${state.since}.`
+                                : `No new leads since ${state.since} yet. Pick a category and they'll be texted as they arrive.`];
+      if (data.ignored) parts.push(`${data.ignored} skipped (do-not-text, no phone or invalid number).`);
+      scan.textContent = parts.join(" ");
+    }
+    const warn = $("scan-warning");
+    if (data.failed && !data.pending) {
+      warn.textContent = `${plural(data.failed, "lead")} couldn't be imported` + (data.failed_reason ? `: ${data.failed_reason}` : ".")
+        + " Use “Change key / window” and Connect again to retry them.";
+      warn.classList.remove("hidden");
+    } else {
+      warn.classList.add("hidden");
     }
     if (sel.value) onCategory(true);
   }
@@ -419,9 +432,15 @@
     const s = document.getElementById("launch-summary");
     s.innerHTML = "";
     const b = t => { const x = document.createElement("strong"); x.textContent = t; return x; };
-    s.append("Launching texts the ", b(`${cat.count} new ${cat.name} lead${cat.count === 1 ? "" : "s"}`),
-      " already found, then every new ", b(cat.name), " lead from ", b(state.source.provider_name),
-      " within about a minute of it arriving. Saved paused, leads queue up and nothing is sent until you press Start.");
+    if (cat.count) {
+      s.append("Launching texts the ", b(`${cat.count} new ${cat.name} lead${cat.count === 1 ? "" : "s"}`),
+        " already found, then every new ", b(cat.name), " lead from ", b(state.source.provider_name),
+        " within about a minute of it arriving.");
+    } else {
+      s.append("No new ", b(cat.name), " leads yet. Once launched, every new ", b(cat.name), " lead from ",
+        b(state.source.provider_name), " is texted within about a minute of it arriving.");
+    }
+    s.append(" Saved paused, leads queue up and nothing is sent until you press Start.");
   }
 
   // ---------- Step 4: save ----------
@@ -433,7 +452,8 @@
     if (launch) {
       const ok = await window.showAppConfirm({
         title: "Launch continuous campaign",
-        message: `This texts ${cat.count} ${cat.name} lead${cat.count === 1 ? "" : "s"} now (within legal hours), then every new ${cat.name} lead as it arrives, until you pause it.`,
+        message: (cat.count ? `This texts ${cat.count} ${cat.name} lead${cat.count === 1 ? "" : "s"} now (within legal hours), then` : "This texts")
+          + ` every new ${cat.name} lead as it arrives, until you pause it.`,
         confirmText: "Launch", variant: "primary",
       });
       if (!ok) return;

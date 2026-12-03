@@ -1,5 +1,7 @@
 import asyncio
 import logging
+import threading
+from contextlib import contextmanager
 from typing import Any
 
 from asgiref.sync import async_to_sync
@@ -215,10 +217,37 @@ async def async_broadcast_user_event(user_id: int, payload: dict[str, Any]) -> N
 
 
 
+_refresh_batch = threading.local()
+
+
+@contextmanager
+def batched_dashboard_refresh():
+    """Inside this block, dashboard refreshes are collected and sent once per workspace at the end, e.g. when a
+    sync imports many leads (one refresh instead of one per lead, and no waiting on the channel layer per lead)."""
+    outer = getattr(_refresh_batch, "orgs", None)
+    if outer is not None:                      # already batching: the outermost block sends
+        yield
+        return
+    _refresh_batch.orgs = set()
+    try:
+        yield
+    finally:
+        orgs, _refresh_batch.orgs = _refresh_batch.orgs, None
+        for org_id in orgs:
+            try:
+                broadcast_inbox_event(org_id, {"event": "dashboard_refresh"})
+            except Exception as exc:
+                logger.warning("Dashboard refresh broadcast failed for org %s: %s", org_id, exc)
+
+
 def broadcast_dashboard_refresh(org_id) -> None:
     """Tell open dashboards something they show changed (an opt-out, availability, leads deleted): they re-fetch.
     Sent after the change is saved, so the dashboard reads the new numbers."""
     if not org_id:
+        return
+    batch = getattr(_refresh_batch, "orgs", None)
+    if batch is not None:
+        batch.add(org_id)
         return
     from django.db import transaction
 
