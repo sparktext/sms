@@ -464,3 +464,34 @@ class ContinuousViewTests(ContinuousBase):
         self.assertFalse(may_watch(self.agent, str(camp.id)))
         self.assertFalse(may_watch(outsider, str(camp.id)))
         self.assertFalse(may_watch(self.owner, "abc"))
+
+
+class LiveUpdateResilienceTests(ContinuousBase):
+    def test_backfill_sends_one_live_update_not_one_per_lead(self):
+        self.source.auto_create_campaigns = False
+        self.source.save()
+        for rid in (1601, 1602, 1603):
+            self.fake.add(rid)
+        self.sync()
+        camp = self.continuous("Auto", status=Campaign.Status.PAUSED)
+        from campaigns.lead_sources.sync import backfill
+        with patch("campaigns.ws_broadcast.broadcast_campaign_progress") as progress:
+            self.assertEqual(backfill(camp), 3)
+        self.assertEqual(progress.call_count, 1)
+
+    def test_unreachable_channel_layer_is_skipped_for_a_while(self):
+        from messaging import ws_broadcast
+
+        class DeadLayer:
+            calls = 0
+
+            async def group_send(self, group, message):
+                DeadLayer.calls += 1
+                raise ConnectionError("redis down")
+        self.addCleanup(setattr, ws_broadcast, "_layer_down_until", 0.0)
+        layer = DeadLayer()
+        with self.assertRaises(ConnectionError):
+            ws_broadcast.send_to_group(layer, "g", {})
+        ws_broadcast.send_to_group(layer, "g", {})         # skipped: no second wait on a dead connection
+        ws_broadcast.send_to_group(layer, "g", {})
+        self.assertEqual(DeadLayer.calls, 1)

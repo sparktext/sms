@@ -2,8 +2,9 @@ import asyncio
 import logging
 from typing import Any
 
-from asgiref.sync import async_to_sync
 from channels.layers import get_channel_layer
+
+from messaging.ws_broadcast import send_to_group
 
 logger = logging.getLogger(__name__)
 
@@ -55,7 +56,7 @@ def broadcast_campaign_progress(
         if loop and loop.is_running():
             asyncio.create_task(channel_layer.group_send(group_name, message_dict))
         else:
-            async_to_sync(channel_layer.group_send)(group_name, message_dict)
+            send_to_group(channel_layer, group_name, message_dict)
 
     except Exception as exc:
         logger.warning(
@@ -123,7 +124,7 @@ def broadcast_campaign_list_update(
         if loop and loop.is_running():
             asyncio.create_task(channel_layer.group_send(group_name, message_dict))
         else:
-            async_to_sync(channel_layer.group_send)(group_name, message_dict)
+            send_to_group(channel_layer, group_name, message_dict)
 
     except Exception as exc:
         logger.warning("Error broadcasting campaign_list_update: %s", exc)

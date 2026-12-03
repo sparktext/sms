@@ -9,6 +9,29 @@ from channels.layers import get_channel_layer
 
 logger = logging.getLogger(__name__)
 
+# If the channel layer (Redis) can't be reached, each send waits seconds for the connection to fail. After one
+# failure, live updates are skipped for a short while instead, so a missing Redis never slows saving or sending.
+LAYER_RETRY_AFTER = 30.0
+_layer_down_until = 0.0
+_layer_lock = threading.Lock()
+
+
+def send_to_group(channel_layer, group: str, message: dict) -> None:
+    """group_send from sync code, skipped while the channel layer is known to be down. Raises on a fresh failure
+    (callers log it); later calls within LAYER_RETRY_AFTER seconds return at once."""
+    global _layer_down_until
+    import time
+    if time.monotonic() < _layer_down_until:
+        return
+    try:
+        async_to_sync(channel_layer.group_send)(group, message)
+    except Exception:
+        with _layer_lock:
+            _layer_down_until = time.monotonic() + LAYER_RETRY_AFTER
+        logger.warning("Channel layer unreachable: live updates paused for %ds (is Redis running?)",
+                       int(LAYER_RETRY_AFTER))
+        raise
+
 
 def broadcast_chat_event(conversation_id: int, payload: dict[str, Any]) -> None:
     """
@@ -56,8 +79,7 @@ def broadcast_chat_event(conversation_id: int, payload: dict[str, Any]) -> None:
             asyncio.create_task(channel_layer.group_send(f"chat_{conversation_id}", message_dict))
         else:
             # Synchronous Django view or thread
-            async_to_sync(channel_layer.group_send)(
-                f"chat_{conversation_id}",
+            send_to_group(channel_layer, f"chat_{conversation_id}",
                 message_dict,
             )
     except Exception as exc:
@@ -116,8 +138,7 @@ def broadcast_inbox_event(org_id: int, payload: dict[str, Any]) -> None:
         if loop and loop.is_running():
             asyncio.create_task(channel_layer.group_send(f"inbox_{org_id}", message_dict))
         else:
-            async_to_sync(channel_layer.group_send)(
-                f"inbox_{org_id}",
+            send_to_group(channel_layer, f"inbox_{org_id}",
                 message_dict,
             )
     except Exception as exc:
@@ -177,8 +198,7 @@ def broadcast_user_event(user_id: int, payload: dict[str, Any]) -> None:
         if loop and loop.is_running():
             asyncio.create_task(channel_layer.group_send(f"user_{user_id}", message_dict))
         else:
-            async_to_sync(channel_layer.group_send)(
-                f"user_{user_id}",
+            send_to_group(channel_layer, f"user_{user_id}",
                 message_dict,
             )
     except Exception as exc:

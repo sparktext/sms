@@ -353,7 +353,7 @@ def auto_create_campaign(source, category) -> Campaign | None:
     return campaign
 
 
-def add_lead(campaign: Campaign, contact) -> CampaignRecipient | None:
+def add_lead(campaign: Campaign, contact, broadcast: bool = True) -> CampaignRecipient | None:
     """Queue this lead in the campaign (once). Not opted in -> recorded as skipped, never texted."""
     from campaigns.services import render_campaign_message
     from compliance.services import can_send_marketing
@@ -375,11 +375,12 @@ def add_lead(campaign: Campaign, contact) -> CampaignRecipient | None:
     campaign.refresh_from_db(fields=["total_recipients"])
     from campaigns.services import refresh_campaign_counts
     refresh_campaign_counts(campaign)
-    try:
-        from campaigns.ws_broadcast import broadcast_campaign_progress
-        broadcast_campaign_progress(campaign, [recipient_payload(recipient)])
-    except Exception:
-        pass
+    if broadcast:
+        try:
+            from campaigns.ws_broadcast import broadcast_campaign_progress
+            broadcast_campaign_progress(campaign, [recipient_payload(recipient)])
+        except Exception:
+            pass
     return recipient
 
 
@@ -403,8 +404,15 @@ def backfill(campaign: Campaign) -> int:
         owner = campaign_for_category(campaign.lead_source, campaign.lead_category)
         if owner and owner.id != campaign.id and CampaignRecipient.objects.filter(campaign=owner, contact=rl.contact).exists():
             continue                                    # another campaign already has this lead
-        if add_lead(campaign, rl.contact):
+        if add_lead(campaign, rl.contact, broadcast=False):
             added += 1
+    if added:
+        try:                                            # one live update for the whole batch
+            from campaigns.ws_broadcast import broadcast_campaign_progress
+            campaign.refresh_from_db()
+            broadcast_campaign_progress(campaign)
+        except Exception:
+            pass
     return added
 
 
