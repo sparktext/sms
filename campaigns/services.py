@@ -398,7 +398,7 @@ def process_campaign_batch(campaign: Campaign, limit: int = 50) -> int:
                 campaign=campaign,
                 status__in=[CampaignRecipient.Status.PENDING, CampaignRecipient.Status.QUEUED],
             ).count()
-            if remaining == 0 and campaign.status == Campaign.Status.SENDING:
+            if remaining == 0 and campaign.status == Campaign.Status.SENDING and not campaign.is_continuous:
                 campaign.status = Campaign.Status.COMPLETED
                 campaign.completed_at = timezone.now()
                 campaign.save(update_fields=["status", "completed_at"])
@@ -494,6 +494,8 @@ def process_campaign_batch(campaign: Campaign, limit: int = 50) -> int:
             "error_message": recip.error_message,
             "failure_reason": recip.failure_reason[0] if recip.status == CampaignRecipient.Status.FAILED else "",
             "skip_reason": recip.skip_reason,
+            "contact_name": f"{contact.first_name} {contact.last_name}".strip() or contact.phone,
+            "contact_phone": contact.phone,
         })
 
     # Check if all recipients have finished
@@ -502,7 +504,7 @@ def process_campaign_batch(campaign: Campaign, limit: int = 50) -> int:
         status__in=[CampaignRecipient.Status.PENDING, CampaignRecipient.Status.QUEUED],
     ).count()
 
-    if remaining == 0:
+    if remaining == 0 and not campaign.is_continuous:      # a continuous campaign waits for the next lead
         campaign.status = Campaign.Status.COMPLETED
         campaign.completed_at = timezone.now()
         campaign.save(update_fields=["status", "completed_at"])

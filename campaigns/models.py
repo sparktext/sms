@@ -13,8 +13,14 @@ class Campaign(models.Model):
         DRAFT = "draft", _("Draft")
         SCHEDULED = "scheduled", _("Scheduled")
         SENDING = "sending", _("Sending")
+        PAUSED = "paused", _("Paused")
         COMPLETED = "completed", _("Completed")
         CANCELLED = "cancelled", _("Cancelled")
+
+    class Kind(models.TextChoices):
+        STANDARD = "standard", _("Normal")
+        # Keeps texting every new lead of one category that arrives in a connected CRM, until paused / deleted
+        CONTINUOUS = "continuous", _("Continuous")
 
     class AIMode(models.TextChoices):
         DEFAULT = "default", _("Default AI Assistant")
@@ -45,6 +51,12 @@ class Campaign(models.Model):
         related_name="campaigns",
         help_text=_("Target contact lists"),
     )
+    kind = models.CharField(max_length=20, choices=Kind.choices, default=Kind.STANDARD, db_index=True)
+    # Continuous campaigns: where the leads come from and which category of leads this campaign texts
+    lead_source = models.ForeignKey(
+        "campaigns.LeadSource", on_delete=models.PROTECT, null=True, blank=True, related_name="campaigns",
+    )
+    lead_category = models.CharField(max_length=80, blank=True, default="")
     filter_criteria = models.JSONField(
         default=dict,
         blank=True,
@@ -117,6 +129,10 @@ class Campaign(models.Model):
         if self.phone_number_id and self.organization_id:
             if self.phone_number.organization_id != self.organization_id:
                 raise ValidationError({"phone_number": _("Sender phone number must belong to your business.")})
+
+    @property
+    def is_continuous(self) -> bool:
+        return self.kind == self.Kind.CONTINUOUS
 
     @property
     def progress_percent(self) -> int:
@@ -425,3 +441,99 @@ class AutomationSend(models.Model):
 
     def __str__(self):
         return f"{self.step_id} -> {self.contact_id} for {self.occasion} ({self.status})"
+
+
+class LeadSource(models.Model):
+    """A CRM a workspace buys / keeps its leads in (e.g. Ricochet360), connected with an API key.
+
+    The key is stored encrypted (core.secrets) and never shown again in full. The campaign worker polls the CRM for
+    new leads (campaigns/lead_sources/sync.py); every lead it sees is recorded once as a RemoteLead.
+    """
+    class Provider(models.TextChoices):
+        RICOCHET = "ricochet", "Ricochet360"
+
+    organization = models.ForeignKey("core.Organization", on_delete=models.CASCADE, related_name="lead_sources")
+    provider = models.CharField(max_length=30, choices=Provider.choices)
+    base_url = models.URLField(max_length=255, help_text=_("The CRM's API address, e.g. https://acme.ricochet.me"))
+    api_key_encrypted = models.TextField()
+    api_key_hint = models.CharField(max_length=12, blank=True, default="", help_text=_("Last 4 characters"))
+    # CRM statuses that count as "new lead" (Ricochet: "0.0 NEW" = id 8)
+    new_status_ids = models.JSONField(default=list, blank=True)
+    # Leads created before this are never picked up (the CRM holds years of "new" leads)
+    collect_since = models.DateTimeField()
+    high_water_id = models.BigIntegerField(default=0, help_text=_("Highest CRM lead id already seen"))
+    is_active = models.BooleanField(default=True)
+    # A lead whose category has no continuous campaign yet gets one, created PAUSED (nothing is sent until an
+    # owner/admin presses Start)
+    auto_create_campaigns = models.BooleanField(default=True)
+
+    # Health
+    last_sync_at = models.DateTimeField(null=True, blank=True)
+    last_ok_at = models.DateTimeField(null=True, blank=True)
+    last_discovered_at = models.DateTimeField(null=True, blank=True)   # last time the CRM's lead list was read
+    next_sync_at = models.DateTimeField(null=True, blank=True)
+    last_error = models.CharField(max_length=300, blank=True, default="")
+    last_error_at = models.DateTimeField(null=True, blank=True)
+    consecutive_failures = models.PositiveIntegerField(default=0)
+    auth_failed = models.BooleanField(default=False, help_text=_("The CRM rejected the key: syncing is stopped"))
+    # Only one process syncs a source at a time (the worker and a wizard page may both try)
+    sync_lock_until = models.DateTimeField(null=True, blank=True)
+
+    created_by = models.ForeignKey("core.User", on_delete=models.SET_NULL, null=True, blank=True, related_name="+")
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["organization", "provider", "base_url"], name="unique_lead_source"),
+        ]
+
+    def __str__(self):
+        return f"{self.get_provider_display()} ({self.base_url}) - {self.organization_id}"
+
+    def set_api_key(self, key: str) -> None:
+        from core.secrets import encrypt_secret
+        key = (key or "").strip()
+        self.api_key_encrypted = encrypt_secret(key)
+        self.api_key_hint = key[-4:]
+
+    def get_api_key(self) -> str:
+        from core.secrets import decrypt_secret
+        return decrypt_secret(self.api_key_encrypted)
+
+
+class RemoteLead(models.Model):
+    """One lead seen in a connected CRM. Recorded once, so a lead is never texted twice by the same campaign."""
+
+    class State(models.TextChoices):
+        PENDING = "pending", "Waiting for details"
+        READY = "ready", "Ready"
+        IGNORED = "ignored", "Ignored"
+        FAILED = "failed", "Failed"
+
+    source = models.ForeignKey(LeadSource, on_delete=models.CASCADE, related_name="leads")
+    remote_id = models.BigIntegerField()
+    remote_created_at = models.DateTimeField(null=True, blank=True)
+    remote_status_id = models.IntegerField(null=True, blank=True)
+    vendor = models.CharField(max_length=120, blank=True, default="")
+    category = models.CharField(max_length=80, blank=True, default="", db_index=True)
+    state = models.CharField(max_length=10, choices=State.choices, default=State.PENDING)
+    note = models.CharField(max_length=255, blank=True, default="", help_text=_("Why it was ignored / failed"))
+    attempts = models.PositiveSmallIntegerField(default=0)
+    contact = models.ForeignKey("contacts.Contact", on_delete=models.SET_NULL, null=True, blank=True,
+                                related_name="+")
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["remote_id"]
+        constraints = [
+            models.UniqueConstraint(fields=["source", "remote_id"], name="unique_remote_lead"),
+        ]
+        indexes = [
+            models.Index(fields=["source", "state"], name="idx_remote_lead_state"),
+            models.Index(fields=["source", "category", "state"], name="idx_remote_lead_cat"),
+        ]
+
+    def __str__(self):
+        return f"{self.source.provider} lead {self.remote_id} ({self.category or '?'}, {self.state})"

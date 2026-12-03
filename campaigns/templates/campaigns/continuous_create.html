@@ -1,0 +1,502 @@
+{% extends "messaging/base_app.html" %}
+
+{% block title %}New Continuous Campaign - SparkText{% endblock %}
+{% block global_breadcrumb %}
+<a href="{% url 'campaigns:list' %}" class="font-medium text-gray-500 hover:text-gray-900 transition">Campaigns</a>
+<span class="text-gray-300">/</span>
+<span class="font-semibold text-gray-800 truncate">New Continuous Campaign</span>
+{% endblock %}
+{% block page_header_class %}max-w-3xl w-full mx-auto{% endblock %}
+
+{% block header_back %}
+<a href="{% url 'campaigns:list' %}" data-back title="Back" aria-label="Back"
+   class="inline-flex items-center justify-center w-9 h-9 rounded-xl border border-gray-200 bg-white text-gray-500 hover:text-gray-900 hover:bg-gray-50 transition shadow-2xs shrink-0">
+  <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 19l-7-7m0 0l7-7m-7 7h18"/></svg>
+</a>
+{% endblock %}
+{% block header_title %}<input id="name" type="text" maxlength="200" value="New continuous campaign" aria-label="Campaign name"
+  class="cc-title min-w-[16rem] bg-transparent border-0 border-b border-transparent hover:border-gray-200 focus:border-brand-500 focus:outline-none focus:ring-0 p-0 text-xl sm:text-2xl font-bold text-gray-900 leading-tight">{% endblock %}
+{% block header_subtitle %}{% endblock %}
+
+{% block content %}
+<style>
+  .cc-step[data-locked="1"] { opacity: .45; pointer-events: none; filter: saturate(.6); }
+  .cc-num { width: 22px; height: 22px; }
+  .cc-title { field-sizing: content; max-width: 100%; }
+  .cc-step[data-done="1"] .cc-num { background: #10b981; color: #fff; border-color: #10b981; }
+  .cc-spin { width: 14px; height: 14px; border: 2px solid currentColor; border-right-color: transparent; border-radius: 9999px; animation: ccspin .7s linear infinite; display: inline-block; }
+  @keyframes ccspin { to { transform: rotate(360deg); } }
+  @media (prefers-reduced-motion: reduce) { .cc-spin { animation-duration: 2s; } }
+</style>
+
+<div class="max-w-3xl mx-auto space-y-4 pb-16">
+  {% csrf_token %}
+
+  <!-- STEP 1: CRM -->
+  <section id="step-1" class="cc-step bg-white rounded-2xl border border-gray-200 shadow-2xs">
+    <header class="px-5 py-4 border-b border-gray-100 flex items-center gap-3">
+      <span class="cc-num rounded-full border border-gray-300 text-[11px] font-bold text-gray-600 flex items-center justify-center">1</span>
+      <div class="flex-1 min-w-0">
+        <h2 class="text-sm font-bold text-gray-900">Where do your leads come in?</h2>
+        <p class="text-xs text-gray-500">Connect the CRM you buy leads into. We check it for new leads every minute.</p>
+      </div>
+    </header>
+    <div class="p-5">
+      <div id="connected-source" class="hidden mb-4 p-3 rounded-xl border border-emerald-200 bg-emerald-50/60 flex flex-wrap items-center gap-3"></div>
+      <div class="grid grid-cols-2 sm:grid-cols-3 gap-3" id="provider-grid">
+        {% for p in providers %}
+        <button type="button"
+                {% if p.available %}onclick="openConnect('{{ p.id }}')"{% else %}disabled aria-disabled="true"{% endif %}
+                data-provider="{{ p.id }}"
+                class="relative text-left p-3.5 rounded-xl border transition {% if p.available %}border-gray-200 hover:border-brand-400 hover:shadow-xs cursor-pointer bg-white{% else %}border-gray-100 bg-gray-50/60 cursor-not-allowed{% endif %}">
+          <div class="flex items-center gap-2.5">
+            <span class="w-9 h-9 rounded-xl text-white font-bold text-sm flex items-center justify-center shrink-0 {% if not p.available %}grayscale opacity-60{% endif %}" style="background: {{ p.color }}">{{ p.monogram }}</span>
+            <div class="min-w-0">
+              <div class="text-xs font-bold text-gray-900 truncate">{{ p.name }}</div>
+              <div class="text-[10px] text-gray-500 leading-snug line-clamp-2">{{ p.blurb }}</div>
+            </div>
+          </div>
+          {% if not p.available %}
+          <span class="absolute top-2 right-2 text-[9px] font-semibold uppercase tracking-wide text-gray-400">Soon</span>
+          {% endif %}
+          <span data-connected-chip class="hidden absolute top-2 right-2 text-[9px] font-bold uppercase tracking-wide text-emerald-700">● Connected</span>
+        </button>
+        {% endfor %}
+      </div>
+    </div>
+  </section>
+
+  <!-- STEP 2: Which leads -->
+  <section id="step-2" class="cc-step bg-white rounded-2xl border border-gray-200 shadow-2xs" data-locked="1">
+    <header class="px-5 py-4 border-b border-gray-100 flex items-center gap-3">
+      <span class="cc-num rounded-full border border-gray-300 text-[11px] font-bold text-gray-600 flex items-center justify-center">2</span>
+      <div class="flex-1 min-w-0">
+        <h2 class="text-sm font-bold text-gray-900">Which leads should it text?</h2>
+        <p class="text-xs text-gray-500">Categories of leads currently in a “new” status in your CRM.</p>
+      </div>
+    </header>
+    <div class="p-5 space-y-3">
+      <label for="category" class="block text-xs font-bold text-gray-700">Lead category</label>
+      <select id="category" class="w-full px-3 py-2 text-sm bg-white border border-gray-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-brand-500/20 focus:border-brand-500" onchange="onCategory()">
+        <option value="">Connect a CRM first</option>
+      </select>
+      <div id="scan-state" class="text-[11px] text-gray-500 flex items-center gap-2" role="status" aria-live="polite"></div>
+      <div id="scan-warning" class="hidden text-[11px] p-2.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-800" role="alert"></div>
+      <div id="category-note" class="hidden text-[11px] p-2.5 rounded-lg bg-amber-50 border border-amber-200 text-amber-900"></div>
+    </div>
+  </section>
+
+  <!-- STEP 3: Message -->
+  <section id="step-3" class="cc-step bg-white rounded-2xl border border-gray-200 shadow-2xs" data-locked="1">
+    <header class="px-5 py-4 border-b border-gray-100 flex items-center gap-3">
+      <span class="cc-num rounded-full border border-gray-300 text-[11px] font-bold text-gray-600 flex items-center justify-center">3</span>
+      <div class="flex-1 min-w-0">
+        <h2 class="text-sm font-bold text-gray-900">Message</h2>
+      </div>
+    </header>
+    <div class="p-5 space-y-4">
+      <div>
+        <div class="flex items-center justify-between mb-1">
+          <label for="template" class="block text-xs font-bold text-gray-700">SMS template</label>
+          <span id="match-chip" class="hidden text-[10px] font-semibold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">✓ Matched</span>
+        </div>
+        <select id="template" class="w-full px-3 py-2 text-sm bg-white border border-gray-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-brand-500/20 focus:border-brand-500" onchange="onTemplate()"></select>
+      </div>
+      <div>
+        <label for="message" class="block text-xs font-bold text-gray-700 mb-1">Message</label>
+        <textarea id="message" rows="4" maxlength="1600" oninput="onMessage()" class="w-full px-3 py-2 text-sm bg-white border border-gray-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-brand-500/20 focus:border-brand-500 leading-relaxed"></textarea>
+        <div class="flex items-center justify-between text-[10px] text-gray-400 mt-1">
+          <span>Merge tags: {% verbatim %}<code>{{ first_name }}</code> <code>{{ business_name }}</code>{% endverbatim %} · the STOP line is added automatically</span>
+          <span id="msg-count">0 chars</span>
+        </div>
+      </div>
+      {% if phones|length > 1 %}
+      <div>
+        <label for="phone" class="block text-xs font-bold text-gray-700 mb-1">Send from</label>
+        <select id="phone" class="w-full px-3 py-2 text-sm bg-white border border-gray-300 rounded-xl">
+          {% for ph in phones %}
+          <option value="{{ ph.id }}" {% if ph.id == default_phone_id %}selected{% endif %}>{{ ph.e164 }}{% if ph.label %} · {{ ph.label }}{% endif %}</option>
+          {% endfor %}
+        </select>
+      </div>
+      {% else %}
+      <input type="hidden" id="phone" value="{{ default_phone_id|default_if_none:'' }}">
+      {% endif %}
+    </div>
+  </section>
+
+  <!-- Actions -->
+  <div id="actions" class="cc-step space-y-2" data-locked="1">
+    <div id="save-error" class="hidden text-xs p-2.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-800" role="alert"></div>
+    <div id="schedule-box" class="hidden flex flex-wrap items-end justify-end gap-2">
+      <div>
+        <label for="scheduled-at" class="block text-[11px] font-medium text-gray-500 mb-1">Start on</label>
+        <input type="datetime-local" id="scheduled-at" min="{{ schedule_min_local }}"
+               class="px-3 py-2 text-sm border border-gray-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-brand-500/20 focus:border-brand-500 bg-white">
+      </div>
+      <button type="button" onclick="saveCampaign('schedule')" data-act="schedule-confirm"
+              class="px-4 py-2 text-xs font-semibold text-white bg-gray-900 hover:bg-gray-800 rounded-xl transition cursor-pointer">Schedule</button>
+      <p class="basis-full text-right text-[10px] text-gray-400">{{ workspace_tz_label }}</p>
+    </div>
+    <div class="flex items-center gap-2">
+      <button type="button" onclick="discardCampaign()" data-act="delete"
+              class="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-rose-600 hover:bg-rose-50 rounded-xl transition cursor-pointer">
+        <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/></svg>
+        Delete
+      </button>
+      <div class="flex-1"></div>
+      <button type="button" onclick="saveCampaign('save')" data-act="save" title="Save it paused: leads queue, nothing is sent until you press Start"
+              class="px-4 py-2 text-xs font-semibold text-gray-700 bg-white hover:bg-gray-50 border border-gray-200 rounded-xl transition cursor-pointer">Save</button>
+      <button type="button" onclick="toggleSchedule()" data-act="schedule"
+              class="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-gray-700 bg-white hover:bg-gray-50 border border-gray-200 rounded-xl transition cursor-pointer">
+        <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z"/></svg>
+        Schedule
+      </button>
+      <button type="button" onclick="saveCampaign('launch')" data-act="launch"
+              class="px-5 py-2 text-xs font-semibold text-white bg-brand-600 hover:bg-brand-700 rounded-xl transition shadow-xs cursor-pointer">Launch →</button>
+    </div>
+  </div>
+</div>
+
+<!-- Connect modal -->
+<div id="connectModal" class="fixed inset-0 z-50 hidden" role="dialog" aria-modal="true" aria-labelledby="connectTitle">
+  <div class="fixed inset-0 bg-slate-900/50 backdrop-blur-xs" onclick="closeConnect()"></div>
+  <div class="relative min-h-full flex items-center justify-center p-4">
+    <form id="connectForm" onsubmit="submitConnect(event)" class="relative bg-white rounded-2xl shadow-2xl border border-gray-100 w-full max-w-md p-5 space-y-4" autocomplete="off">
+      <div class="flex items-center gap-3">
+        <span class="w-9 h-9 rounded-xl text-white font-bold text-sm flex items-center justify-center" style="background:#e4572e">R</span>
+        <div class="flex-1">
+          <h3 id="connectTitle" class="text-sm font-bold text-gray-900">Connect Ricochet360</h3>
+          <p class="text-[11px] text-gray-500">We only read leads. Nothing in Ricochet is changed.</p>
+        </div>
+        <button type="button" onclick="closeConnect()" class="text-gray-400 hover:text-gray-700 cursor-pointer" aria-label="Close">✕</button>
+      </div>
+      <input type="hidden" id="c-provider" value="ricochet">
+      <div>
+        <label for="c-url" class="block text-xs font-bold text-gray-700 mb-1">Ricochet address</label>
+        <input id="c-url" type="text" required placeholder="https://yourcompany.ricochet.me" class="w-full px-3 py-2 text-sm bg-white border border-gray-300 rounded-xl font-mono">
+        <p class="text-[10px] text-gray-400 mt-1">The address you log in to Ricochet with.</p>
+      </div>
+      <div>
+        <label for="c-key" class="block text-xs font-bold text-gray-700 mb-1">API key</label>
+        <div class="relative">
+          <input id="c-key" type="password" placeholder="Paste your Ricochet API key" class="w-full px-3 py-2 pr-14 text-sm bg-white border border-gray-300 rounded-xl font-mono" autocomplete="new-password" spellcheck="false">
+          <button type="button" onclick="const k=document.getElementById('c-key'); k.type = k.type==='password' ? 'text' : 'password'; this.textContent = k.type==='password' ? 'Show' : 'Hide';" class="absolute right-2 top-1/2 -translate-y-1/2 text-[10px] font-semibold text-gray-500 hover:text-gray-800 px-1.5 cursor-pointer">Show</button>
+        </div>
+        <p id="c-key-hint" class="text-[10px] text-gray-400 mt-1">Stored encrypted. Only its last 4 characters are ever shown again.</p>
+      </div>
+      <div>
+        <label for="c-days" class="block text-xs font-bold text-gray-700 mb-1">Pick up new leads from</label>
+        <select id="c-days" class="w-full px-3 py-2 text-sm bg-white border border-gray-300 rounded-xl">
+          {% for days, label in collect_choices %}<option value="{{ days }}">{{ label }}</option>{% endfor %}
+        </select>
+        <p class="text-[10px] text-gray-400 mt-1">Older “new” leads in your CRM are left alone.</p>
+      </div>
+      <div id="c-error" class="hidden text-xs p-2.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-800" role="alert"></div>
+      <div class="flex justify-end gap-2 pt-1">
+        <button type="button" onclick="closeConnect()" class="px-3.5 py-2 text-xs text-gray-600 hover:bg-gray-100 rounded-xl cursor-pointer">Cancel</button>
+        <button type="submit" id="c-submit" class="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-brand-600 hover:bg-brand-700 rounded-xl transition cursor-pointer">Connect</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+{{ sources_json|json_script:"cc-sources" }}
+{{ templates_json|json_script:"cc-templates" }}
+<script>
+(function () {
+  const SOURCES = JSON.parse(JSON.parse(document.getElementById("cc-sources").textContent));
+  const TEMPLATES = JSON.parse(JSON.parse(document.getElementById("cc-templates").textContent));
+  const CSRF = document.querySelector("[name=csrfmiddlewaretoken]").value;
+  const URLS = {
+    connect: "{% url 'campaigns:source_connect' %}",
+    status: id => `/campaigns/sources/${id}/status/`,
+    save: "{% url 'campaigns:continuous_save' %}",
+  };
+  const state = { source: null, categories: [], pollTimer: null, userEditedMessage: false, userEditedName: false };
+  const $ = id => document.getElementById(id);
+  const toast = (m, t) => window.showAppToast ? window.showAppToast(m, t || "info") : alert(m);
+
+  function setStep(n, opts) {
+    const el = $("step-" + n);
+    if (opts.locked !== undefined) el.dataset.locked = opts.locked ? "1" : "0";
+    if (opts.done !== undefined) el.dataset.done = opts.done ? "1" : "0";
+  }
+
+  // ---------- Step 1: connect ----------
+  window.openConnect = function (provider) {
+    $("c-provider").value = provider;
+    $("c-error").classList.add("hidden");
+    const existing = state.source && state.source.provider === provider ? state.source : null;
+    $("c-url").value = existing ? existing.base_url : "";
+    $("c-key").value = "";
+    $("c-key").placeholder = existing ? `Saved key ••••${existing.key_hint} (leave empty to keep it)` : "Paste your Ricochet API key";
+    $("connectModal").classList.remove("hidden");
+    (existing ? $("c-key") : $("c-url")).focus();
+  };
+  window.closeConnect = () => $("connectModal").classList.add("hidden");
+  document.addEventListener("keydown", e => { if (e.key === "Escape") closeConnect(); });
+
+  window.submitConnect = async function (e) {
+    e.preventDefault();
+    const btn = $("c-submit");
+    btn.disabled = true;
+    btn.innerHTML = '<span class="cc-spin"></span><span>Checking key &amp; finding new leads…</span>';
+    $("c-error").classList.add("hidden");
+    const fd = new FormData();
+    fd.append("provider", $("c-provider").value);
+    fd.append("base_url", $("c-url").value);
+    fd.append("api_key", $("c-key").value);
+    fd.append("collect_days", $("c-days").value);
+    try {
+      const resp = await fetch(URLS.connect, { method: "POST", headers: { "X-CSRFToken": CSRF, "X-Requested-With": "XMLHttpRequest" }, body: fd });
+      const data = await resp.json().catch(() => ({ message: "Unexpected response from the server." }));
+      if (!resp.ok || data.status !== "success") throw new Error(data.message || "Couldn't connect.");
+      $("c-key").value = "";
+      closeConnect();
+      useSource(data.source, data);
+      toast("Connected to Ricochet360.", "success");
+    } catch (err) {
+      $("c-error").textContent = err.message;
+      $("c-error").classList.remove("hidden");
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "Connect";
+    }
+  };
+
+  function renderConnected() {
+    const box = $("connected-source");
+    const s = state.source;
+    document.querySelectorAll("[data-connected-chip]").forEach(c => c.classList.add("hidden"));
+    if (!s) { box.classList.add("hidden"); return; }
+    const chip = document.querySelector(`[data-provider="${s.provider}"] [data-connected-chip]`);
+    if (chip) chip.classList.remove("hidden");
+    box.innerHTML = "";
+    box.className = "mb-4 p-3 rounded-xl border flex flex-wrap items-center gap-3 " +
+      (s.auth_failed ? "border-rose-200 bg-rose-50/70" : "border-emerald-200 bg-emerald-50/60");
+    const info = document.createElement("div");
+    info.className = "flex-1 min-w-0 text-xs";
+    const title = document.createElement("div");
+    title.className = "font-semibold " + (s.auth_failed ? "text-rose-800" : "text-emerald-900");
+    title.textContent = s.auth_failed ? `${s.provider_name}: the saved key was rejected` : `Connected to ${s.provider_name}`;
+    const sub = document.createElement("div");
+    sub.className = "text-[11px] text-gray-600 font-mono truncate";
+    sub.textContent = `${s.base_url.replace("https://", "")} · key ••••${s.key_hint}`;
+    info.append(title, sub);
+    const change = document.createElement("button");
+    change.type = "button";
+    change.className = "px-3 py-1.5 text-[11px] font-semibold rounded-lg bg-white border border-gray-200 hover:bg-gray-50 cursor-pointer";
+    change.textContent = s.auth_failed ? "Reconnect" : "Change key / window";
+    change.onclick = () => openConnect(s.provider);
+    box.append(info, change);
+  }
+
+  function useSource(source, summary) {
+    state.source = source;
+    renderConnected();
+    setStep(1, { done: !source.auth_failed });
+    setStep(2, { locked: source.auth_failed });
+    if (summary) applySummary(summary);
+    if (!source.auth_failed) poll();
+  }
+
+  // ---------- Step 2: categories ----------
+  function applySummary(data) {
+    state.categories = data.categories || [];
+    const sel = $("category");
+    const prev = sel.value;
+    sel.innerHTML = "";
+    const first = document.createElement("option");
+    first.value = "";
+    first.textContent = state.categories.length ? "Choose a category…" : (data.pending ? "Looking for new leads…" : "No new leads found yet");
+    sel.appendChild(first);
+    state.categories.forEach(c => {
+      const o = document.createElement("option");
+      o.value = c.name;
+      o.textContent = `${c.name} · ` + (c.count ? `${c.count} new lead${c.count === 1 ? "" : "s"}` : "no new leads yet")
+        + (c.campaign_id ? " · already has a campaign" : "");
+      sel.appendChild(o);
+    });
+    if (prev && state.categories.some(c => c.name === prev)) sel.value = prev;
+    const scan = $("scan-state");
+    scan.innerHTML = "";
+    state.since = data.collect_since ? new Date(data.collect_since).toLocaleDateString(undefined, { month: "short", day: "numeric" }) : "";
+    const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
+    if (data.auth_failed) {
+      scan.innerHTML = '<span class="text-rose-700">The CRM rejected the key. Reconnect to continue.</span>';
+    } else if (data.pending) {
+      scan.innerHTML = `<span class="cc-spin text-brand-500"></span><span>${data.found ? plural(data.found, "lead") + " ready · " : ""}reading ${plural(data.pending, "more lead")}…</span>`;
+    } else if (data.last_error) {
+      scan.textContent = "Last check had a problem: " + data.last_error;
+    } else {
+      const parts = [data.found ? `${plural(data.found, "new lead")} ready to text since ${state.since}.`
+                                : `No new leads since ${state.since} yet. Pick a category and they'll be texted as they arrive.`];
+      if (data.ignored) parts.push(`${data.ignored} skipped (do-not-text, no phone or invalid number).`);
+      scan.textContent = parts.join(" ");
+    }
+    const warn = $("scan-warning");
+    if (data.failed && !data.pending) {
+      warn.textContent = `${plural(data.failed, "lead")} couldn't be imported` + (data.failed_reason ? `: ${data.failed_reason}` : ".")
+        + " Use “Change key / window” and Connect again to retry them.";
+      warn.classList.remove("hidden");
+    } else {
+      warn.classList.add("hidden");
+    }
+    if (sel.value) onCategory(true);
+  }
+
+  async function poll() {
+    clearTimeout(state.pollTimer);
+    if (!state.source) return;
+    try {
+      const resp = await fetch(URLS.status(state.source.id), { headers: { "X-Requested-With": "XMLHttpRequest" } });
+      const data = await resp.json();
+      if (data.status === "success") {
+        state.source = data.source;
+        renderConnected();
+        applySummary(data);
+        if (data.pending && !data.auth_failed) state.pollTimer = setTimeout(poll, 2500);
+      }
+    } catch (err) {
+      state.pollTimer = setTimeout(poll, 6000);
+    }
+  }
+
+  window.onCategory = function (keepTemplate) {
+    const name = $("category").value;
+    const cat = state.categories.find(c => c.name === name);
+    const note = $("category-note");
+    note.classList.add("hidden");
+    setStep(2, { done: !!cat && !cat.campaign_id });
+    if (!cat) { setStep(3, { locked: true }); setActions(false); return; }
+    if (cat.campaign_id) {
+      note.innerHTML = "";
+      note.append(`“${cat.campaign_name}” already texts new ${cat.name} leads. `);
+      const a = document.createElement("a");
+      a.href = `/campaigns/${cat.campaign_id}/`;
+      a.className = "font-semibold underline";
+      a.textContent = "Open it";
+      note.append(a);
+      note.classList.remove("hidden");
+      setStep(3, { locked: true }); setActions(false);
+      return;
+    }
+    setStep(3, { locked: false });
+    if (!state.userEditedName) $("name").value = `${cat.name} Leads · Continuous`;
+    fillTemplates(cat, keepTemplate === true);
+    setActions(true);
+  };
+  function setActions(on) { $("actions").dataset.locked = on ? "0" : "1"; }
+
+  // ---------- Step 3: template ----------
+  function fillTemplates(cat, keep) {
+    const sel = $("template");
+    const prev = sel.value;
+    sel.innerHTML = "";
+    const custom = document.createElement("option");
+    custom.value = "";
+    custom.textContent = "Write my own message";
+    sel.appendChild(custom);
+    TEMPLATES.forEach(t => {
+      const o = document.createElement("option");
+      o.value = String(t.id);
+      o.textContent = `${t.name}  (${t.category})`;
+      sel.appendChild(o);
+    });
+    const chip = $("match-chip");
+    if (keep && prev) {
+      sel.value = prev;
+    } else if (cat.template_id) {
+      sel.value = String(cat.template_id);
+      chip.textContent = `✓ Matched to ${cat.name} leads`;
+      chip.classList.remove("hidden");
+      state.userEditedMessage = false;
+      onTemplate();
+      return;
+    } else {
+      chip.classList.add("hidden");
+      if (!state.userEditedMessage) {
+        $("message").value = `Hi {% verbatim %}{{ first_name }}{% endverbatim %}, this is {% verbatim %}{{ business_name }}{% endverbatim %}. Thanks for requesting a ${cat.name === "Other" ? "" : cat.name.toLowerCase() + " "}insurance quote! When's a good time for a quick call?`;
+      }
+    }
+    onMessage();
+  }
+  window.onTemplate = function () {
+    const t = TEMPLATES.find(x => String(x.id) === $("template").value);
+    if (t) { $("message").value = t.body; state.userEditedMessage = false; }
+    onMessage();
+  };
+  window.onMessage = function (e) {
+    const len = $("message").value.length;
+    const segs = len <= 160 ? (len ? 1 : 0) : Math.ceil(len / 153);
+    $("msg-count").textContent = `${len} chars · ${segs} SMS`;
+  };
+  $("message").addEventListener("input", () => { state.userEditedMessage = true; });
+  $("name").addEventListener("input", () => { state.userEditedName = true; });
+  $("name").addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); e.target.blur(); } });
+
+  // ---------- Save / Launch / Schedule / Delete ----------
+  window.toggleSchedule = function () {
+    const box = $("schedule-box");
+    box.classList.toggle("hidden");
+    if (!box.classList.contains("hidden")) $("scheduled-at").focus();
+  };
+  window.discardCampaign = async function () {
+    const ok = await window.showAppConfirm({ title: "Delete campaign", message: "Discard this campaign? Nothing has been saved or sent.", confirmText: "Delete" });
+    if (ok) window.location.href = "{% url 'campaigns:list' %}";
+  };
+  window.saveCampaign = async function (mode) {
+    const cat = state.categories.find(c => c.name === $("category").value);
+    if (!state.source || !cat) return;
+    const message = $("message").value.trim();
+    if (!message) { toast("Write the message first.", "error"); $("message").focus(); return; }
+    const when = $("scheduled-at").value;
+    if (mode === "schedule" && !when) { toast("Pick when it should start.", "error"); $("scheduled-at").focus(); return; }
+    if (mode === "launch") {
+      const ok = await window.showAppConfirm({
+        title: "Launch campaign",
+        message: (cat.count ? `This texts ${cat.count} ${cat.name} lead${cat.count === 1 ? "" : "s"} now (within legal hours), then` : "This texts")
+          + ` every new ${cat.name} lead as it arrives, until you pause it.`,
+        confirmText: "Launch", variant: "primary",
+      });
+      if (!ok) return;
+    }
+    const buttons = [...document.querySelectorAll("#actions button")];
+    buttons.forEach(b => b.disabled = true);
+    const active = document.querySelector(`#actions [data-act="${mode === "schedule" ? "schedule-confirm" : mode}"]`);
+    const label = active.innerHTML;
+    active.innerHTML = '<span class="cc-spin"></span>';
+    $("save-error").classList.add("hidden");
+    const fd = new FormData();
+    fd.append("source_id", state.source.id);
+    fd.append("category", cat.name);
+    fd.append("template_id", $("template").value);
+    fd.append("message", message);
+    fd.append("phone_number_id", $("phone").value);
+    const name = $("name").value.trim();
+    fd.append("name", name === "New continuous campaign" ? "" : name);
+    fd.append("mode", mode);
+    if (mode === "schedule") fd.append("scheduled_at", when);
+    try {
+      const resp = await fetch(URLS.save, { method: "POST", headers: { "X-CSRFToken": CSRF, "X-Requested-With": "XMLHttpRequest" }, body: fd });
+      const data = await resp.json().catch(() => ({ message: "Unexpected response from the server." }));
+      if (!resp.ok || data.status !== "success") {
+        if (data.campaign_url) { window.location.href = data.campaign_url; return; }
+        throw new Error(data.message || "Couldn't save the campaign.");
+      }
+      window.location.href = data.url;
+    } catch (err) {
+      $("save-error").textContent = err.message;
+      $("save-error").classList.remove("hidden");
+      buttons.forEach(b => b.disabled = false);
+      active.innerHTML = label;
+    }
+  };
+
+  // ---------- Boot ----------
+  const existing = SOURCES[0];
+  if (existing) useSource(existing, null);
+})();
+</script>
+{% endblock %}

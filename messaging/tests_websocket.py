@@ -1,3 +1,5 @@
+from unittest.mock import AsyncMock, patch
+
 from channels.testing import WebsocketCommunicator
 from django.contrib.auth.models import AnonymousUser
 from django.test import SimpleTestCase, override_settings
@@ -200,6 +202,7 @@ class ChatConsumerSimpleTests(SimpleTestCase):
 
         await communicator.disconnect()
 
+    @patch.object(CampaignConsumer, "_may_watch", new=AsyncMock(return_value=True))   # an admin of the campaign's workspace
     async def test_campaign_consumer_receives_live_progress_broadcast(self):
         campaign_id = 55
         communicator = WebsocketCommunicator(
@@ -252,6 +255,14 @@ class ChatConsumerSimpleTests(SimpleTestCase):
 
         await communicator.disconnect()
 
+    @patch.object(CampaignConsumer, "_may_watch", new=AsyncMock(return_value=False))
+    async def test_campaign_consumer_rejects_users_outside_the_campaign_workspace(self):
+        communicator = WebsocketCommunicator(CampaignConsumer.as_asgi(), "/ws/campaign/55/")
+        communicator.scope["url_route"] = {"kwargs": {"campaign_id": 55}}
+        communicator.scope["user"] = MockUser()
+        connected, _ = await communicator.connect()
+        self.assertFalse(connected)
+
     async def test_campaign_consumer_rejects_unauthenticated(self):
         campaign_id = 77
         communicator = WebsocketCommunicator(
@@ -263,4 +274,3 @@ class ChatConsumerSimpleTests(SimpleTestCase):
 
         connected, _ = await communicator.connect()
         self.assertFalse(connected)
-

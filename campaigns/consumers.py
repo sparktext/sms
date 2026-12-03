@@ -1,6 +1,7 @@
 import json
 import logging
 
+from channels.db import database_sync_to_async
 from channels.generic.websocket import AsyncWebsocketConsumer
 
 logger = logging.getLogger(__name__)
@@ -21,6 +22,10 @@ class CampaignConsumer(AsyncWebsocketConsumer):
             return
 
         self.campaign_id = self.scope["url_route"]["kwargs"]["campaign_id"]
+        # Recipient names stream through this socket: only the owner/admins of the campaign's workspace may join
+        if not self.user or not await self._may_watch(self.user, self.campaign_id):
+            await self.close()
+            return
         self.room_group_name = f"campaign_{self.campaign_id}"
 
         # Join the campaign broadcast room group
@@ -53,3 +58,11 @@ class CampaignConsumer(AsyncWebsocketConsumer):
         """
         await self.send(text_data=json.dumps(event["payload"]))
 
+    @staticmethod
+    @database_sync_to_async
+    def _may_watch(user, campaign_id) -> bool:
+        from campaigns.models import Campaign
+        from core.permissions import is_manager
+        if not str(campaign_id).isdigit() or not is_manager(user):
+            return False
+        return Campaign.objects.filter(id=int(campaign_id), organization_id=user.organization_id).exists()

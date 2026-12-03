@@ -1,6 +1,6 @@
 from django.urls import path
 
-from . import views, views_automations
+from . import views, views_automations, views_continuous
 
 app_name = "campaigns"
 
@@ -13,6 +13,15 @@ urlpatterns = [
     path("campaigns/<int:campaign_id>/clone/", views.campaign_clone, name="clone"),
     path("campaigns/<int:campaign_id>/action/", views.campaign_action, name="action"),
     path("campaigns/api/audience-preview/", views.audience_preview_ajax, name="audience_preview"),
+
+    # Continuous campaigns (new leads from a connected CRM)
+    path("campaigns/continuous/new/", views_continuous.continuous_create, name="continuous_create"),
+    path("campaigns/continuous/save/", views_continuous.continuous_save, name="continuous_save"),
+    path("campaigns/sources/connect/", views_continuous.source_connect, name="source_connect"),
+    path("campaigns/sources/<int:source_id>/status/", views_continuous.source_status, name="source_status"),
+    path("campaigns/<int:campaign_id>/live/", views_continuous.continuous_live, name="continuous_live"),
+    path("campaigns/<int:campaign_id>/continuous-action/", views_continuous.continuous_action,
+         name="continuous_action"),
     path("campaigns/test-send/", views.campaign_test_send, name="test_send"),
 
     # Automations (birthday, policy renewal) inside Campaigns
@@ -35,4 +44,3 @@ urlpatterns = [
     path("campaigns/templates/categories/rename/", views.category_rename, name="category_rename"),
     path("campaigns/templates/reset-defaults/", views.templates_reset_defaults, name="templates_reset_defaults"),
 ]
-

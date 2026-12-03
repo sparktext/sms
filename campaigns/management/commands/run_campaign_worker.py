@@ -75,6 +75,15 @@ class Command(BaseCommand):
             except Exception as exc:
                 logger.exception("Automations failed: %s", exc)
 
+            # Continuous campaigns: pull new leads from connected CRMs (each source on its own schedule)
+            try:
+                from campaigns.lead_sources.sync import sync_due_sources
+                pulled = sync_due_sources(now)
+                if pulled:
+                    self.stdout.write(f"Lead sources: {pulled} new lead(s) imported")
+            except Exception as exc:
+                logger.exception("Lead source sync failed: %s", exc)
+
             for camp in due_campaigns:
                 try:
                     num_sent = process_campaign_batch(camp, limit=batch_size)
@@ -96,4 +105,3 @@ class Command(BaseCommand):
             time.sleep(interval)
 
         self.stdout.write(self.style.SUCCESS(f"Campaign worker stopped. Total messages dispatched: {total_processed_overall}."))
-
