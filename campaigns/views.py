@@ -452,6 +452,9 @@ def campaign_detail(request, campaign_id):
         id=campaign_id,
         organization=org,
     )
+    if campaign.is_continuous:
+        from .views_continuous import render_continuous_detail
+        return render_continuous_detail(request, campaign)
     if campaign.status != Campaign.Status.DRAFT:
         from .services import refresh_campaign_counts
         refresh_campaign_counts(campaign)          # the numbers on this page, counted from the recipients
@@ -638,6 +641,9 @@ def campaign_clone(request, campaign_id):
         raise PermissionDenied("User is not associated with an organization.")
 
     original = get_object_or_404(Campaign, id=campaign_id, organization=org)
+    if original.is_continuous:
+        messages.info(request, "Continuous campaigns can't be cloned: create a new one for another category.")
+        return redirect("campaigns:continuous_create")
     new_name = f"[Copy] {original.name}"[:200]
 
     clone = Campaign.objects.create(
@@ -678,6 +684,8 @@ def campaign_edit(request, campaign_id):
         id=campaign_id,
         organization=org,
     )
+    if campaign.is_continuous:
+        return redirect("campaigns:detail", campaign_id=campaign.id)
 
     if campaign.status not in [Campaign.Status.DRAFT, Campaign.Status.SCHEDULED]:
         # Re-launching a sent / cancelled / failed campaign rebuilt every recipient as "pending" and texted people

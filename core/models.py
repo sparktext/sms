@@ -376,6 +376,14 @@ class AccountEvent(models.Model):
         TEAM_AVAILABILITY_CHANGED = 'team_availability_changed', 'Availability Changed'
         TEAM_ROUTING_CHANGED = 'team_routing_changed', 'Lead Routing Settings Changed'
         TEAM_ACCESS_DENIED = 'team_access_denied', 'Access Denied'
+        # Continuous campaigns & connected CRMs
+        LEAD_SOURCE_CONNECTED = 'lead_source_connected', 'CRM Connected'
+        LEAD_SOURCE_DISCONNECTED = 'lead_source_disconnected', 'CRM Disconnected'
+        CAMPAIGN_CREATED = 'campaign_created', 'Campaign Created'
+        CAMPAIGN_AUTO_CREATED = 'campaign_auto_created', 'Campaign Auto-Created'
+        CAMPAIGN_STARTED = 'campaign_started', 'Campaign Started'
+        CAMPAIGN_PAUSED = 'campaign_paused', 'Campaign Paused'
+        CAMPAIGN_DELETED = 'campaign_deleted', 'Campaign Deleted'
 
     user = models.ForeignKey(
         User, on_delete=models.SET_NULL,

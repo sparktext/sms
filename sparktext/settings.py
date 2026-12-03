@@ -69,6 +69,8 @@ environ.Env.read_env(BASE_DIR / ".env", overwrite=False)
 
 # SECURITY WARNING: keep the secret key used in production secret!
 SECRET_KEY = env("SECRET_KEY")
+# Encrypts stored secrets such as CRM API keys (core/secrets.py). Empty = derived from SECRET_KEY.
+SECRETS_ENCRYPTION_KEY = env("SECRETS_ENCRYPTION_KEY", default="")
 
 # SECURITY WARNING: don't run with debug turned on in production!
 DEBUG = env("DEBUG")

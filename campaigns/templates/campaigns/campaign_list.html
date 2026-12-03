@@ -7,15 +7,16 @@
 {% block header_subtitle %}Broadcast and scheduled SMS outreach to targeted lead lists{% endblock %}
 
 {% block header_actions %}
-<a
-  href="{% url 'campaigns:create' %}"
+<button
+  type="button"
+  onclick="openCampaignTypeModal()"
   class="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-brand-600 hover:bg-brand-700 rounded-xl transition shadow-xs cursor-pointer"
 >
   <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"/>
   </svg>
   <span>Create Campaign</span>
-</a>
+</button>
 {% endblock %}
 
 {% block content %}
@@ -98,10 +99,10 @@
 
   <!-- Main Card with Filter Tabs & Table -->
   <div class="bg-white rounded-2xl border border-gray-200 shadow-2xs overflow-hidden">
-    
+
     <!-- Filter bar -->
     <div class="p-4 border-b border-gray-100 flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 bg-gray-50/50">
-      
+
       <!-- Status Tabs -->
       <div class="flex flex-wrap items-center gap-1 pb-1 sm:pb-0">
         <a
@@ -152,11 +153,12 @@
         <tbody id="campaigns-table-body" class="divide-y divide-gray-100 text-gray-700">
           {% for c in page_obj %}
           <tr id="campaign-row-{{ c.id }}" class="hover:bg-gray-50/70 transition">
-            
+
             <!-- Campaign Name & Sender Number -->
             <td class="py-3.5 px-4 font-medium">
-              <a href="{% url 'campaigns:detail' c.id %}" class="font-bold text-gray-900 hover:text-brand-600 block text-sm">
-                {{ c.name }}
+              <a href="{% url 'campaigns:detail' c.id %}" class="font-bold text-gray-900 hover:text-brand-600 flex items-center gap-1.5 text-sm">
+                <span class="truncate">{{ c.name }}</span>
+                {% if c.is_continuous %}<span class="shrink-0 inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[9px] font-bold uppercase tracking-wide bg-violet-50 text-violet-700 border border-violet-200" title="Texts every new lead of this category as it arrives">∞ Continuous</span>{% endif %}
               </a>
               <div class="text-[11px] text-gray-400 font-mono mt-0.5">
                 via {{ c.phone_number.e164 }} {% if c.phone_number.label %}({{ c.phone_number.label }}){% endif %}
@@ -166,6 +168,11 @@
             <!-- Targeting Lists & Filters -->
             <td class="py-3.5 px-4">
               <div class="flex flex-wrap items-center gap-1 max-w-xs">
+                {% if c.is_continuous %}
+                  <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-semibold bg-violet-50 text-violet-700 border border-violet-200">
+                    New {{ c.lead_category }} leads · {{ c.lead_source.get_provider_display }}
+                  </span>
+                {% else %}
                 {% for l in c.lists.all %}
                   <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-semibold bg-gray-100 text-gray-700 border border-gray-200">
                     <svg class="w-3 h-3 text-gray-500" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2"/></svg>
@@ -174,13 +181,22 @@
                 {% empty %}
                   <span class="text-gray-400 italic">All Organization Leads</span>
                 {% endfor %}
+                {% endif %}
 
               </div>
             </td>
 
             <!-- Status Badge -->
             <td class="py-3.5 px-4">
-              {% if c.status == 'completed' %}
+              {% if c.is_continuous and c.status == 'sending' %}
+                <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                  <span class="relative flex w-1.5 h-1.5"><span class="absolute inline-flex w-full h-full rounded-full bg-emerald-400 opacity-75 animate-ping"></span><span class="relative inline-flex w-1.5 h-1.5 rounded-full bg-emerald-500"></span></span> Live
+                </span>
+              {% elif c.status == 'paused' %}
+                <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-gray-50 text-gray-600 border border-gray-200">
+                  <span class="w-1.5 h-1.5 rounded-full bg-gray-400"></span> Paused
+                </span>
+              {% elif c.status == 'completed' %}
                 <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
                   <span class="w-1.5 h-1.5 rounded-full bg-emerald-500"></span> Completed
                 </span>
@@ -213,6 +229,10 @@
 
             <!-- Progress Bar -->
             <td class="py-3.5 px-4 min-w-[140px]">
+              {% if c.is_continuous %}
+              <div class="text-[11px] text-gray-500 font-medium">{{ c.sent_count }} sent · {{ c.delivered_count }} delivered</div>
+              <div class="text-[10px] text-gray-400 mt-0.5">{{ c.total_recipients }} lead{{ c.total_recipients|pluralize }} so far</div>
+              {% else %}
               <div class="flex items-center justify-between text-[11px] text-gray-500 mb-1 font-medium">
                 <span>{{ c.sent_count }} / {{ c.total_recipients }} sent</span>
                 <span class="font-bold text-gray-700">{{ c.progress_percent }}%</span>
@@ -224,6 +244,7 @@
                 <div class="text-[10px] text-gray-400 mt-1">
                   {{ c.skipped_count }} skipped (no consent/opt-out)
                 </div>
+              {% endif %}
               {% endif %}
             </td>
 
@@ -240,7 +261,8 @@
             <!-- Actions -->
             <td class="py-3.5 px-4 text-right">
               <div class="flex items-center justify-end gap-1.5">
-                {% if c.status == 'draft' or c.status == 'scheduled' %}
+                {% if c.is_continuous %}
+                {% elif c.status == 'draft' or c.status == 'scheduled' %}
                 <a
                   href="{% url 'campaigns:edit' c.id %}"
                   class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold text-brand-700 bg-brand-50 hover:bg-brand-100 border border-brand-200 transition cursor-pointer"
@@ -266,6 +288,7 @@
                   </button>
                 </form>
                 {% endif %}
+                {% if not c.is_continuous %}
                 <a
                   href="{% url 'campaigns:clone' c.id %}"
                   class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold text-gray-700 bg-gray-100 hover:bg-gray-200 transition cursor-pointer"
@@ -276,6 +299,7 @@
                   </svg>
                   <span>Clone</span>
                 </a>
+                {% endif %}
                 <a
                   href="{% url 'campaigns:detail' c.id %}"
                   class="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-semibold text-brand-700 bg-brand-50 hover:bg-brand-100 transition cursor-pointer"
@@ -283,7 +307,8 @@
                   <span>View</span>
                   <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"/></svg>
                 </a>
-                {% if c.status == 'draft' or c.status == 'cancelled' or c.status == 'scheduled' and c.sent_count == 0 %}
+                {% if c.is_continuous %}
+                {% elif c.status == 'draft' or c.status == 'cancelled' or c.status == 'scheduled' and c.sent_count == 0 %}
                 <button
                   type="button"
                   onclick="openDeleteCampaignModal({{ c.id }}, '{{ c.name|escapejs }}')"
@@ -315,12 +340,13 @@
                   Create your first broadcast campaign to send targeted messages to your subscriber lists.
                 {% endif %}
               </p>
-              <a
-                href="{% url 'campaigns:create' %}"
-                class="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-brand-600 hover:bg-brand-700 rounded-xl transition shadow-xs"
+              <button
+                type="button"
+                onclick="openCampaignTypeModal()"
+                class="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-brand-600 hover:bg-brand-700 rounded-xl transition shadow-xs cursor-pointer"
               >
                 <span>+ Create Your First Campaign</span>
-              </a>
+              </button>
             </td>
           </tr>
           {% endfor %}
@@ -619,5 +645,39 @@ window.closeDeleteCampaignModal = function() {
 
 })();
 </script>
-{% endblock %}
 
+<!-- Modal: which kind of campaign -->
+<div id="campaignTypeModal" class="fixed inset-0 z-50 hidden" role="dialog" aria-modal="true" aria-labelledby="campaignTypeTitle">
+  <div class="fixed inset-0 bg-slate-900/50 backdrop-blur-xs" onclick="closeCampaignTypeModal()"></div>
+  <div class="relative min-h-full flex items-center justify-center p-4">
+    <div class="relative bg-white rounded-2xl shadow-2xl border border-gray-100 w-full max-w-lg p-5 space-y-4">
+      <div class="flex items-start justify-between">
+        <div>
+          <h3 id="campaignTypeTitle" class="text-sm font-bold text-gray-900">New campaign</h3>
+          <p class="text-xs text-gray-500 mt-0.5">What kind of campaign do you want to create?</p>
+        </div>
+        <button type="button" onclick="closeCampaignTypeModal()" class="text-gray-400 hover:text-gray-700 text-sm cursor-pointer" aria-label="Close">✕</button>
+      </div>
+      <div class="grid sm:grid-cols-2 gap-3">
+        <a href="{% url 'campaigns:create' %}" class="group block p-4 rounded-xl border border-gray-200 hover:border-brand-400 hover:bg-brand-50/30 transition">
+          <div class="w-9 h-9 rounded-xl bg-brand-50 text-brand-600 border border-brand-100 flex items-center justify-center mb-3">
+            <svg class="w-4.5 h-4.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M11 5.882V19.24a1.76 1.76 0 01-3.417.592l-2.147-6.15M18 13a3 3 0 100-6M5.436 13.683A4.001 4.001 0 017 6h1.832c4.1 0 7.625-1.234 9.168-3v14c-1.543-1.766-5.067-3-9.168-3H7a3.988 3.988 0 01-1.564-.317z"/></svg>
+          </div>
+          <div class="text-sm font-bold text-gray-900">Normal</div>
+          <p class="text-[11px] text-gray-500 mt-1 leading-relaxed">One message to a list of leads you already have, now or at a set time.</p>
+        </a>
+        <a href="{% url 'campaigns:continuous_create' %}" class="group block p-4 rounded-xl border border-gray-200 hover:border-violet-400 hover:bg-violet-50/30 transition">
+          <div class="w-9 h-9 rounded-xl bg-violet-50 text-violet-600 border border-violet-100 flex items-center justify-center mb-3 text-base font-bold">∞</div>
+          <div class="text-sm font-bold text-gray-900">Continuous</div>
+          <p class="text-[11px] text-gray-500 mt-1 leading-relaxed">Connect your CRM and text every new lead of a category the moment it arrives.</p>
+        </a>
+      </div>
+    </div>
+  </div>
+</div>
+<script>
+  function openCampaignTypeModal() { document.getElementById("campaignTypeModal").classList.remove("hidden"); }
+  function closeCampaignTypeModal() { document.getElementById("campaignTypeModal").classList.add("hidden"); }
+  document.addEventListener("keydown", e => { if (e.key === "Escape") closeCampaignTypeModal(); });
+</script>
+{% endblock %}
