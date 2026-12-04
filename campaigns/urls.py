@@ -1,6 +1,6 @@
 from django.urls import path
 
-from . import views, views_automations, views_continuous
+from . import views, views_automations, views_continuous, views_followups
 
 app_name = "campaigns"
 
@@ -8,10 +8,18 @@ urlpatterns = [
     path("campaigns/", views.campaign_list, name="list"),
     path("campaigns/new/", views.campaign_create, name="create"),
     path("campaigns/<int:campaign_id>/", views.campaign_detail, name="detail"),
+    path("campaigns/<int:campaign_id>/lead/<int:contact_id>/", views.campaign_lead_panel, name="lead_panel"),
     path("campaigns/<int:campaign_id>/export/", views.campaign_recipient_export, name="recipient_export"),
     path("campaigns/<int:campaign_id>/edit/", views.campaign_edit, name="edit"),
     path("campaigns/<int:campaign_id>/clone/", views.campaign_clone, name="clone"),
     path("campaigns/<int:campaign_id>/action/", views.campaign_action, name="action"),
+    # Relaunch: follow-up texts (Day 1 / 4 / 9 / 45) to leads of a completed campaign that stay silent
+    path("campaigns/<int:campaign_id>/relaunch/", views_followups.relaunch_settings, name="relaunch"),
+    path("campaigns/<int:campaign_id>/relaunch/save/", views_followups.relaunch_save, name="relaunch_save"),
+    path("campaigns/<int:campaign_id>/relaunch/launch/", views_followups.relaunch_launch, name="relaunch_launch"),
+    path("campaigns/<int:campaign_id>/relaunch/stop/", views_followups.relaunch_stop, name="relaunch_stop"),
+    path("campaigns/<int:campaign_id>/relaunch/preview/", views_followups.relaunch_preview,
+         name="relaunch_preview"),
     path("campaigns/api/audience-preview/", views.audience_preview_ajax, name="audience_preview"),
     path("campaigns/api/preview-message/", views.preview_message, name="preview_message"),
 

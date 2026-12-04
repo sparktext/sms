@@ -75,6 +75,15 @@ class Command(BaseCommand):
             except Exception as exc:
                 logger.exception("Automations failed: %s", exc)
 
+            # Follow-ups (Relaunch): build each follow-up day of a campaign when its day comes
+            try:
+                from campaigns.followups import run_due_followups
+                built = run_due_followups(now)
+                if built:
+                    self.stdout.write(f"Follow-ups: {built} follow-up day(s) lined up")
+            except Exception as exc:
+                logger.exception("Follow-ups failed: %s", exc)
+
             # Continuous campaigns: pull new leads from connected CRMs (each source on its own schedule)
             try:
                 from campaigns.lead_sources.sync import sync_due_sources

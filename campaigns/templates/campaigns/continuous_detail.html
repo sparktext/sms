@@ -87,6 +87,7 @@
   </div>
 </div>
 
+{% include "campaigns/partials/lead_panel_drawer.html" %}
 {{ snapshot_json|json_script:"lv-snapshot" }}
 <script>
 (function () {
@@ -125,9 +126,14 @@
     av.textContent = initials(r.contact_name);
     const body = document.createElement("div");
     body.className = "flex-1 min-w-0";
-    const name = document.createElement(r.conversation_id ? "a" : "div");
-    name.className = "text-xs font-semibold text-gray-900 truncate block" + (r.conversation_id ? " hover:text-brand-600" : "");
-    if (r.conversation_id) name.href = `/inbox/${encodeURIComponent(r.conversation_id)}/`;
+    // Clicking a lead opens their full information in the side panel (Ctrl-click: the lead page)
+    const name = document.createElement(r.contact_id ? "a" : "div");
+    name.className = "text-xs font-semibold text-gray-900 truncate block" + (r.contact_id ? " hover:text-brand-600 hover:underline" : "");
+    if (r.contact_id) {
+      name.href = `/contacts/${encodeURIComponent(r.contact_id)}/`;
+      name.dataset.leadPanel = `/campaigns/${CID}/lead/${encodeURIComponent(r.contact_id)}/`;
+      name.title = "Show everything about this lead";
+    }
     name.textContent = r.contact_name || r.contact_phone || "Lead";
     const sub = document.createElement("div");
     sub.className = "text-[10px] text-gray-500 truncate";
