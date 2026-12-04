@@ -1124,6 +1124,25 @@
     textarea.value = personalized;
     textarea.dispatchEvent(new Event("input"));
     textarea.focus();
+
+    // Other tags (city, vehicle, asked_ago...): filled in from this lead's details by the server
+    const contactId = meta ? (meta.dataset.contactId || "") : "";
+    if (contactId && /\{\{\s*[\w.\-]+\s*\}\}/.test(personalized)) {
+      const body = new FormData();
+      body.append("csrfmiddlewaretoken", document.querySelector('[name=csrfmiddlewaretoken]')?.value || '{{ csrf_token }}');
+      body.append("lead", contactId);
+      body.append("text", personalized);
+      body.append("opt_out", "0");
+      fetch("{% url 'campaigns:preview_message' %}", { method: "POST", body })
+        .then(r => r.ok ? r.json() : null)
+        .then(data => {
+          if (data && data.text && textarea.value === personalized) {      // not if they started editing meanwhile
+            textarea.value = data.text;
+            textarea.dispatchEvent(new Event("input"));
+          }
+        })
+        .catch(() => {});
+    }
   }
 
   function openSnippetsModal() {

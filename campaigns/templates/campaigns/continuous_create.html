@@ -1,4 +1,5 @@
 {% extends "messaging/base_app.html" %}
+{% load merge_tag_tags %}
 
 {% block title %}New Continuous Campaign - SparkText{% endblock %}
 {% block global_breadcrumb %}
@@ -105,8 +106,9 @@
       <div>
         <label for="message" class="block text-xs font-bold text-gray-700 mb-1">Message</label>
         <textarea id="message" rows="4" maxlength="1600" oninput="onMessage()" class="w-full px-3 py-2 text-sm bg-white border border-gray-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-brand-500/20 focus:border-brand-500 leading-relaxed"></textarea>
+        <div class="mt-1.5">{% merge_tag_buttons "message" %}</div>
         <div class="flex items-center justify-between text-[10px] text-gray-400 mt-1">
-          <span>Merge tags: {% verbatim %}<code>{{ first_name }}</code> <code>{{ business_name }}</code>{% endverbatim %} · the STOP line is added automatically</span>
+          <span>The STOP line is added automatically</span>
           <span id="msg-count">0 chars</span>
         </div>
       </div>

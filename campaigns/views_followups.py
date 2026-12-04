@@ -14,15 +14,12 @@ from django.views.decorators.http import require_POST
 from core.permissions import manager_required
 
 from . import followups as fu
+from .merge_tags import MERGE_TAGS as _ALL_TAGS
 from .models import Campaign
 from .services import render_campaign_message
 from .ws_broadcast import broadcast_campaign_list_update
 
-MERGE_TAGS = [
-    ("first_name", "Name"), ("insurance_type", "Insurance"), ("vehicle", "Car make & model"),
-    ("asked_ago", "When they asked"), ("city", "City"), ("state", "State"), ("zip", "ZIP"),
-    ("business_name", "Business"),
-]
+MERGE_TAGS = [(key, label) for key, label, _sample, _help in _ALL_TAGS]
 
 
 _GSM_EXTRA = set("£¥èéùìòÇØøÅåÆæßÉÄÖÑÜ§¿äöñüà€")
