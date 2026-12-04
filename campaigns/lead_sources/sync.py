@@ -389,7 +389,7 @@ def recipient_payload(r: CampaignRecipient) -> dict:
     c = r.contact
     name = f"{c.first_name} {c.last_name}".strip() or c.phone
     return {
-        "id": r.id, "status": r.status, "status_display": r.get_status_display(), "contact_name": name,
+        "id": r.id, "contact_id": c.id, "status": r.status, "status_display": r.get_status_display(), "contact_name": name,
         "contact_phone": c.phone, "skip_reason": r.skip_reason, "error_message": r.error_message,
         "sent_at": "", "conversation_id": r.message.conversation_id if r.message_id else None,
     }

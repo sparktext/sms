@@ -4,6 +4,7 @@ from datetime import timedelta
 from typing import Any
 
 from django.db import transaction
+from django.db.models import Q
 from django.utils import timezone
 
 from compliance.services import can_send_marketing
@@ -37,11 +38,14 @@ def render_campaign_message(
     organization: Organization,
     auto_append_opt_out: bool = True,
     business_name: str | None = None,
+    today=None,
 ) -> str:
     """
     Renders message template with personalized contact attributes.
     Supports:
       {{ first_name }}, {{ last_name }}, {{ phone }}, {{ business_name }}
+      {{ insurance_type }} (auto, home...), {{ vehicle }}, {{ asked_ago }} ("last week", from `today`, the day it
+      goes out), {{ city }}, {{ state }}, {{ zip }}
       and any custom field (e.g. {{ stage }}).
     Ensures standard TCPA opt-out disclosure is present.
     """
@@ -70,6 +74,9 @@ def render_campaign_message(
     cars = vehicle_tags(contact.custom_fields)
     for key, val in cars.items():
         context_vars.setdefault(key, val)
+    for key, val in lead_profile_tags(contact, today=today).items():
+        if val or key not in context_vars:             # a lead's own field stays when we can't tell better
+            context_vars[key] = val
     if not cars["vehicle_make"] and not cars["vehicle_model"]:
         # no car on file: "a quote for your {{ vehicle }}" -> "your vehicle", not "your your vehicle"
         template = re.sub(r"(?i)\b(your|the|my)\s+\{\{\s*vehicles?\s*\}\}", r"\1 vehicle", template)
@@ -100,6 +107,60 @@ _OPT_OUT_RE = re.compile(
 
 
 _REPLY_STOP_RE = re.compile(r"\b(?:reply|text|txt|send)\s+[\"']?STOP\b", re.IGNORECASE)
+
+
+_CITY_KEYS = {"city", "town", "mailing_city", "address_city", "person_address_city"}
+_ZIP_KEYS = {"zip", "zipcode", "zip_code", "postal_code", "postalcode", "postcode", "pincode", "pin_code",
+             "mailing_zip", "address_zip", "person_address_zip"}
+
+
+def _find_value(data, keys: set, depth: int = 0) -> str:
+    """The first filled value under one of these keys (any capitals / spacing), top level first, then nested."""
+    import json
+    if isinstance(data, str) and data.strip().startswith("{") and depth:
+        try:
+            data = json.loads(data)
+        except (TypeError, ValueError):
+            return ""
+    if not isinstance(data, dict) or depth > 4:
+        return ""
+    nested = []
+    for key, value in data.items():
+        if isinstance(value, (dict, list)) or (isinstance(value, str) and value.strip().startswith("{")):
+            nested.append(value)
+            continue
+        norm = re.sub(r"[^a-z0-9]+", "_", str(key).lower()).strip("_")
+        text = " ".join(str(value or "").split())
+        if norm in keys and text and text.lower() not in ("none", "null", "n/a", "-"):
+            return text
+    for value in nested:
+        for item in (value if isinstance(value, list) else [value])[:5]:
+            found = _find_value(item, keys, depth + 1)
+            if found:
+                return found
+    return ""
+
+
+def lead_profile_tags(contact, today=None) -> dict:
+    """Tags about the lead's request: insurance type, when they asked (in words), city, state, ZIP.
+    Empty when unknown (the sentence closes up around them)."""
+    from compliance.quiet_hours import state_name
+    from scheduling.calls import lead_state
+
+    from .followups import asked_ago
+    from .vehicles import tidy_name
+    fields = contact.custom_fields if isinstance(contact.custom_fields, dict) else {}
+    today = today or timezone.localdate()
+    kind = lead_kind(contact) or ""
+    zip_code = _find_value(fields, _ZIP_KEYS)
+    code = lead_state(contact)
+    return {
+        "insurance_type": kind.lower(),
+        "asked_ago": asked_ago(lead_received_on(contact), today),
+        "city": tidy_name(_find_value(fields, _CITY_KEYS)),
+        "state": state_name(code) if code else "",
+        "zip": zip_code.split("-")[0].split(".")[0][:5] if zip_code else "",
+    }
 
 
 def has_opt_out(text: str) -> bool:
@@ -374,6 +435,10 @@ def process_campaign_batch(campaign: Campaign, limit: int = 50) -> int:
         campaign.save(update_fields=["status", "started_at"])
 
     now = timezone.now()
+    root = campaign.parent if campaign.parent_id else None
+    if root is not None:
+        from .followups import roll_missed
+        roll_missed(campaign, now)          # missed its hour (closed hours there, worker down): same hour tomorrow
     # A claim that never sent (the run crashed after claiming) is released so the campaign can finish. Only
     # rows with a claim time: old stuck rows from before this existed are left for a person to decide.
     CampaignRecipient.objects.filter(
@@ -396,12 +461,18 @@ def process_campaign_batch(campaign: Campaign, limit: int = 50) -> int:
                 campaign=campaign,
                 status=CampaignRecipient.Status.PENDING,
             )
+            .filter(Q(send_after__isnull=True) | Q(send_after__lte=now))       # follow-ups: not before their hour
             .select_related("contact")
-            .order_by("id")[:limit * 20]
+            .order_by("send_after", "id")[:limit * 20]
         )
-        pending_ids = [r.id for r in candidates if can_text_now(r.contact, campaign.organization, now)][:limit]
+        if root is not None:                  # follow-ups: federal hours only (8 AM-9 PM their time), no state rules
+            from .followups import federal_ok
+            pending_ids = [r.id for r in candidates if federal_ok(r.contact, root, now)][:limit]
+        else:
+            pending_ids = [r.id for r in candidates if can_text_now(r.contact, campaign.organization, now)][:limit]
         if not pending_ids:
-            if candidates:
+            if candidates or (root is not None and CampaignRecipient.objects.filter(
+                    campaign=campaign, status=CampaignRecipient.Status.PENDING).exists()):
                 return 0              # everyone left is in quiet hours: the worker sends once it's morning there
             # Check if all recipients have finished
             remaining = CampaignRecipient.objects.filter(
@@ -440,10 +511,15 @@ def process_campaign_batch(campaign: Campaign, limit: int = 50) -> int:
     for recip in recipients:
         contact = recip.contact
 
+        # Follow-ups: stop on a reply / opt-out / stage / failed text / 90 days
+        followup_skip = ""
+        if root is not None:
+            from .followups import skip_reason_now
+            followup_skip = skip_reason_now(recip, root, timezone.now())
         # Re-check consent before dispatch (in case contact opted out since creation)
-        if not can_send_marketing(contact):
+        if followup_skip or not can_send_marketing(contact):
             recip.status = CampaignRecipient.Status.SKIPPED
-            recip.skip_reason = "Contact opted out prior to delivery"
+            recip.skip_reason = followup_skip or "Contact opted out prior to delivery"
             recip.save(update_fields=["status", "skip_reason"])
             campaign.skipped_count += 1
             processed += 1
@@ -504,6 +580,7 @@ def process_campaign_batch(campaign: Campaign, limit: int = 50) -> int:
             "error_message": recip.error_message,
             "failure_reason": recip.failure_reason[0] if recip.status == CampaignRecipient.Status.FAILED else "",
             "skip_reason": recip.skip_reason,
+            "contact_id": contact.id,
             "contact_name": f"{contact.first_name} {contact.last_name}".strip() or contact.phone,
             "contact_phone": contact.phone,
         })
@@ -563,7 +640,6 @@ def check_and_dispatch_due_campaigns(organization: Organization = None, limit: i
     Checks for any SCHEDULED campaigns whose scheduled_at has arrived (or is null),
     and dispatches them. Safe to call on page load or from background tasks.
     """
-    from django.db.models import Q
     now = timezone.now()
     qs = Campaign.objects.filter(
         Q(status=Campaign.Status.SCHEDULED, scheduled_at__lte=now)
@@ -855,7 +931,8 @@ def lead_received_on(contact):
         found = _to_date(fields.get(key))
         if found:
             return found
-    return timezone.localdate(contact.created_at) if contact.created_at else None
+    added = getattr(contact, "created_at", None)
+    return timezone.localdate(added) if added else None
 
 
 def lead_age_stage(contact, today=None) -> tuple[int, str]:
