@@ -1096,7 +1096,10 @@ def preview_message(request):
     if org is None or lead is None:
         return JsonResponse({"status": "error", "message": "No such lead."}, status=404)
     text = (request.POST.get("text") or "")[:1600]
-    return JsonResponse({"status": "success", "text": render_campaign_message(text, lead, org) if text.strip() else ""})
+    opt_out = request.POST.get("opt_out") != "0"            # inbox quick replies: no campaign STOP line
+    return JsonResponse({"status": "success",
+                         "text": render_campaign_message(text, lead, org, auto_append_opt_out=opt_out)
+                         if text.strip() else ""})
 
 
 # =========================================================================

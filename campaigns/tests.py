@@ -1847,8 +1847,8 @@ class VehicleTagTests(TestCase):
                                          role=User.Role.OWNER)
         self.client.force_login(owner)
         html = self.client.get("/campaigns/templates/").content.decode()
-        self.assertIn("insertTmplTag('vehicle')", html)
-        self.assertIn("+ All vehicles", html)
+        self.assertIn('data-merge-tag="vehicle"', html)
+        self.assertIn("+ All cars", html)
 
 
 class RealLeadPreviewTests(TestCase):

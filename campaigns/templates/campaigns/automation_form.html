@@ -1,5 +1,5 @@
 {% extends "messaging/base_app.html" %}
-{% load contact_tags %}
+{% load contact_tags merge_tag_tags %}
 
 {% block title %}{% if a %}{{ a.name }}{% else %}New Automation{% endif %} - SparkText{% endblock %}
 
@@ -94,8 +94,7 @@
                       class="w-full px-3 py-2 text-sm border border-gray-200 rounded-xl bg-white focus:outline-none focus:ring-2 focus:ring-brand-500/20 focus:border-brand-500">{{ st.message }}</textarea>
             <div class="flex flex-wrap items-center justify-between gap-2">
               <div class="flex flex-wrap gap-1">
-                <button type="button" data-tag="first_name" class="px-2 py-0.5 text-[10px] font-semibold text-brand-700 bg-brand-50 border border-brand-100 rounded-md hover:bg-brand-100 cursor-pointer">+ first name</button>
-                <button type="button" data-tag="business_name" class="px-2 py-0.5 text-[10px] font-semibold text-brand-700 bg-brand-50 border border-brand-100 rounded-md hover:bg-brand-100 cursor-pointer">+ business name</button>
+                {% merge_tag_list as merge_tags %}{% for t in merge_tags %}<button type="button" data-tag="{{ t.key }}" title="{{ t.help }}" class="px-2 py-0.5 text-[10px] font-semibold text-brand-700 bg-brand-50 border border-brand-100 rounded-md hover:bg-brand-100 cursor-pointer">+ {{ t.label|lower }}</button>{% endfor %}
                 <button type="button" data-tag="month" title="The date's month, e.g. March" class="px-2 py-0.5 text-[10px] font-semibold text-indigo-700 bg-indigo-50 border border-indigo-100 rounded-md hover:bg-indigo-100 cursor-pointer">+ month</button>
                 <button type="button" data-tag="date" title="Month and day, e.g. March 15 (just the month if the day isn't known)" class="px-2 py-0.5 text-[10px] font-semibold text-indigo-700 bg-indigo-50 border border-indigo-100 rounded-md hover:bg-indigo-100 cursor-pointer">+ date</button>
               </div>
@@ -222,8 +221,7 @@
               class="w-full px-3 py-2 text-sm border border-gray-200 rounded-xl bg-white focus:outline-none focus:ring-2 focus:ring-brand-500/20 focus:border-brand-500"></textarea>
     <div class="flex flex-wrap items-center justify-between gap-2">
       <div class="flex flex-wrap gap-1">
-        <button type="button" data-tag="first_name" class="px-2 py-0.5 text-[10px] font-semibold text-brand-700 bg-brand-50 border border-brand-100 rounded-md hover:bg-brand-100 cursor-pointer">+ first name</button>
-        <button type="button" data-tag="business_name" class="px-2 py-0.5 text-[10px] font-semibold text-brand-700 bg-brand-50 border border-brand-100 rounded-md hover:bg-brand-100 cursor-pointer">+ business name</button>
+        {% merge_tag_list as merge_tags %}{% for t in merge_tags %}<button type="button" data-tag="{{ t.key }}" title="{{ t.help }}" class="px-2 py-0.5 text-[10px] font-semibold text-brand-700 bg-brand-50 border border-brand-100 rounded-md hover:bg-brand-100 cursor-pointer">+ {{ t.label|lower }}</button>{% endfor %}
         <button type="button" data-tag="month" title="The date's month, e.g. March" class="px-2 py-0.5 text-[10px] font-semibold text-indigo-700 bg-indigo-50 border border-indigo-100 rounded-md hover:bg-indigo-100 cursor-pointer">+ month</button>
         <button type="button" data-tag="date" title="Month and day, e.g. March 15 (just the month if the day isn't known)" class="px-2 py-0.5 text-[10px] font-semibold text-indigo-700 bg-indigo-50 border border-indigo-100 rounded-md hover:bg-indigo-100 cursor-pointer">+ date</button>
       </div>
@@ -278,7 +276,9 @@
   let testing = null;                                         // the text the test modal sends
 
   // About what they'll get: tags filled in (a long first name, the longest month), the STOP line if it's added
-  const SAMPLE = { first_name: "Alexandra", business_name: {{ business_name_json|safe }}, month: "September",
+  {% merge_tag_list as merge_tags %}
+  const SAMPLE = { {% for t in merge_tags %}"{{ t.key }}": "{{ t.sample|escapejs }}", {% endfor %}
+                   first_name: "Alexandra", business_name: {{ business_name_json|safe }}, month: "September",
                    date: "September 30", renewal_month: "September" };
   function count(step) {
     const msg = step.querySelector("textarea");

@@ -1,0 +1,28 @@
+{# "+ tag" buttons for an SMS text box: {% merge_tag_buttons "textarea-id" %}. Inserting fires the box's input event, so its preview updates. #}
+<div class="flex flex-wrap gap-1" data-merge-buttons>
+  {% for t in tags %}
+  <button type="button" data-merge-target="{{ target }}" data-merge-tag="{{ t.key }}" title="{{ t.help }}"
+          class="px-2 py-0.5 text-[10px] font-semibold text-gray-700 bg-gray-100 hover:bg-brand-50 hover:text-brand-700 border border-gray-200 rounded-md transition cursor-pointer">+ {{ t.label }}</button>
+  {% endfor %}
+</div>
+{{ samples|json_script:"merge-tag-samples" }}
+<script>
+(() => {
+  if (window.insertMergeTag) return;
+  // Sample values for previews: window.MERGE_TAG_SAMPLES.city -> "Millbrae"
+  window.MERGE_TAG_SAMPLES = JSON.parse(document.getElementById("merge-tag-samples").textContent || "{}");
+  window.insertMergeTag = (box, key) => {
+    if (!box) return;
+    const tag = "{" + "{ " + key + " }" + "}";
+    const start = box.selectionStart ?? box.value.length, end = box.selectionEnd ?? box.value.length;
+    box.value = box.value.slice(0, start) + tag + box.value.slice(end);
+    box.focus();
+    box.selectionStart = box.selectionEnd = start + tag.length;
+    box.dispatchEvent(new Event("input", { bubbles: true }));
+  };
+  document.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-merge-target]");
+    if (btn) window.insertMergeTag(document.getElementById(btn.dataset.mergeTarget), btn.dataset.mergeTag);
+  });
+})();
+</script>

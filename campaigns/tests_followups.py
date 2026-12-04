@@ -354,3 +354,34 @@ class FollowUpTests(TestCase):
             panel = c.get(reverse("campaigns:lead_panel", args=[cont.id, lead.id]))
             self.assertContains(panel, lead.phone)
             self.assertContains(panel, "Auto (Ricochet)")
+
+    # --- the same {{ tags }} in every SMS editor ----------------------------------------------------------------
+
+    def test_every_sms_editor_offers_the_lead_tags(self):
+        from campaigns.merge_tags import KEYS
+        c = self._client()
+        for name in ("campaigns:create", "campaigns:templates", "campaigns:continuous_create",
+                     "campaigns:automation_create"):
+            page = c.get(reverse(name))
+            self.assertEqual(page.status_code, 200, name)
+            for key in ("insurance_type", "vehicle", "asked_ago", "city", "state", "zip"):
+                self.assertContains(page, f'"{key}"', msg_prefix=f"{name} misses {key}")
+        relaunch = c.get(reverse("campaigns:relaunch", args=[self.root.id]))
+        for key in KEYS:
+            self.assertContains(relaunch, f'data-tag="{key}"')
+
+    def test_every_tag_fills_in_for_a_lead(self):
+        from campaigns.merge_tags import KEYS
+        text = render_campaign_message(" ".join("{{ " + k + " }}" for k in KEYS), self.silent, self.org,
+                                       auto_append_opt_out=False)
+        self.assertNotIn("{{", text)
+        for value in ("Sam", "auto", "Honda Civic", "Millbrae", "California", "94030"):
+            self.assertIn(value, text)
+
+    def test_inbox_quick_reply_tags_filled_without_the_stop_line(self):
+        c = self._client()
+        res = c.post(reverse("campaigns:preview_message"),
+                     {"lead": self.silent.id, "text": "Hi Sam, still in {{ city }}?", "opt_out": "0"})
+        self.assertEqual(res.json()["text"], "Hi Sam, still in Millbrae?")
+        res = c.post(reverse("campaigns:preview_message"), {"lead": self.silent.id, "text": "Hi {{ city }}"})
+        self.assertIn("STOP", res.json()["text"])                                # campaign previews keep it
