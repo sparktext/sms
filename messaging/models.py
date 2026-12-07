@@ -255,6 +255,10 @@ class Message(models.Model):
         default="",
     )
     num_segments = models.PositiveSmallIntegerField(null=True, blank=True)
+    # What Twilio charged for this text (its "price", stored positive, USD), read back from Twilio after it's sent
+    price = models.DecimalField(max_digits=10, decimal_places=5, null=True, blank=True)
+    price_unit = models.CharField(max_length=3, blank=True, default="")
+    price_checked_at = models.DateTimeField(null=True, blank=True)
     # AI translations for team members who don't speak the lead's language: {"en": "...", "es": "..."}
     translations = models.JSONField(default=dict, blank=True)
     is_ai_assisted = models.BooleanField(
@@ -463,3 +467,20 @@ class AIReply(models.Model):
 
     def __str__(self):
         return f"AIReply #{self.id} [{self.status}] conv={self.conversation_id}"
+
+
+class TwilioUsage(models.Model):
+    """What the Twilio account was charged, by category (texts, carrier fees, phone numbers, A2P registration...), for
+    one period, as last read from Twilio's Usage Records API. Account-wide: every brand on this Twilio account."""
+    class Period(models.TextChoices):
+        THIS_MONTH = "this_month", _("This month")
+        LAST_MONTH = "last_month", _("Last month")
+        ALL_TIME = "all_time", _("All time")
+
+    period = models.CharField(max_length=20, choices=Period.choices, unique=True)
+    records = models.JSONField(default=list, blank=True)
+    fetched_at = models.DateTimeField(null=True, blank=True)
+    error = models.CharField(max_length=300, blank=True, default="")
+
+    def __str__(self):
+        return f"Twilio usage ({self.period}) @ {self.fetched_at}"
