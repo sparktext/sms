@@ -134,7 +134,7 @@
       placeholder="Hi &#123;&#123; first_name &#125;&#125;, this is &#123;&#123; business_name &#125;&#125;. Reply YES to learn more."
       class="w-full px-3.5 py-2.5 text-sm border border-gray-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-brand-500/20 focus:border-brand-500 text-gray-900 bg-white leading-relaxed resize-none"
     >{% if campaign %}{{ campaign.message_template|without_opt_out }}{% endif %}</textarea>
-    {% merge_tag_buttons "message-template" %}
+    {% merge_tag_samples %}{# no "+ tag" buttons on the campaign page; typed {{ tags }} still work #}
 
     <div class="flex items-center justify-between gap-3 -mt-1">
       <span id="char-counter" class="text-[11px] text-gray-400 font-mono">0 / 160 characters · 1 segment</span>

@@ -1,10 +1,12 @@
-{# "+ tag" buttons for an SMS text box: {% merge_tag_buttons "textarea-id" %}. Inserting fires the box's input event, so its preview updates. #}
+{# "+ tag" buttons for an SMS text box: {% merge_tag_buttons "textarea-id" %}. Inserting fires the box's input event, so its preview updates. {% merge_tag_samples %} renders only the preview samples (no buttons). #}
+{% if tags %}
 <div class="flex flex-wrap gap-1" data-merge-buttons>
   {% for t in tags %}
   <button type="button" data-merge-target="{{ target }}" data-merge-tag="{{ t.key }}" title="{{ t.help }}"
           class="px-2 py-0.5 text-[10px] font-semibold text-gray-700 bg-gray-100 hover:bg-brand-50 hover:text-brand-700 border border-gray-200 rounded-md transition cursor-pointer">+ {{ t.label }}</button>
   {% endfor %}
 </div>
+{% endif %}
 {{ samples|json_script:"merge-tag-samples" }}
 <script>
 (() => {

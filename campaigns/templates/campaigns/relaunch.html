@@ -1,4 +1,5 @@
 {% extends "messaging/base_app.html" %}
+{% load contact_tags %}
 
 {% block title %}Relaunch {{ campaign.name }} - SparkText{% endblock %}
 {% block global_breadcrumb %}
@@ -30,23 +31,6 @@
 <form id="rl-form" class="max-w-4xl mx-auto space-y-4 pb-28" onsubmit="return false">
   {% csrf_token %}
 
-  <!-- Who gets them -->
-  <div class="bg-white rounded-2xl border border-gray-200 shadow-2xs p-4 text-xs text-gray-600 leading-relaxed">
-    <p>
-      <span class="font-semibold text-gray-900">Day 0</span> ({{ day_zero|date:"D, M j" }}): the first text went to
-      <span class="font-semibold text-gray-900">{{ first_sent }}</span> lead{{ first_sent|pluralize }}.
-      <span class="font-semibold text-emerald-700">{{ silent }}</span> {{ silent|pluralize:"is,are" }} still silent and would get the next follow-up.
-    </p>
-    <p class="mt-1">
-      Before every follow-up day we drop anyone who replied, texted STOP, failed, or whose lead stage moved on
-      (Talked, Quote Sent, Sold, Not Interested...).     </p>
-    <p class="mt-1">
-      Latest day allowed: <span class="font-semibold text-gray-900">Day {{ max_day }}</span>.
-      {% if oldest_asked %}The oldest lead asked on {{ oldest_asked|date:"M j" }} ({{ oldest_age }} day{{ oldest_age|pluralize }} before Day 0), and{% endif %}
-      a lead can't be texted more than {{ consent_days }} days after they opt in.
-    </p>
-  </div>
-
   {% if max_day < 1 %}
   <div class="rounded-2xl border border-rose-200 bg-rose-50 p-4 text-xs text-rose-800">
     These leads are already past the {{ consent_days }}-day limit, so no follow-ups can be sent.
@@ -66,7 +50,6 @@
                  class="rl-day px-2 py-1 text-sm font-bold border border-gray-200 rounded-lg focus:border-brand-500 focus:ring-brand-500" aria-label="Day number">
         </label>
         <div class="text-[11px] text-gray-500 rl-date">{{ p.date_label }}</div>
-        <div class="text-[11px] font-semibold text-brand-700">{{ p.job }}</div>
         {% if p.locked %}
         <a href="{% url 'campaigns:detail' p.run.id %}" class="inline-block text-[11px] font-semibold text-emerald-700 hover:underline">
           ✓ Went out · {{ p.run.sent_count }} sent, {{ p.run.skipped_count }} stopped
@@ -74,16 +57,18 @@
         {% endif %}
       </div>
       <div class="rl-body flex-1 min-w-0 space-y-2">
+        {% if not p.locked and saved_templates %}
+        <select class="rl-template block w-full sm:w-64 sm:ml-auto text-xs text-gray-600 bg-white border border-gray-200 rounded-lg px-2.5 py-1.5 cursor-pointer hover:border-gray-300 focus:outline-none focus:ring-2 focus:ring-brand-500/20 focus:border-brand-500"
+                aria-label="Day {{ r.day }}: use a template" title="Fill this day's text from a saved template">
+          <option value="">Use a template</option>
+          {% for st in saved_templates %}
+          <option value="{{ st.id }}" data-body="{{ st.body|without_opt_out }}">{{ st.name }}</option>
+          {% endfor %}
+        </select>
+        {% endif %}
         <textarea name="text_{{ r.position }}" rows="3" maxlength="1600" {% if p.locked %}disabled{% endif %}
                   class="rl-text w-full px-3 py-2 text-sm border border-gray-200 rounded-xl focus:border-brand-500 focus:ring-brand-500"
                   aria-label="Day {{ r.day }} text">{{ r.message_template }}</textarea>
-        {% if not p.locked %}
-        <div class="flex flex-wrap gap-1">
-          {% for key, label in merge_tags %}
-          <button type="button" data-tag="{{ key }}" class="rl-tag px-2 py-0.5 text-[11px] font-medium text-gray-600 bg-gray-50 hover:bg-brand-50 hover:text-brand-700 border border-gray-200 rounded-full cursor-pointer">{{ label }}</button>
-          {% endfor %}
-        </div>
-        {% endif %}
         <div class="rl-preview text-[11px] text-gray-500 leading-snug"></div>
         <div class="rl-error hidden text-[11px] font-semibold text-rose-700"></div>
       </div>
@@ -212,12 +197,16 @@
       changed(); preview(row);
     });
     on.addEventListener("change", () => { row.dataset.off = on.checked ? "0" : "1"; changed(); });
-    row.querySelectorAll(".rl-tag").forEach(btn => btn.addEventListener("click", () => {
-      const tag = "{" + "{ " + btn.dataset.tag + " }" + "}", s = text.selectionStart ?? text.value.length;
-      text.value = text.value.slice(0, s) + tag + text.value.slice(text.selectionEnd ?? s);
-      text.focus(); text.selectionStart = text.selectionEnd = s + tag.length;
-      changed(); preview(row);
-    }));
+    // "Use a template": picking one replaces this day's text right away (no prompt; still editable). The picker
+    // keeps showing the chosen template, like the campaign page's
+    const picker = row.querySelector(".rl-template");
+    if (picker) picker.addEventListener("change", () => {
+      const body = picker.selectedOptions[0]?.dataset.body;
+      if (body) {
+        text.value = body;
+        changed(); preview(row);
+      }
+    });
     preview(row);
   });
   document.getElementById("rl-save").addEventListener("click", save);

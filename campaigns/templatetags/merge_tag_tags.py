@@ -39,3 +39,10 @@ def merge_tag_buttons(context, target: str):
     """A row of "+ tag" buttons that insert into the textarea with this id (and fire its input event)."""
     business, assistant = _business(context), _assistant(context)
     return {"tags": tag_list(business, assistant), "target": target, "samples": samples(business, assistant)}
+
+
+@register.inclusion_tag("campaigns/partials/merge_tag_buttons.html", takes_context=True)
+def merge_tag_samples(context):
+    """Only the sample values (window.MERGE_TAG_SAMPLES) for a preview, without the "+ tag" buttons."""
+    business, assistant = _business(context), _assistant(context)
+    return {"tags": [], "target": "", "samples": samples(business, assistant)}

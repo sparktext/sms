@@ -14,13 +14,9 @@ from django.views.decorators.http import require_POST
 from core.permissions import manager_required
 
 from . import followups as fu
-from .merge_tags import MERGE_TAGS as _ALL_TAGS
-from .models import Campaign
+from .models import Campaign, MessageTemplate
 from .services import render_campaign_message
 from .ws_broadcast import broadcast_campaign_list_update
-
-MERGE_TAGS = [(key, label) for key, label, _sample, _help in _ALL_TAGS]
-
 
 _GSM_EXTRA = set("£¥èéùìòÇØøÅåÆæßÉÄÖÑÜ§¿äöñüà€")
 
@@ -103,7 +99,8 @@ def relaunch_settings(request, campaign_id):
         "sample_id": sample.contact_id if sample else "",
         "sample_name": (f"{sample.contact.first_name} {sample.contact.last_name}".strip() or sample.contact.phone)
                        if sample else "",
-        "merge_tags": MERGE_TAGS,
+        # Saved templates to start a day's text from (Templates page); no "+ tag" buttons here
+        "saved_templates": MessageTemplate.objects.filter(organization=root.organization).order_by("name"),
     })
 
 

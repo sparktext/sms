@@ -229,6 +229,15 @@ class FollowUpTests(TestCase):
             today=(T0 + timedelta(days=9)).date())
         self.assertEqual(text, "Sam: your auto quote for the Honda Civic from last week, Millbrae, California 94030")
 
+    def test_campaign_page_has_no_tag_buttons_but_other_editors_do(self):
+        self.client.force_login(self.user)
+        page = self.client.get("/campaigns/new/").content.decode()
+        self.assertNotIn("data-merge-tag=", page)                      # no "+ tag" buttons at all
+        self.assertIn('id="merge-tag-samples"', page)                  # the preview still fills typed tags
+        self.assertIn('"assistant_name"', page)
+        templates = self.client.get("/templates/").content.decode()
+        self.assertIn('data-merge-tag="first_name"', templates)
+
     def test_asked_ago_words(self):
         d = datetime(2026, 12, 1).date()
         self.assertEqual(fu.asked_ago(d, d + timedelta(days=1)), "yesterday")
@@ -260,7 +269,17 @@ class FollowUpTests(TestCase):
         page = c.get(reverse("campaigns:relaunch", args=[self.root.id]))
         self.assertContains(page, "12 PM - 1 PM")
         self.assertContains(page, "Lunch")
-        self.assertContains(page, "Day 87")                                    # the 90-day limit
+        self.assertContains(page, 'max="87"')                                  # the 90-day limit (day inputs)
+
+    def test_relaunch_days_offer_saved_templates_and_no_tag_buttons(self):
+        from campaigns.models import MessageTemplate
+        MessageTemplate.objects.create(organization=self.org, name="Gentle nudge",
+                                       body="Hi {{ first_name }}, still want that quote? Reply STOP to opt out.")
+        page = self._client().get(reverse("campaigns:relaunch", args=[self.root.id])).content.decode()
+        self.assertIn('class="rl-template', page)
+        self.assertIn(">Gentle nudge</option>", page)
+        self.assertIn('data-body="Hi {{ first_name }}, still want that quote?"', page)   # opt-out line added on send
+        self.assertNotIn("rl-tag", page)                                               # no "+ tag" chips
 
     def test_no_relaunch_before_the_first_send_completes(self):
         self.root.status = Campaign.Status.SENDING
@@ -358,7 +377,8 @@ class FollowUpTests(TestCase):
     # --- the same {{ tags }} in every SMS editor ----------------------------------------------------------------
 
     def test_every_sms_editor_offers_the_lead_tags(self):
-        from campaigns.merge_tags import KEYS
+        # The campaign page and Relaunch have no "+ tag" buttons (texts come from templates there), but the campaign
+        # preview still knows every tag; the other editors offer them as buttons
         c = self._client()
         for name in ("campaigns:create", "campaigns:templates", "campaigns:continuous_create",
                      "campaigns:automation_create"):
@@ -366,9 +386,6 @@ class FollowUpTests(TestCase):
             self.assertEqual(page.status_code, 200, name)
             for key in ("insurance_type", "vehicle", "asked_ago", "city", "state", "zip"):
                 self.assertContains(page, f'"{key}"', msg_prefix=f"{name} misses {key}")
-        relaunch = c.get(reverse("campaigns:relaunch", args=[self.root.id]))
-        for key in KEYS:
-            self.assertContains(relaunch, f'data-tag="{key}"')
 
     def test_every_tag_fills_in_for_a_lead(self):
         from campaigns.merge_tags import KEYS
