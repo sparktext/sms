@@ -66,6 +66,10 @@
           </div>
           <div class="flex items-center gap-1.5 mt-1 text-[11px] leading-none text-gray-500 min-w-0">
             <span class="font-mono text-gray-600 whitespace-nowrap shrink-0">{{ conversation.contact.phone }}</span>
+            {% if conversation.assistant_name %}
+            <span class="text-gray-300">·</span>
+            <span class="truncate" title="The name this lead is texted as (texts and AI replies)">Assistant: <strong class="font-semibold text-gray-700">{{ conversation.assistant_name }}</strong></span>
+            {% endif %}
 
           </div>
         </div>

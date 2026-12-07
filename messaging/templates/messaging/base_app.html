@@ -2019,12 +2019,13 @@
             const iconBg = isCall
               ? "bg-indigo-100 text-indigo-700 border-indigo-200"
               : (isLead ? "bg-emerald-100 text-emerald-800 border-emerald-200" : "bg-amber-100 text-amber-700 border-amber-200");
-            const icon = isCall ? (["booked", "moved", "cancelled", "pool", "assigned", "escalated"].includes(item.stage) ? "📅" : "📞") : (isLead ? "🎯" : "⚠️");
+            const icon = item.stage === "reply_waiting" ? "💬" : item.stage === "reply_escalated" ? "🚨"   // lead waiting for a reply
+              : isCall ? (["booked", "moved", "cancelled", "pool", "assigned", "escalated"].includes(item.stage) ? "📅" : "📞") : (isLead ? "🎯" : "⚠️");
             const unreadDot = !item.read ? '<span class="w-2 h-2 rounded-full bg-amber-500 shrink-0"></span>' : '';
             const bgClass = !item.read ? 'bg-amber-50/40 hover:bg-amber-50/70' : 'bg-white hover:bg-gray-50';
             const timeAgo = formatNotifTimeAgo(item.timestamp);
             const assignBadge = isCall
-              ? `<span class="inline-flex items-center text-[10px] font-semibold text-indigo-700 bg-indigo-50 border border-indigo-200 px-1.5 py-0.2 rounded">📞 ${esc(item.when_text || "Call")}</span>`
+              ? `<span class="inline-flex items-center text-[10px] font-semibold text-indigo-700 bg-indigo-50 border border-indigo-200 px-1.5 py-0.2 rounded">${(item.stage || "").startsWith("reply_") ? "⏱" : "📞"} ${esc(item.when_text || "Call")}</span>`
               : item.is_assigned_to_me
               ? '<span class="inline-flex items-center text-[10px] font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200 px-1.5 py-0.2 rounded">Assigned to you</span>'
               : (item.assigned_to_name

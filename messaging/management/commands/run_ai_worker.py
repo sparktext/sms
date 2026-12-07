@@ -111,13 +111,16 @@ class Command(BaseCommand):
                 connections.close_all()   # each worker thread has its own DB connection
 
     def _send_reminders(self):
+        from messaging.reply_watch import send_due_reply_reminders
         from scheduling.reminders import send_due_reminders
-        try:
-            count = send_due_reminders()
-            if count:
-                self.stdout.write(f"Sent {count} call reminder(s).")
-        except Exception as exc:
-            logger.exception("Call reminder check failed: %s", exc)
+        # Each on its own: a failure in one must not hold up the other
+        for label, check in (("Call", send_due_reminders), ("Reply", send_due_reply_reminders)):
+            try:
+                count = check()
+                if count:
+                    self.stdout.write(f"Sent {count} {label.lower()} reminder(s).")
+            except Exception as exc:
+                logger.exception("%s reminder check failed: %s", label, exc)
 
     def _reminder_loop(self):
         """Calendar call reminders, checked every few seconds alongside the AI replies (own thread, so a

@@ -784,6 +784,29 @@ def _fix_weekdays(text: str, today) -> str:
     return text
 
 
+# Talking about the call that just happened, not asking for another: "thanks for the call", "great call",
+# "you just called me", "nice talking to you", "got your call"
+_THANKS_FOR_CALL_RE = re.compile(
+    r"\b(thanks|thank\s*you|thx|ty|appreciate[ds]?)\b[^.?!]{0,25}\b(call|calling|chat|talk(ing)?|time)\b"
+    r"|\b(great|good|nice|lovely|helpful|quick)\s+(call|chat|talk(ing)?|speaking)\b"
+    r"|\b(nice|good|great)\s+(talking|speaking|chatting)\b"
+    r"|\b(you|he|she|they|someone|your\s+agent|the\s+agent)\s+(just\s+|already\s+)?(called|rang|phoned|reached)\b"
+    r"|\b(got|had|enjoyed)\s+(the|your|our)\s+call\b",
+    re.I)
+# A real request for a call, which wins even next to a thank-you: "call me back", "can you call", "call me again"
+_CALL_REQUEST_RE = re.compile(
+    r"\b(call|ring|phone)\s+(me|us|back)\b|\b(can|could|would|will)\s+(you|someone|u|they)\s+(please\s+)?"
+    r"(call|ring|phone)\b|\b(another|second)\s+call\b|\bcall\b[^.?!]{0,20}\bagain\b|\bmissed\b[^.?!]{0,20}\bcall\b",
+    re.I)
+
+
+def _reached_recently(conversation, hours: int = 12) -> bool:
+    """Someone clicked Called for this lead in the last few hours (a call already happened)."""
+    from scheduling.models import CalendarEvent
+    return CalendarEvent.objects.filter(conversation=conversation,
+                                        answered_at__gte=timezone.now() - timedelta(hours=hours)).exists()
+
+
 def _call_time_wanted(conversation, trigger_message, parsed_data, pending=None) -> bool:
     """Is this message about when to call? (Only then is Gemma asked to read a call time.)"""
     from scheduling.calls import upcoming_call
@@ -801,6 +824,12 @@ def _call_time_wanted(conversation, trigger_message, parsed_data, pending=None) 
     if parsed_data.get("needs_human") and "call" in reason:
         # Gemma: "Wants a call - best time: ...". Once a call is booked, only a message naming a time can move it
         # (Gemma often repeats that reason on later messages like "thanks!").
+        asks_for_call = bool(_CALL_REQUEST_RE.search(text)) or (
+            bool(_CALL_WORD_RE.search(text)) and not _THANKS_FOR_CALL_RE.search(text))
+        if not booked and not mentions_time and not asks_for_call and _reached_recently(conversation):
+            # An agent already called them: "perfect" / "thanks" isn't a new call request (it booked one for 1:45
+            # right after the lead had been called and their stage set to Talked)
+            return False
         return mentions_time or not booked
     if not mentions_time:
         return False
@@ -1927,6 +1956,17 @@ def _process_ai_job(job: AIJob) -> AIReply | None:
     config = getattr(org, "ai_config", None)
     if not config:
         config = AIAssistantConfig.objects.filter(organization=org).first()
+
+    # A chat an agent took over, but the lead texted outside working hours: Gemma answers this reply. The chat stays
+    # the agent's (its AI setting isn't changed or saved; reply_watch.py)
+    try:
+        from messaging.reply_watch import gemma_covers
+        if (conversation.ai_mode == Conversation.AIMode.OFF and trigger_message is not None
+                and gemma_covers(conversation, trigger_message.created_at)):
+            conversation.ai_mode = Conversation.AIMode.DEFAULT          # in memory only, for this reply
+            conversation.after_hours_cover = True
+    except Exception as exc:
+        logger.warning("After-hours check failed for conversation %s: %s", conversation.id, exc)
 
     # Step 1: Pre-checks
     allowed, skip_reason = can_run_ai(config, conversation, trigger_message)

@@ -24,6 +24,8 @@ EVENTS = [
     ("call_missed", "⚠️ Nobody marked a booked call as called 10 minutes after its time", True),
     ("team_call", "📅 A new call is waiting to be claimed on the team calendar", True),
     ("needs_human", "⚠️ Gemma handed a chat to a person (not calls: those have their own alerts)", True),
+    ("reply_waiting", "💬 A lead is waiting for a reply from the agent who took the chat over (5, 7, 9 min)", True),
+    ("reply_unanswered", "🚨 A lead's reply has gone unanswered for 11 minutes (owner & admins)", True),
     ("call_booked", "📅 A call was booked with a specific agent", False),
     ("opt_out", "🚫 A lead opted out of texts", False),
 ]

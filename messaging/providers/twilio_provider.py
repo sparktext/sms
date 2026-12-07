@@ -3,10 +3,22 @@ from typing import Any
 
 from django.conf import settings
 from twilio.base.exceptions import TwilioRestException
+from twilio.http import HttpClient
 from twilio.request_validator import RequestValidator
 from twilio.rest import Client
 
 from .base import BaseSMSProvider, ProviderResult, refresh_env_if_changed
+
+
+class _NoNetworkHttpClient(HttpClient):
+    """Used by the Twilio client under tests only: any real request to Twilio is an error."""
+
+    def __init__(self):
+        super().__init__(logger=logger, is_async=False)
+
+    def request(self, method, uri, *args, **kwargs):
+        raise RuntimeError(f"Tests must not call the Twilio API ({method} {uri}): mock the provider or use "
+                           "MESSAGING_PROVIDER='fake'.")
 
 logger = logging.getLogger(__name__)
 
@@ -35,6 +47,9 @@ class TwilioProvider(BaseSMSProvider):
         token = self.explicit_auth_token or getattr(settings, "TWILIO_AUTH_TOKEN", "")
 
         # Always re-read .env with overwrite=True so changes take effect immediately without needing server restart
+        # (never under tests: they must not pick up the real account)
+        if getattr(settings, "TESTING", False):
+            return sid, token
         try:
             from pathlib import Path
 
@@ -69,7 +84,10 @@ class TwilioProvider(BaseSMSProvider):
         client = _CLIENTS.get((sid, token))
         if client is None:
             logger.info("Twilio client initialized with Account SID: %s...", sid[:8] if sid else "None")
-            client = Client(sid, token)
+            # Under tests the client can't reach Twilio at all: a test that forgets to mock the provider fails loudly
+            # instead of sending a real text (one did, until this guard)
+            client = Client(sid, token, http_client=_NoNetworkHttpClient()) if getattr(settings, "TESTING", False) \
+                else Client(sid, token)
             _CLIENTS.clear()
             _CLIENTS[(sid, token)] = client
         return client

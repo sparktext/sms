@@ -126,12 +126,41 @@
         </div>
       </div>
 
+      <!-- The assistant's name, by the lead's gender ({{ assistant_name }} in texts; Gemma uses the same name) -->
+      <div class="rounded-xl border border-gray-100 bg-gray-50/60 p-3.5 space-y-2.5">
+        <div>
+          <p class="text-xs font-semibold text-gray-700">Assistant name</p>
+          <p class="text-[11px] text-gray-500">Used for <code class="text-gray-600">&#123;&#123; assistant_name &#125;&#125;</code> in texts and by the AI in replies. Picked by the lead's gender (from their data, or their first name). Each chat keeps the name it started with.</p>
+        </div>
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div>
+            <label for="assistant_name_male_leads" class="block text-[11px] font-semibold text-gray-600 mb-1">For male leads</label>
+            <input type="text" id="assistant_name_male_leads" name="assistant_name_male_leads" maxlength="40"
+                   value="{{ config.assistant_name_male_leads }}" placeholder="{{ config.assistant_name|default:'Emma' }}"
+                   class="w-full px-3 py-2 text-xs bg-white border border-gray-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-brand-500/20 focus:border-brand-500 text-gray-900">
+          </div>
+          <div>
+            <label for="assistant_name_female_leads" class="block text-[11px] font-semibold text-gray-600 mb-1">For female leads</label>
+            <input type="text" id="assistant_name_female_leads" name="assistant_name_female_leads" maxlength="40"
+                   value="{{ config.assistant_name_female_leads }}" placeholder="{{ config.assistant_name|default:'Emma' }}"
+                   class="w-full px-3 py-2 text-xs bg-white border border-gray-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-brand-500/20 focus:border-brand-500 text-gray-900">
+          </div>
+          <div>
+            <label for="assistant_name" class="block text-[11px] font-semibold text-gray-600 mb-1">When gender isn't known</label>
+            <input type="text" id="assistant_name" name="assistant_name" maxlength="40" required
+                   value="{{ config.assistant_name|default:'Emma' }}"
+                   class="w-full px-3 py-2 text-xs bg-white border border-gray-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-brand-500/20 focus:border-brand-500 text-gray-900">
+          </div>
+        </div>
+      </div>
+
       <div>
         <label class="block text-xs font-semibold text-gray-700 mb-1">Business Description</label>
         <textarea
           name="business_description"
-          rows="2"
-          class="w-full px-3.5 py-2 text-xs bg-gray-50 border border-gray-200 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-brand-500/20 focus:border-brand-500 transition text-gray-900 resize-none"
+          rows="5"
+          data-autogrow
+          class="w-full px-3.5 py-2 text-xs bg-gray-50 border border-gray-200 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-brand-500/20 focus:border-brand-500 transition text-gray-900 resize-y leading-relaxed"
           placeholder="Brief summary of what your business does..."
         >{{ config.business_description }}</textarea>
       </div>
@@ -153,7 +182,8 @@
       <div>
         <textarea
           name="knowledge"
-          rows="7"
+          rows="10"
+          data-autogrow
           class="w-full px-3.5 py-2.5 text-xs font-mono bg-gray-50 border border-gray-200 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-brand-500/20 focus:border-brand-500 transition text-gray-900"
           placeholder="Hours: Mon-Fri 8am - 6pm&#10;Services: Emergency plumbing, heating repair, drain cleaning&#10;Service Area: Dallas, TX and surrounding counties&#10;FAQ: Do you do free estimates? Yes, on-site estimates are complimentary."
         >{{ config.knowledge }}</textarea>
@@ -195,7 +225,7 @@
       <!-- Shown only when a question has a fit rule -->
       <div id="not-fit-message-box" hidden>
         <label for="not_qualified_message" class="block text-xs font-semibold text-gray-700 mb-1">Message when a lead is not a fit</label>
-        <textarea id="not_qualified_message" name="not_qualified_message" rows="2" maxlength="500"
+        <textarea id="not_qualified_message" name="not_qualified_message" data-autogrow rows="2" maxlength="500"
                   class="w-full px-3 py-2 text-xs bg-gray-50 border border-gray-200 rounded-lg focus:bg-white focus:outline-none focus:border-brand-500">{{ config.not_qualified_message }}</textarea>
         <p class="text-[11px] text-gray-400 mt-1">Sent once when an answer breaks a fit rule. The AI stops asking, offers no call, and the stage becomes <strong>Not Qualified</strong>.</p>
       </div>
@@ -272,7 +302,7 @@
             Never-Say Phrases <span class="text-gray-400 font-normal">(one per line)</span>
           </label>
           <textarea
-            name="never_say"
+            name="never_say" data-autogrow
             rows="4"
             class="w-full px-3.5 py-2 text-xs font-mono bg-gray-50 border border-gray-200 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-brand-500/20 focus:border-brand-500 transition text-gray-900"
             placeholder="100% money back&#10;guaranteed approval&#10;call right now"
@@ -285,7 +315,7 @@
             Custom Handoff Triggers
           </label>
           <textarea
-            name="handoff_rules"
+            name="handoff_rules" data-autogrow
             rows="4"
             class="w-full px-3.5 py-2 text-xs bg-gray-50 border border-gray-200 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-brand-500/20 focus:border-brand-500 transition text-gray-900"
             placeholder="e.g. Hand off if customer mentions flooding, gas leaks, or asks for legal contracts."
@@ -337,6 +367,21 @@
     </div>
 
   </form>
+<script>
+  // Text boxes on this page grow with their text (up to most of the screen, then they scroll), so long
+  // descriptions and knowledge are readable without dragging the corner
+  (function () {
+    function fit(el) {
+      el.style.height = "auto";
+      const max = Math.round(window.innerHeight * 0.6);
+      el.style.height = Math.min(el.scrollHeight + 2, max) + "px";
+      el.style.overflowY = el.scrollHeight + 2 > max ? "auto" : "hidden";
+    }
+    const boxes = document.querySelectorAll("textarea[data-autogrow]");
+    boxes.forEach(el => { fit(el); el.addEventListener("input", () => fit(el)); });
+    window.addEventListener("resize", () => boxes.forEach(fit));
+  })();
+</script>
 
 </div>
 

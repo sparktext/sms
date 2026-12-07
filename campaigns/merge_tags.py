@@ -10,6 +10,8 @@ MERGE_TAGS = [
     ("last_name", "Last name", "Miller", "The lead's last name"),
     ("business_name", "Business", "", "Your business name (AI Assistant settings, else the workspace name)"),
     ("phone", "Phone", "+1 (650) 253-0000", "The lead's phone number"),
+    ("assistant_name", "Assistant name", "Emma", "Who's texting: the assistant name for the lead's gender (AI "
+                                                 "Assistant settings). Without it, the chat has no assistant name"),
     ("insurance_type", "Insurance", "auto", "What they asked a quote for: auto, home, life..."),
     ("vehicle", "Car make & model", "Honda Civic", "The lead's car ('your vehicle' if none is on file)"),
     ("vehicles", "All cars", "Honda, Toyota and Ford", "All the lead's cars"),
@@ -22,10 +24,11 @@ MERGE_TAGS = [
 KEYS = [key for key, *_ in MERGE_TAGS]
 
 
-def tag_list(business_name: str = "") -> list[dict]:
-    return [{"key": k, "label": label, "sample": business_name if k == "business_name" and business_name else sample,
-             "help": help_} for k, label, sample, help_ in MERGE_TAGS]
+def tag_list(business_name: str = "", assistant_name: str = "") -> list[dict]:
+    own = {"business_name": business_name, "assistant_name": assistant_name}     # the workspace's own values
+    return [{"key": k, "label": label, "sample": own.get(k) or sample, "help": help_}
+            for k, label, sample, help_ in MERGE_TAGS]
 
 
-def samples(business_name: str = "") -> dict:
-    return {t["key"]: t["sample"] for t in tag_list(business_name)}
+def samples(business_name: str = "", assistant_name: str = "") -> dict:
+    return {t["key"]: t["sample"] for t in tag_list(business_name, assistant_name)}

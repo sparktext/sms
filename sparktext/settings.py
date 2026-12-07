@@ -338,6 +338,17 @@ TELNYX_PUBLIC_KEY = env("TELNYX_PUBLIC_KEY", default="")
 TELNYX_PHONE_NUMBER = env("TELNYX_PHONE_NUMBER", default="")
 
 MESSAGING_PROVIDER = env("MESSAGING_PROVIDER", default="twilio")
+
+# Tests never get the real Twilio account or the real public URL from .env: a test that forgets to mock the provider
+# fails on bad credentials instead of texting a real number, and status callbacks never point at a live tunnel.
+# (TwilioProvider also skips its live .env re-read under tests.) Tests that need other values use override_settings.
+if TESTING:
+    TWILIO_ACCOUNT_SID = "ACtest00000000000000000000000000"
+    TWILIO_AUTH_TOKEN = "test-auth-token"
+    TWILIO_PHONE_NUMBER = "+15005550006"          # Twilio's magic test "from" number
+    PUBLIC_BASE_URL = "https://testserver.invalid"
+    MESSAGING_PROVIDER = "twilio"
+
 MESSAGING_REPLY_WINDOW_HOURS = env("MESSAGING_REPLY_WINDOW_HOURS", default=24)
 
 # AI Assistant Settings

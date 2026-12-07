@@ -141,10 +141,14 @@ def _lead_merge_tags(org, sample_size=400):
     cars = next((t for t in (vehicle_tags(cf) for cf in Contact.objects.filter(organization=org).order_by("-id")
                              .values_list("custom_fields", flat=True)[:sample_size]) if t["vehicle_make"]), None)
     cars = cars or {"vehicle": "Honda Civic", "vehicles": "Honda, Toyota and Ford"}
-    built_in = [{"key": "vehicle", "label": "Vehicle", "count": 0, "sample": cars["vehicle"]},
+    from messaging.persona import _config
+    config = _config(org)
+    built_in = [{"key": "assistant_name", "label": "Assistant name", "count": 0,
+                 "sample": (config.assistant_name if config else "") or "Emma"},
+                {"key": "vehicle", "label": "Vehicle", "count": 0, "sample": cars["vehicle"]},
                 {"key": "vehicles", "label": "All vehicles", "count": 0, "sample": cars["vehicles"]}]
     return built_in + [{"key": k, "label": labels.get(k) or label_for(k), "count": n, "sample": samples.get(k, "")}
-                       for k, n in counts.most_common() if k not in ("vehicle", "vehicles")]
+                       for k, n in counts.most_common() if k not in ("vehicle", "vehicles", "assistant_name")]
 
 
 def _workspace_zone(org):

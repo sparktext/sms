@@ -1319,6 +1319,12 @@ def _apply_ai_config_form_data(config, data, strict_questions=False):
 
     if "business_name" in data:
         config.business_name = data.get("business_name", "").strip()
+    # The assistant's name by the lead's gender (male / female / not known); the "not known" one is required
+    for field in ("assistant_name", "assistant_name_male_leads", "assistant_name_female_leads"):
+        if field in data:
+            setattr(config, field, " ".join(str(data.get(field, "")).split())[:40])
+    if "assistant_name" in data and not config.assistant_name:
+        config.assistant_name = "Emma"
     if "business_description" in data:
         config.business_description = data.get("business_description", "").strip()
     if "knowledge" in data:
@@ -1760,9 +1766,36 @@ def phone_numbers_settings(request):
     phone_numbers = PhoneNumber.objects.filter(organization=org).order_by("-is_default", "-is_active", "-created_at")
     from .utils import get_public_base_url
     public_base = get_public_base_url() or request.build_absolute_uri("/").rstrip("/")
-    active_provider = getattr(settings, "MESSAGING_PROVIDER", "telnyx").lower()
+    active_provider = (getattr(settings, "MESSAGING_PROVIDER", "") or "twilio").lower()
+
+    # The webhook URLs to paste into the ACTIVE provider's console (Twilio unless MESSAGING_PROVIDER=telnyx)
+    if active_provider == "telnyx":
+        style = {"icon": "⚡", "box": "border-sky-100 bg-sky-50/30", "title": "text-sky-900",
+                 "tag": "bg-sky-100 text-sky-800", "field": "border-sky-200",
+                 "btn": "text-sky-800 bg-sky-100 hover:bg-sky-200"}
+        webhook_endpoints = [
+            {"title": "Telnyx Inbound Webhook", "url": f"{public_base}/webhooks/telnyx/sms/",
+             "help": "Configure as the Inbound Webhook URL in your Telnyx Messaging Profile."},
+            {"title": "Telnyx Status Callback", "url": f"{public_base}/webhooks/telnyx/status/",
+             "help": "Receives delivery receipts (queued, sent, delivered, failed) from Telnyx."},
+        ]
+    else:
+        style = {"icon": "📱", "box": "border-rose-100 bg-rose-50/30", "title": "text-rose-900",
+                 "tag": "bg-rose-100 text-rose-800", "field": "border-rose-200",
+                 "btn": "text-rose-800 bg-rose-100 hover:bg-rose-200"}
+        webhook_endpoints = [
+            {"title": "Twilio Inbound Webhook", "url": f"{public_base}/webhooks/twilio/sms/",
+             "help": "Twilio Console → Phone Numbers → your number → Messaging Configuration → "
+                     "“A message comes in”: Webhook, HTTP POST."},
+            {"title": "Twilio Status Callback", "url": f"{public_base}/webhooks/twilio/status/",
+             "help": "Receives delivery receipts (queued, sent, delivered, failed). SparkText already sends this "
+                     "URL with every text, so you don't need to set it in Twilio."},
+        ]
+    for box in webhook_endpoints:
+        box["style"] = style
 
     context = {
+        "webhook_endpoints": webhook_endpoints,
         "org": org,
         "is_admin": is_admin,
         "phone_numbers": phone_numbers,

@@ -1642,6 +1642,7 @@ class WhyTextsFailedTests(TestCase):
 class LaunchEfficiencyTests(TestCase):
     """Launching: only the worker sends; one Twilio client is reused; the audience builds in a few queries."""
 
+    @override_settings(MESSAGING_PROVIDER="fake")             # the worker really sends: never through Twilio
     def test_send_now_leaves_the_sending_to_the_worker(self):
         from messaging.models import PhoneNumber
         org = Organization.objects.create(name="Eff Org", slug="eff-org")
@@ -1881,3 +1882,45 @@ class RealLeadPreviewTests(TestCase):
         theirs = Contact.objects.create(organization=other, phone="+15595740952", first_name="Secret")
         r = self.client.post("/campaigns/api/preview-message/", {"lead": theirs.id, "text": "Hi {{ first_name }}"})
         self.assertEqual(r.status_code, 404)
+
+
+class CampaignNumbersNeverReusedTests(TestCase):
+    """Deleting "Auto Campaign 15" doesn't hand out 15 again: the next one is 16."""
+
+    def setUp(self):
+        from messaging.models import PhoneNumber
+        self.org = Organization.objects.create(name="Numbers Org", slug="numbers-org")
+        self.phone = PhoneNumber.objects.create(organization=self.org, e164="+14155550420", is_active=True)
+
+    def make(self, name):
+        return Campaign.objects.create(organization=self.org, name=name, phone_number=self.phone, message_template="Hi")
+
+    def test_a_deleted_number_isnt_reused(self):
+        from campaigns.services import _next_campaign_name
+        self.make("Auto Campaign 13")
+        fifteen = self.make("Auto Campaign 15")
+        self.assertEqual(_next_campaign_name(self.org, "Auto Campaign"), "Auto Campaign 16")
+        fifteen.delete()
+        self.assertEqual(_next_campaign_name(self.org, "Auto Campaign"), "Auto Campaign 16")   # not 14, not 15 again
+        self.assertEqual(_next_campaign_name(self.org, "Home Campaign"), "Home Campaign")      # other names: own count
+
+    def test_the_only_one_deleted_still_moves_on(self):
+        from campaigns.services import _next_campaign_name
+        self.make("Home Campaign").delete()
+        self.assertEqual(_next_campaign_name(self.org, "Home Campaign"), "Home Campaign 2")
+
+    def test_editing_a_campaign_keeps_its_own_number(self):
+        from campaigns.services import _next_campaign_name
+        own = self.make("Auto Campaign 16")
+        self.assertEqual(_next_campaign_name(self.org, "Auto Campaign", exclude_id=own.id), "Auto Campaign 16")
+
+    def test_migration_remembers_todays_highest(self):
+        import importlib
+
+        from django.apps import apps
+
+        from campaigns.models import CampaignNameCounter
+        self.make("Auto Campaign 9")
+        CampaignNameCounter.objects.all().delete()
+        importlib.import_module("campaigns.migrations.0014_campaign_name_counter").remember_existing_numbers(apps, None)
+        self.assertEqual(CampaignNameCounter.highest_for(self.org, "Auto Campaign"), 9)

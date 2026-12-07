@@ -21,7 +21,7 @@ def default_call_days():
 
 def default_slack_events():
     # What goes to the agency's Slack channel by default (core/slack.py has the full list)
-    return ["hot_lead", "hot_lead_waiting", "team_call", "needs_human"]
+    return ["hot_lead", "hot_lead_waiting", "team_call", "needs_human", "reply_waiting", "reply_unanswered"]
 
 
 def default_closed_holidays():
