@@ -1,57 +1,62 @@
 """
-What texting costs, read from Twilio.
+What one brand's texting costs, read from Twilio.
 
-Two sources, both refreshed by the campaign worker (and the Refresh button on the Billing page):
-  1. Each text's own price (Twilio's Message "price"), stored on the Message once Twilio has billed it. That gives
-     exact per-brand, per-campaign and per-lead costs.
-  2. The account's usage by category (Usage Records API): texts, US carrier fees, phone numbers, A2P 10DLC
-     registration... That's everything Twilio charged, but for the whole Twilio account, not one brand. It is only
-     shown to a brand when it is the only brand texting from this account (the pilot), so no brand sees another's.
+Several brands share one Twilio account, and Twilio's bill doesn't say which brand a charge is for. So each part of a
+brand's cost comes from what can be tied to that brand:
 
-Carrier fees are billed by Twilio separately from a text's price (per segment). For campaigns they are estimated
-from the account's carrier fees per segment, and marked as an estimate.
+  Texts sent / received   exact: each text's own price (Twilio's Message "price"), stored on the Message.
+  US carrier fees         estimated: Twilio bills them separately, per segment. The account's carrier fees per
+                          segment sent (same dates) x this brand's segments.
+  Phone numbers           this brand's share: the account's phone number charges x (this brand's numbers / all the
+                          account's numbers).
+  A2P 10DLC registration  matched by date: Twilio bills registration on the day a brand is registered or vetted, a
+                          campaign is registered, or a campaign's monthly fee comes due. Each day's registration
+                          charge (category "a2p-registration-fees", Twilio's documented total) goes to the brands
+                          that had one of those events that day (split if several did). This brand's brand and
+                          campaigns are the ones its phone numbers are registered under. A monthly charge on a day
+                          with no event is split by the campaigns active then.
+
+All dates are Twilio's billing days (UTC). The worker reads Twilio every few minutes; see run_billing_sync.
 """
 import logging
-from datetime import timedelta
+from collections import defaultdict
+from dataclasses import dataclass
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 
 from django.db.models import Count, Q, Sum
-from django.db.models.functions import Coalesce
+from django.db.models.functions import Coalesce, TruncDate
 from django.utils import timezone
 
-from .models import Message, PhoneNumber, TwilioUsage
+from .models import Message, PhoneNumber, TwilioAccountInfo, TwilioDailyUsage
 
 logger = logging.getLogger(__name__)
 
 PRICE_SYNC_EVERY = timedelta(minutes=5)
 USAGE_SYNC_EVERY = timedelta(minutes=30)
+ACCOUNT_SYNC_EVERY = timedelta(hours=6)
 PRICE_LOOKBACK = timedelta(days=35)        # texts older than this that never got a price are left alone
 PRICE_SETTLE = timedelta(minutes=2)        # Twilio prices a text a little after it's sent
+USAGE_BACKFILL_DAYS = 400                  # first read: this far back
+USAGE_REFRESH_DAYS = 3                     # later reads: the last few days again (Twilio finalizes them late)
 ZERO = Decimal("0")
 
-# Usage categories, grouped for the breakdown. First match wins; anything else is "Other".
-GROUPS = [
-    ("Registration & compliance", ("a2p", "trust", "brand", "campaign", "shortcode", "cnam", "lookup",
-                                   "verify", "10dlc", "tollfree-verification")),
-    ("Carrier fees", ("carrierfees",)),
-    ("Texts", ("sms", "mms", "messaging", "rcs", "channels", "conversations")),
-    ("Phone numbers", ("phonenumbers", "phone-numbers")),
-    ("Calls", ("calls", "voice", "recordings", "transcriptions", "sip", "pv")),
-]
-LABELS = {
-    "a2p-registration-fees": "A2P 10DLC registration (brand & campaign)",
-    "sms-messages-carrierfees": "US carrier fees on texts",
-    "mms-messages-carrierfees": "US carrier fees on picture texts",
-    "sms-outbound": "Texts sent",
-    "sms-inbound": "Texts received",
-    "phonenumbers-local": "Local phone numbers",
-    "phonenumbers-tollfree": "Toll-free phone numbers",
+REGISTRATION = "a2p-registration-fees"     # Twilio: "All Messaging A2P Registration Fees"
+CARRIER_FEES = "sms-messages-carrierfees"
+SMS_OUT = "sms-outbound"
+NUMBERS = "phonenumbers"
+TRACKED = [REGISTRATION, CARRIER_FEES, SMS_OUT, NUMBERS]
+
+EVENT_LABELS = {
+    "brand": "Brand registration",
+    "vetting": "Brand vetting",
+    "campaign": "Campaign registration & vetting",
+    "monthly": "Campaign monthly fee",
 }
-TOTAL_CATEGORY = "totalprice"
 
 
 # ---------------------------------------------------------------------------
-# Twilio
+# Reading Twilio
 # ---------------------------------------------------------------------------
 
 def twilio_enabled() -> bool:
@@ -74,6 +79,19 @@ def _money(value) -> Decimal | None:
     try:
         return abs(Decimal(str(value)))
     except Exception:
+        return None
+
+
+def _day(value) -> date | None:
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        return value.astimezone(UTC).date() if value.tzinfo else value.date()
+    if isinstance(value, date):
+        return value
+    try:
+        return date.fromisoformat(str(value)[:10])
+    except ValueError:
         return None
 
 
@@ -102,26 +120,59 @@ def sync_message_prices(now=None, limit: int = 5000) -> int:
     return len(updated)
 
 
-def refresh_usage(now=None) -> None:
-    """Reads the account's charges by category for this month, last month and all time."""
+def sync_daily_usage(now=None) -> int:
+    """Reads the account's charges per day for the categories billing needs. Returns how many days were saved."""
     now = now or timezone.now()
-    records_api = _client().api.v2010.account.usage.records
-    for period in TwilioUsage.Period.values:
-        row, _ = TwilioUsage.objects.get_or_create(period=period)
-        try:
-            records = []
-            for r in getattr(records_api, period).list():
-                price = _money(getattr(r, "price", None)) or ZERO
-                if price or r.category == TOTAL_CATEGORY:
-                    records.append({"category": r.category, "description": getattr(r, "description", "") or "",
-                                    "price": str(price), "unit": (getattr(r, "price_unit", "") or "usd").upper(),
-                                    "count": str(getattr(r, "count", "") or ""),
-                                    "count_unit": getattr(r, "count_unit", "") or ""})
-            row.records, row.fetched_at, row.error = records, now, ""
-        except Exception as exc:
-            logger.warning("Twilio usage (%s) failed: %s", period, exc)
-            row.error = str(exc)[:300]
-        row.save()
+    today = now.astimezone(UTC).date()
+    have = TwilioDailyUsage.objects.exists()
+    start = today - timedelta(days=USAGE_REFRESH_DAYS if have else USAGE_BACKFILL_DAYS)
+    daily = _client().api.v2010.account.usage.records.daily
+    saved = 0
+    for category in TRACKED:
+        for r in daily.list(category=category, start_date=start, end_date=today, page_size=1000):
+            day = _day(getattr(r, "start_date", None))
+            if day is None:
+                continue
+            price = _money(getattr(r, "price", None)) or ZERO
+            count = _money(getattr(r, "count", None)) or ZERO
+            if not price and not count and not TwilioDailyUsage.objects.filter(day=day, category=category).exists():
+                continue                                       # nothing that day: no row
+            TwilioDailyUsage.objects.update_or_create(day=day, category=category,
+                                                      defaults={"price": price, "count": count})
+            saved += 1
+    return saved
+
+
+def sync_account_info(now=None) -> None:
+    """Reads the account's A2P brands (with vetting dates), campaigns (with their phone numbers) and number count."""
+    now = now or timezone.now()
+    info = TwilioAccountInfo.current()
+    try:
+        client = _client()
+        msg = client.messaging.v1
+        brands = []
+        for b in msg.brand_registrations.list():
+            try:
+                vettings = [str(_day(v.date_created)) for v in msg.brand_registrations(b.sid).brand_vettings.list()
+                            if _day(getattr(v, "date_created", None))]
+            except Exception:
+                vettings = []
+            brands.append({"sid": b.sid, "created": str(_day(b.date_created)), "status": getattr(b, "status", ""),
+                           "vettings": vettings})
+        campaigns = []
+        for svc in msg.services.list():
+            numbers = [p.phone_number for p in msg.services(svc.sid).phone_numbers.list()]
+            for cp in msg.services(svc.sid).us_app_to_person.list():
+                campaigns.append({"sid": cp.sid, "brand": cp.brand_registration_sid, "service": svc.sid,
+                                  "created": str(_day(cp.date_created)), "numbers": numbers,
+                                  "status": getattr(cp, "campaign_status", "")})
+        info.a2p = {"brands": brands, "campaigns": campaigns}
+        info.number_count = len(client.api.v2010.account.incoming_phone_numbers.list())
+        info.fetched_at, info.error = now, ""
+    except Exception as exc:
+        logger.warning("Reading A2P registrations from Twilio failed: %s", exc)
+        info.error = str(exc)[:300]
+    info.save()
 
 
 def _due(name: str, every: timedelta, now) -> bool:
@@ -134,120 +185,227 @@ def _due(name: str, every: timedelta, now) -> bool:
 
 
 def run_billing_sync(now=None, force: bool = False) -> int:
-    """Worker: text prices every 5 minutes, account usage every 30. Returns how many texts got a price."""
+    """Worker: text prices every 5 minutes, daily charges every 30, A2P registrations every 6 hours."""
     now = now or timezone.now()
     if not twilio_enabled():
         return 0
     priced = 0
-    if force or _due("billing_prices", PRICE_SYNC_EVERY, now):
-        try:
-            priced = sync_message_prices(now)
-        except Exception:
-            logger.exception("Reading text prices from Twilio failed")
-    if force or _due("billing_usage", USAGE_SYNC_EVERY, now):
-        refresh_usage(now)
+    for name, every, job in (("billing_prices", PRICE_SYNC_EVERY, sync_message_prices),
+                             ("billing_usage", USAGE_SYNC_EVERY, sync_daily_usage),
+                             ("billing_account", ACCOUNT_SYNC_EVERY, sync_account_info)):
+        if force or _due(name, every, now):
+            try:
+                result = job(now)
+                if job is sync_message_prices:
+                    priced = result
+            except Exception:
+                logger.exception("Billing sync (%s) failed", name)
     return priced
 
 
-# ---------------------------------------------------------------------------
-# The account's charges (Usage Records)
-# ---------------------------------------------------------------------------
-
-def single_brand(org) -> bool:
-    """Is this the only brand texting from the Twilio account? Only then are account-wide charges theirs."""
-    orgs = set(PhoneNumber.objects.filter(is_active=True).values_list("organization_id", flat=True))
-    return bool(org) and orgs <= {org.id}
-
-
-def _group(category: str) -> str:
-    for name, words in GROUPS:
-        if any(w in category for w in words):
-            return name
-    return "Other"
-
-
-def usage_breakdown(period: str = TwilioUsage.Period.ALL_TIME) -> dict:
-    """{total, groups: [{name, total, items: [{label, category, price, count}]}], fetched_at, error}. Twilio's
-    categories nest (sms > sms-outbound): only the most detailed ones are listed, so nothing is counted twice."""
-    row = TwilioUsage.objects.filter(period=period).first()
-    if row is None:
-        return {"total": None, "groups": [], "fetched_at": None, "error": "", "other": ZERO}
-    records = [r for r in row.records if r.get("category")]
-    total = next((Decimal(r["price"]) for r in records if r["category"] == TOTAL_CATEGORY), None)
-    charged = [r for r in records if r["category"] != TOTAL_CATEGORY and Decimal(r["price"]) > 0]
-    cats = [r["category"] for r in charged]
-    leaves = [r for r in charged if not any(o != r["category"] and o.startswith(r["category"] + "-") for o in cats)]
-    groups: dict[str, dict] = {}
-    for r in sorted(leaves, key=lambda r: -Decimal(r["price"])):
-        g = groups.setdefault(_group(r["category"]), {"name": _group(r["category"]), "total": ZERO, "items": []})
-        price = Decimal(r["price"])
-        g["total"] += price
-        g["items"].append({"label": LABELS.get(r["category"]) or r.get("description") or r["category"],
-                           "category": r["category"], "price": price,
-                           "count": r.get("count", ""), "count_unit": r.get("count_unit", "")})
-    order = [name for name, _ in GROUPS] + ["Other"]
-    listed = sum((g["total"] for g in groups.values()), ZERO)
-    return {"total": total if total is not None else listed,
-            "groups": sorted(groups.values(), key=lambda g: order.index(g["name"])),
-            "other": max(ZERO, (total or listed) - listed),
-            "fetched_at": row.fetched_at, "error": row.error}
-
-
-def carrier_fee_per_segment() -> Decimal:
-    """The account's carrier fees per text segment sent (all time), to estimate a campaign's share."""
-    row = TwilioUsage.objects.filter(period=TwilioUsage.Period.ALL_TIME).first()
-    fees = sum((Decimal(r["price"]) for r in (row.records if row else [])
-                if r.get("category") == "sms-messages-carrierfees"), ZERO)
-    if not fees:
-        return ZERO
-    segments = (Message.objects.filter(direction=Message.Direction.OUTBOUND, provider="twilio",
-                                       provider_message_sid__isnull=False)
-                .aggregate(n=Sum(Coalesce("num_segments", 1)))["n"] or 0)
-    return fees / segments if segments else ZERO
+def last_synced():
+    from scheduling.models import WorkerHeartbeat
+    return WorkerHeartbeat.objects.filter(name="billing_prices").values_list("last_seen", flat=True).first()
 
 
 # ---------------------------------------------------------------------------
-# One brand's texts (exact, from each text's price)
+# Which registration charges are this brand's
 # ---------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class Event:
+    day: date
+    brand: str
+    kind: str
+
+
+def _add_months(d: date, n: int) -> date:
+    import calendar
+    month = d.month - 1 + n
+    year, month = d.year + month // 12, month % 12 + 1
+    return date(year, month, min(d.day, calendar.monthrange(year, month)[1]))
+
+
+def _events(a2p: dict, until: date) -> list[Event]:
+    out = []
+    for b in a2p.get("brands", []):
+        if _day(b.get("created")):
+            out.append(Event(_day(b["created"]), b["sid"], "brand"))
+        out += [Event(_day(v), b["sid"], "vetting") for v in b.get("vettings", []) if _day(v)]
+    for c in a2p.get("campaigns", []):
+        created = _day(c.get("created"))
+        if not created:
+            continue
+        out.append(Event(created, c.get("brand", ""), "campaign"))
+        n = 1
+        while (due := _add_months(created, n)) <= until:
+            out.append(Event(due, c.get("brand", ""), "monthly"))
+            n += 1
+    return out
+
+
+def brand_registrations(org, a2p: dict) -> set[str]:
+    """This brand's A2P brand registrations on Twilio: the brands of the campaigns its phone numbers are under."""
+    mine = set(PhoneNumber.objects.filter(organization=org).values_list("e164", flat=True))
+    return {c.get("brand", "") for c in a2p.get("campaigns", []) if mine & set(c.get("numbers", []))} - {""}
+
+
+def registration_costs(org, start: date, end: date) -> dict:
+    """This brand's share of the account's A2P registration charges between two days."""
+    a2p = TwilioAccountInfo.current().a2p or {}
+    mine = brand_registrations(org, a2p)
+    events = _events(a2p, end)
+    by_day = defaultdict(list)
+    for e in events:
+        by_day[e.day].append(e)
+    campaigns = [(c.get("brand", ""), _day(c.get("created"))) for c in a2p.get("campaigns", [])]
+    items: dict[tuple, Decimal] = defaultdict(Decimal)
+    per_day: dict[date, Decimal] = defaultdict(Decimal)
+    unmatched = ZERO
+    for row in TwilioDailyUsage.objects.filter(category=REGISTRATION, day__gte=start, day__lte=end, price__gt=0):
+        # the events that day (or a day either side: Twilio's billing day can be off by one from the event)
+        matched = by_day.get(row.day) or by_day.get(row.day - timedelta(days=1), []) + \
+            by_day.get(row.day + timedelta(days=1), [])
+        if matched:
+            each = row.price / len(matched)
+            for e in matched:
+                if e.brand in mine:
+                    items[(e.kind, e.day)] += each
+                    per_day[row.day] += each
+            continue
+        active = [b for b, created in campaigns if created and created <= row.day]
+        if active:                                          # a monthly charge on its own day: split by campaigns
+            share = row.price * sum(1 for b in active if b in mine) / len(active)
+            if share:
+                items[("monthly", row.day)] += share
+                per_day[row.day] += share
+        else:
+            unmatched += row.price
+    item_list = [{"label": EVENT_LABELS[kind], "day": day, "cost": cost}
+                 for (kind, day), cost in sorted(items.items(), key=lambda kv: kv[0][1], reverse=True)]
+    return {"cost": sum(items.values(), ZERO), "items": item_list, "per_day": per_day, "unmatched": unmatched,
+            "found": bool(mine), "brands": len(a2p.get("brands", [])), "mine": len(mine)}
+
+
+# ---------------------------------------------------------------------------
+# One brand's costs between two days
+# ---------------------------------------------------------------------------
+
+def _bounds(start: date, end: date):
+    return (datetime.combine(start, datetime.min.time(), tzinfo=UTC),
+            datetime.combine(end + timedelta(days=1), datetime.min.time(), tzinfo=UTC))
+
+
+def brand_texts(org, start: date | None = None, end: date | None = None):
+    qs = Message.objects.filter(organization=org, provider="twilio", provider_message_sid__isnull=False)
+    if start and end:
+        lo, hi = _bounds(start, end)
+        qs = qs.filter(created_at__gte=lo, created_at__lt=hi)
+    return qs
+
 
 def _sums(qs) -> dict:
     out = qs.aggregate(cost=Sum("price"), texts=Count("id"), pending=Count("id", filter=Q(price__isnull=True)),
-                       segments=Sum(Coalesce("num_segments", 1)))
-    return {"cost": out["cost"] or ZERO, "texts": out["texts"], "pending": out["pending"],
-            "segments": out["segments"] or 0}
+                       priced=Count("id", filter=Q(price__isnull=False)), segments=Sum(Coalesce("num_segments", 1)))
+    cost = out["cost"] or ZERO
+    return {"cost": cost, "texts": out["texts"], "pending": out["pending"], "segments": out["segments"] or 0,
+            "per_text": (cost / out["priced"]) if out["priced"] else ZERO}
 
 
-def brand_messaging(org) -> dict:
-    """This brand's text costs by kind: campaigns, automations, conversation replies, texts received."""
+def carrier_rate(start: date | None = None, end: date | None = None) -> Decimal:
+    """The account's carrier fees per text segment sent (between the days, else all time)."""
+    def rate(qs):
+        fees = qs.filter(category=CARRIER_FEES).aggregate(s=Sum("price"))["s"] or ZERO
+        sent = qs.filter(category=SMS_OUT).aggregate(s=Sum("count"))["s"] or ZERO
+        return fees / sent if sent else ZERO
+    if start and end:
+        found = rate(TwilioDailyUsage.objects.filter(day__gte=start, day__lte=end))
+        if found:
+            return found
+    return rate(TwilioDailyUsage.objects.all())
+
+
+def number_share(org) -> tuple[Decimal, int, int]:
+    """(share, this brand's numbers, all the account's numbers) for splitting phone number charges."""
+    mine = PhoneNumber.objects.filter(organization=org, is_active=True).count()
+    total = TwilioAccountInfo.current().number_count or PhoneNumber.objects.filter(is_active=True).count()
+    return (Decimal(mine) / Decimal(total) if total else ZERO), mine, total
+
+
+def brand_costs(org, start: date, end: date) -> dict:
+    """Everything this brand spent between two days (UTC): the lines of the bill, and each day."""
+    texts = brand_texts(org, start, end)
+    sent = _sums(texts.filter(direction=Message.Direction.OUTBOUND))
+    received = _sums(texts.filter(direction=Message.Direction.INBOUND))
+    rate = carrier_rate(start, end)
+    share, my_numbers, all_numbers = number_share(org)
+    number_days = TwilioDailyUsage.objects.filter(category=NUMBERS, day__gte=start, day__lte=end)
+    numbers = (sum((r.price for r in number_days), ZERO) * share)
+    reg = registration_costs(org, start, end)
+    carrier = rate * sent["segments"]
+
+    days: dict[date, dict] = defaultdict(lambda: {"sent": ZERO, "received": ZERO, "carrier": ZERO,
+                                                  "numbers": ZERO, "registration": ZERO})
+    per = (texts.annotate(d=TruncDate("created_at", tzinfo=UTC)).values("d", "direction")
+           .annotate(cost=Sum("price"), segments=Sum(Coalesce("num_segments", 1))))
+    for r in per:
+        row = days[r["d"]]
+        if r["direction"] == Message.Direction.OUTBOUND:
+            row["sent"] += r["cost"] or ZERO
+            row["carrier"] += rate * (r["segments"] or 0)
+        else:
+            row["received"] += r["cost"] or ZERO
+    for r in number_days:
+        days[r.day]["numbers"] += r.price * share
+    for day, cost in reg["per_day"].items():
+        days[day]["registration"] += cost
+    day_rows = []
+    for day in sorted(days, reverse=True):
+        row = days[day]
+        row["total"] = sum(row.values(), ZERO)
+        if row["total"]:
+            day_rows.append({"day": day, **row})
+
+    total = sent["cost"] + received["cost"] + carrier + numbers + reg["cost"]
+    both = sent["texts"] - sent["pending"] + received["texts"] - received["pending"]
+    return {
+        "start": start, "end": end, "total": total,
+        "sent": sent, "received": received,
+        "carrier": {"cost": carrier, "rate": rate},
+        "numbers": {"cost": numbers, "mine": my_numbers, "all": all_numbers},
+        "registration": reg,
+        "per_text": ((sent["cost"] + received["cost"]) / both) if both else ZERO,
+        "kinds": sent_by_kind(org, texts),
+        "days": day_rows,
+    }
+
+
+def sent_by_kind(org, texts) -> list[dict]:
+    """Texts sent, split: campaigns, automations, conversation replies."""
     from campaigns.models import AutomationSend, CampaignRecipient
-    sent = Message.objects.filter(organization=org, provider="twilio", provider_message_sid__isnull=False)
+    out = texts.filter(direction=Message.Direction.OUTBOUND)
     campaign_ids = CampaignRecipient.objects.filter(campaign__organization=org, message__isnull=False) \
         .values("message_id")
     automation_ids = AutomationSend.objects.filter(automation__organization=org, message__isnull=False) \
         .values("message_id")
-    out = sent.filter(direction=Message.Direction.OUTBOUND)
-    rows = [
-        ("Campaign texts", _sums(out.filter(id__in=campaign_ids))),
-        ("Automations (birthdays, renewals)", _sums(out.filter(id__in=automation_ids).exclude(id__in=campaign_ids))),
-        ("Conversation replies (AI and agents)",
-         _sums(out.exclude(id__in=campaign_ids).exclude(id__in=automation_ids))),
-        ("Texts received from leads", _sums(sent.filter(direction=Message.Direction.INBOUND))),
+    return [
+        {"name": "Campaigns", **_sums(out.filter(id__in=campaign_ids))},
+        {"name": "Automations (birthdays, renewals)",
+         **_sums(out.filter(id__in=automation_ids).exclude(id__in=campaign_ids))},
+        {"name": "Conversation replies (AI and agents)",
+         **_sums(out.exclude(id__in=campaign_ids).exclude(id__in=automation_ids))},
     ]
-    rate = carrier_fee_per_segment() if single_brand(org) else ZERO
-    out_segments = sum(r["segments"] for name, r in rows if name != "Texts received from leads")
-    total = sum((r["cost"] for _, r in rows), ZERO)
-    return {"rows": [{"name": n, **r} for n, r in rows], "total": total,
-            "pending": sum(r["pending"] for _, r in rows),
-            "carrier_fees_est": (rate * out_segments).quantize(Decimal("0.01")) if rate else ZERO}
 
 
-def campaign_costs(org) -> list[dict]:
+def campaign_costs(org, start: date | None = None, end: date | None = None) -> list[dict]:
     """Each campaign (its follow-up days included): texts, leads texted, cost, cost per lead."""
     from campaigns.models import Campaign, CampaignRecipient
-    rate = carrier_fee_per_segment() if single_brand(org) else ZERO
-    rows = (CampaignRecipient.objects.filter(campaign__organization=org, message__isnull=False)
-            .annotate(root=Coalesce("campaign__parent_id", "campaign_id"))
-            .values("root")
+    rate = carrier_rate(start, end)
+    qs = CampaignRecipient.objects.filter(campaign__organization=org, message__isnull=False)
+    if start and end:
+        lo, hi = _bounds(start, end)
+        qs = qs.filter(message__created_at__gte=lo, message__created_at__lt=hi)
+    rows = (qs.annotate(root=Coalesce("campaign__parent_id", "campaign_id")).values("root")
             .annotate(texts=Count("id"), leads=Count("contact", distinct=True), cost=Sum("message__price"),
                       pending=Count("id", filter=Q(message__price__isnull=True)),
                       segments=Sum(Coalesce("message__num_segments", 1))))
@@ -258,7 +416,7 @@ def campaign_costs(org) -> list[dict]:
         if camp is None:
             continue
         cost = r["cost"] or ZERO
-        fees = (rate * (r["segments"] or 0)).quantize(Decimal("0.0001")) if rate else ZERO
+        fees = rate * (r["segments"] or 0)
         total = cost + fees
         out.append({"campaign": camp, "texts": r["texts"], "leads": r["leads"], "segments": r["segments"] or 0,
                     "cost": cost, "carrier_fees": fees, "total": total, "pending": r["pending"],
@@ -268,27 +426,22 @@ def campaign_costs(org) -> list[dict]:
     return out
 
 
-def campaign_totals(org) -> dict:
-    """All campaigns together: what they cost and the cost per lead texted (for the dashboard)."""
+def campaign_totals(org, start: date | None = None, end: date | None = None) -> dict:
+    """All campaigns together: what they cost and the cost per lead texted."""
     from campaigns.models import CampaignRecipient
-    rows = campaign_costs(org)
+    rows = campaign_costs(org, start, end)
+    qs = CampaignRecipient.objects.filter(campaign__organization=org, message__isnull=False)
+    if start and end:
+        lo, hi = _bounds(start, end)
+        qs = qs.filter(message__created_at__gte=lo, message__created_at__lt=hi)
     total = sum((r["total"] for r in rows), ZERO)
-    leads = (CampaignRecipient.objects.filter(campaign__organization=org, message__isnull=False)
-             .values("contact").distinct().count())
+    leads = qs.values("contact").distinct().count()
     return {"total": total, "leads": leads, "per_lead": (total / leads) if leads else ZERO,
             "texts": sum(r["texts"] for r in rows), "pending": sum(r["pending"] for r in rows),
             "estimated_fees": any(r["carrier_fees"] for r in rows)}
 
 
-def last_synced():
-    from scheduling.models import WorkerHeartbeat
-    return WorkerHeartbeat.objects.filter(name="billing_prices").values_list("last_seen", flat=True).first()
-
-
-def by_month(org, months: int = 6) -> list[dict]:
-    """This brand's text costs per month (newest first)."""
-    from django.db.models.functions import TruncMonth
-    rows = (Message.objects.filter(organization=org, provider="twilio", price__isnull=False)
-            .annotate(month=TruncMonth("created_at")).values("month")
-            .annotate(cost=Sum("price"), texts=Count("id")).order_by("-month")[:months])
-    return [dict(r) for r in rows]
+def dashboard_costs(org) -> dict:
+    """For the owner's dashboard: campaigns' cost and cost per lead, and the cost per text (sent and received)."""
+    both = _sums(brand_texts(org))
+    return {**campaign_totals(org), "per_text": both["per_text"], "all_texts": both["texts"]}

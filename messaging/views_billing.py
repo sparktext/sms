@@ -1,5 +1,5 @@
-"""Billing (owner only): what this brand's texting cost, read from Twilio."""
-from datetime import timedelta
+"""Billing (owner only): what this brand's texting cost, read from Twilio, for any days you pick."""
+from datetime import UTC, date, timedelta
 
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
@@ -12,9 +12,46 @@ from django.views.decorators.http import require_POST
 from core.permissions import owner_required
 
 from . import billing
-from .models import TwilioUsage
+from .models import Message, TwilioAccountInfo
 
 REFRESH_COOLDOWN = timedelta(seconds=60)
+PRESETS = [("today", "Today"), ("yesterday", "Yesterday"), ("7d", "Last 7 days"), ("30d", "Last 30 days"),
+           ("this_month", "This month"), ("last_month", "Last month"), ("all", "All time")]
+
+
+def _first_day(org) -> date:
+    first = (Message.objects.filter(organization=org).order_by("created_at")
+             .values_list("created_at", flat=True).first())
+    return first.astimezone(UTC).date() if first else timezone.now().astimezone(UTC).date()
+
+
+def date_range(request, org) -> tuple[date, date, str]:
+    """The days asked for: ?from=YYYY-MM-DD&to=YYYY-MM-DD (the calendar), or ?range=<preset>. UTC days."""
+    today = timezone.now().astimezone(UTC).date()
+    try:
+        start = date.fromisoformat(request.GET.get("from", ""))
+        end = date.fromisoformat(request.GET.get("to", "") or today.isoformat())
+        if start > end:
+            start, end = end, start
+        return start, min(end, today), "custom"
+    except ValueError:
+        pass
+    preset = request.GET.get("range", "this_month")
+    month_start = today.replace(day=1)
+    if preset == "today":
+        return today, today, preset
+    if preset == "yesterday":
+        return today - timedelta(days=1), today - timedelta(days=1), preset
+    if preset == "7d":
+        return today - timedelta(days=6), today, preset
+    if preset == "30d":
+        return today - timedelta(days=29), today, preset
+    if preset == "last_month":
+        last_end = month_start - timedelta(days=1)
+        return last_end.replace(day=1), last_end, preset
+    if preset == "all":
+        return min(_first_day(org), today), today, preset
+    return month_start, today, "this_month"
 
 
 @login_required
@@ -22,27 +59,17 @@ REFRESH_COOLDOWN = timedelta(seconds=60)
 @owner_required
 def billing_page(request):
     org = request.user.organization
-    period = request.GET.get("period", TwilioUsage.Period.ALL_TIME)
-    if period not in TwilioUsage.Period.values:
-        period = TwilioUsage.Period.ALL_TIME
-    solo = billing.single_brand(org)
-    usage = billing.usage_breakdown(period) if solo else None
-    texts = billing.brand_messaging(org)
-    campaigns = billing.campaign_costs(org)
-    totals = billing.campaign_totals(org)
+    start, end, preset = date_range(request, org)
+    info = TwilioAccountInfo.current()
     return render(request, "messaging/billing.html", {
         "twilio": billing.twilio_enabled(),
-        "single_brand": solo,
-        "period": period,
-        "period_label": dict(TwilioUsage.Period.choices)[period],
-        "periods": TwilioUsage.Period.choices,
-        "usage": usage,
-        "texts": texts,
-        "campaigns": campaigns,
-        "totals": totals,
-        "months": billing.by_month(org),
-        "brand_total": usage["total"] if usage and usage["total"] is not None else texts["total"],
+        "start": start, "end": end, "preset": preset, "presets": PRESETS,
+        "costs": billing.brand_costs(org, start, end),
+        "campaigns": billing.campaign_costs(org, start, end),
+        "totals": billing.campaign_totals(org, start, end),
         "last_synced": billing.last_synced(),
+        "a2p_error": info.error,
+        "today": timezone.now().astimezone(UTC).date(),
     })
 
 
@@ -62,6 +89,6 @@ def billing_refresh(request):
         WorkerHeartbeat.objects.update_or_create(name="billing_refresh", defaults={"last_seen": now})
         priced = billing.run_billing_sync(now, force=True)
         messages.success(request, f"Updated from Twilio. {priced} new text price{'s' if priced != 1 else ''}.")
-    period = request.POST.get("period", "")
-    query = f"?period={period}" if period in TwilioUsage.Period.values else ""
-    return redirect(reverse("messaging:billing") + query)
+    query = request.POST.get("query", "")
+    safe = all(ch.isalnum() or ch in "=&_-" for ch in query)          # only our own ?range= / ?from=&to=
+    return redirect(reverse("messaging:billing") + (f"?{query}" if query and safe else ""))

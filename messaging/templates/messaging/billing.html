@@ -3,12 +3,12 @@
 {% block title %}Billing - SparkText{% endblock %}
 {% block global_breadcrumb %}<span class="font-semibold text-gray-800">Billing</span>{% endblock %}
 {% block header_title %}Billing{% endblock %}
-{% block header_subtitle %}What your texting costs, read live from Twilio{% endblock %}
+{% block header_subtitle %}What {{ request.user.organization.name }} spent on texting, read live from Twilio{% endblock %}
 
 {% block header_actions %}
 <form method="post" action="{% url 'messaging:billing_refresh' %}" class="flex items-center gap-3">
   {% csrf_token %}
-  <input type="hidden" name="period" value="{{ period }}">
+  <input type="hidden" name="query" value="{{ request.GET.urlencode }}">
   <span class="text-[11px] text-gray-500" data-live="synced">
     {% if last_synced %}Updated from Twilio {{ last_synced|timesince }} ago{% else %}Not read from Twilio yet{% endif %}
   </span>
@@ -25,106 +25,95 @@
   </div>
   {% endif %}
 
+  <!-- Dates -->
+  <section class="bg-white border border-gray-200 rounded-2xl shadow-2xs p-4 flex flex-wrap items-end gap-3">
+    <nav class="flex flex-wrap gap-1" aria-label="Quick dates">
+      {% for value, label in presets %}
+      <a href="?range={{ value }}" class="px-3 py-1.5 text-xs font-semibold rounded-lg border {% if value == preset %}bg-brand-50 text-brand-700 border-brand-200{% else %}bg-white text-gray-600 border-gray-200 hover:bg-gray-50{% endif %}">{{ label }}</a>
+      {% endfor %}
+    </nav>
+    <form method="get" class="flex flex-wrap items-end gap-2 ml-auto">
+      <label class="text-[11px] font-semibold text-gray-600">From
+        <input type="date" name="from" value="{{ start|date:'Y-m-d' }}" max="{{ today|date:'Y-m-d' }}" required
+               class="block mt-0.5 px-2.5 py-1.5 text-xs border border-gray-200 rounded-lg focus:border-brand-500 focus:ring-brand-500">
+      </label>
+      <label class="text-[11px] font-semibold text-gray-600">To
+        <input type="date" name="to" value="{{ end|date:'Y-m-d' }}" max="{{ today|date:'Y-m-d' }}" required
+               class="block mt-0.5 px-2.5 py-1.5 text-xs border border-gray-200 rounded-lg focus:border-brand-500 focus:ring-brand-500">
+      </label>
+      <button type="submit" class="px-3.5 py-1.5 text-xs font-semibold text-white bg-brand-600 hover:bg-brand-700 rounded-lg cursor-pointer {% if preset == 'custom' %}ring-2 ring-brand-200{% endif %}">Show</button>
+    </form>
+    <p class="w-full text-[11px] text-gray-400">{{ start|date:"M j, Y" }}{% if end != start %} – {{ end|date:"M j, Y" }}{% endif %} · days are Twilio's billing days (UTC)</p>
+  </section>
+
   <!-- Top numbers -->
-  <section class="grid grid-cols-1 sm:grid-cols-3 gap-3 sm:gap-4" data-live="top">
+  <section class="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4" data-live="top">
     <div class="bg-white border border-gray-200 rounded-2xl p-5 shadow-2xs">
       <p class="text-xs font-semibold uppercase tracking-wider text-gray-500">Total spent</p>
-      <p class="text-3xl font-extrabold text-gray-950 mt-2">${{ brand_total|floatformat:2 }}</p>
-      <p class="text-[11px] text-gray-500 mt-1">
-        {% if single_brand %}Everything Twilio charged ({{ period_label|lower }}): texts, carrier fees, numbers, registration{% else %}Your texts (all time){% endif %}
-      </p>
+      <p class="text-2xl sm:text-3xl font-extrabold text-gray-950 mt-2">${{ costs.total|floatformat:3 }}</p>
+      <p class="text-[11px] text-gray-500 mt-1">Texts, carrier fees, numbers and registration</p>
+    </div>
+    <div class="bg-white border border-gray-200 rounded-2xl p-5 shadow-2xs">
+      <p class="text-xs font-semibold uppercase tracking-wider text-gray-500">Per text sent</p>
+      <p class="text-2xl sm:text-3xl font-extrabold text-gray-950 mt-2">${{ costs.sent.per_text|floatformat:3 }}</p>
+      <p class="text-[11px] text-gray-500 mt-1">{{ costs.sent.texts }} sent · Twilio's price, before carrier fees</p>
+    </div>
+    <div class="bg-white border border-gray-200 rounded-2xl p-5 shadow-2xs">
+      <p class="text-xs font-semibold uppercase tracking-wider text-gray-500">Per text received</p>
+      <p class="text-2xl sm:text-3xl font-extrabold text-gray-950 mt-2">${{ costs.received.per_text|floatformat:3 }}</p>
+      <p class="text-[11px] text-gray-500 mt-1">{{ costs.received.texts }} received from leads</p>
     </div>
     <a href="#campaigns" class="bg-white border border-gray-200 hover:border-brand-300 rounded-2xl p-5 shadow-2xs block">
-      <p class="text-xs font-semibold uppercase tracking-wider text-gray-500">Campaigns: total cost</p>
-      <p class="text-3xl font-extrabold text-gray-950 mt-2">${{ totals.total|floatformat:2 }}</p>
-      <p class="text-[11px] text-gray-500 mt-1">{{ totals.texts }} text{{ totals.texts|pluralize }} to {{ totals.leads }} lead{{ totals.leads|pluralize }}{% if totals.estimated_fees %} · incl. est. carrier fees{% endif %}</p>
-    </a>
-    <a href="#campaigns" class="bg-white border border-gray-200 hover:border-brand-300 rounded-2xl p-5 shadow-2xs block">
-      <p class="text-xs font-semibold uppercase tracking-wider text-gray-500">Campaigns: cost per lead</p>
-      <p class="text-3xl font-extrabold text-gray-950 mt-2">${{ totals.per_lead|floatformat:3 }}</p>
-      <p class="text-[11px] text-gray-500 mt-1">{% if totals.pending %}{{ totals.pending }} text{{ totals.pending|pluralize }} still waiting for Twilio's price{% else %}All campaigns combined{% endif %}</p>
+      <p class="text-xs font-semibold uppercase tracking-wider text-gray-500">Campaigns: per lead</p>
+      <p class="text-2xl sm:text-3xl font-extrabold text-gray-950 mt-2">${{ totals.per_lead|floatformat:3 }}</p>
+      <p class="text-[11px] text-gray-500 mt-1">${{ totals.total|floatformat:3 }} for {{ totals.leads }} lead{{ totals.leads|pluralize }}</p>
     </a>
   </section>
 
-  <!-- Everything Twilio charged -->
-  {% if single_brand %}
-  <section class="bg-white border border-gray-200 rounded-2xl shadow-2xs" data-live="usage">
-    <header class="px-5 py-4 border-b border-gray-100 flex flex-wrap items-center justify-between gap-3">
-      <div>
-        <h2 class="text-sm font-bold text-gray-900">Everything Twilio charged</h2>
-        <p class="text-[11px] text-gray-500">By category, from your Twilio account{% if usage.fetched_at %} · read {{ usage.fetched_at|timesince }} ago{% endif %}</p>
-      </div>
-      <nav class="flex gap-1" aria-label="Period">
-        {% for value, label in periods %}
-        <a href="?period={{ value }}" class="px-3 py-1.5 text-xs font-semibold rounded-lg border {% if value == period %}bg-brand-50 text-brand-700 border-brand-200{% else %}bg-white text-gray-600 border-gray-200 hover:bg-gray-50{% endif %}">{{ label }}</a>
-        {% endfor %}
-      </nav>
-    </header>
-    <div class="p-5">
-      {% if usage.error %}<p class="mb-3 text-xs text-rose-700">Twilio didn't answer the last time: {{ usage.error }}</p>{% endif %}
-      {% if not usage.groups and not usage.fetched_at %}
-      <p class="text-xs text-gray-500">Not read from Twilio yet. Click Refresh now.</p>
-      {% elif not usage.groups %}
-      <p class="text-xs text-gray-500">No charges in this period.</p>
-      {% else %}
-      <div class="space-y-4">
-        {% for g in usage.groups %}
-        <div>
-          <div class="flex items-center justify-between text-xs font-bold text-gray-900 pb-1.5 border-b border-gray-100">
-            <span>{{ g.name }}</span><span>${{ g.total|floatformat:2 }}</span>
-          </div>
-          <ul class="mt-1.5 space-y-1">
-            {% for i in g.items %}
-            <li class="flex items-center justify-between gap-3 text-xs">
-              <span class="text-gray-600 min-w-0">{{ i.label }}{% if i.count %} <span class="text-gray-400">· {{ i.count }} {{ i.count_unit }}</span>{% endif %}</span>
-              <span class="font-semibold text-gray-900 tabular-nums">${{ i.price|floatformat:2 }}</span>
-            </li>
-            {% endfor %}
-          </ul>
-        </div>
-        {% endfor %}
-        {% if usage.other > 0.005 %}
-        <div class="flex items-center justify-between text-xs text-gray-600"><span>Other charges</span><span class="font-semibold">${{ usage.other|floatformat:2 }}</span></div>
-        {% endif %}
-        <div class="flex items-center justify-between pt-3 border-t border-gray-200 text-sm font-bold text-gray-950">
-          <span>Total</span><span>${{ usage.total|floatformat:2 }}</span>
-        </div>
-      </div>
-      {% endif %}
-    </div>
-  </section>
-  {% else %}
-  <div class="rounded-2xl border border-gray-200 bg-gray-50 p-4 text-xs text-gray-600">
-    Your Twilio account is shared with other brands, so account charges (registration, phone numbers, carrier fees)
-    aren't shown here. Below is what your own texts cost.
-  </div>
-  {% endif %}
-
-  <!-- This brand's texts -->
-  <section class="bg-white border border-gray-200 rounded-2xl shadow-2xs" data-live="texts">
+  <!-- The bill -->
+  <section class="bg-white border border-gray-200 rounded-2xl shadow-2xs" data-live="bill">
     <header class="px-5 py-4 border-b border-gray-100">
-      <h2 class="text-sm font-bold text-gray-900">Your texts, by kind</h2>
-      <p class="text-[11px] text-gray-500">All time · each text's own price from Twilio</p>
+      <h2 class="text-sm font-bold text-gray-900">What you spent</h2>
+      <p class="text-[11px] text-gray-500">Only {{ request.user.organization.name }}: your texts, your share of numbers, your own A2P registration</p>
     </header>
-    <div class="overflow-x-auto">
-      <table class="w-full text-xs">
-        <thead class="text-[10px] uppercase tracking-wider text-gray-500 bg-gray-50/70">
-          <tr><th class="text-left px-5 py-2.5">Kind</th><th class="text-right px-3 py-2.5">Texts</th><th class="text-right px-3 py-2.5">Segments</th><th class="text-right px-5 py-2.5">Cost</th></tr>
-        </thead>
-        <tbody class="divide-y divide-gray-100">
-          {% for r in texts.rows %}
-          <tr>
-            <td class="px-5 py-2.5 text-gray-800">{{ r.name }}{% if r.pending %} <span class="text-[10px] text-amber-700">· {{ r.pending }} awaiting price</span>{% endif %}</td>
-            <td class="px-3 py-2.5 text-right tabular-nums">{{ r.texts }}</td>
-            <td class="px-3 py-2.5 text-right tabular-nums">{{ r.segments }}</td>
-            <td class="px-5 py-2.5 text-right font-semibold tabular-nums">${{ r.cost|floatformat:2 }}</td>
-          </tr>
+    <div class="p-5 space-y-4 text-xs">
+      <div>
+        <div class="flex justify-between font-bold text-gray-900"><span>Texts sent</span><span class="tabular-nums">${{ costs.sent.cost|floatformat:3 }}</span></div>
+        <p class="text-[11px] text-gray-500">{{ costs.sent.texts }} text{{ costs.sent.texts|pluralize }} · {{ costs.sent.segments }} segment{{ costs.sent.segments|pluralize }} · ${{ costs.sent.per_text|floatformat:3 }} per text{% if costs.sent.pending %} · {{ costs.sent.pending }} awaiting Twilio's price{% endif %}</p>
+        <ul class="mt-1.5 space-y-1 pl-3 border-l border-gray-100">
+          {% for k in costs.kinds %}
+          <li class="flex justify-between text-gray-600"><span>{{ k.name }} <span class="text-gray-400">· {{ k.texts }}</span></span><span class="tabular-nums">${{ k.cost|floatformat:3 }}</span></li>
           {% endfor %}
-          {% if texts.carrier_fees_est %}
-          <tr><td class="px-5 py-2.5 text-gray-500" colspan="3">US carrier fees (estimated from your account, per segment)</td><td class="px-5 py-2.5 text-right font-semibold tabular-nums">${{ texts.carrier_fees_est|floatformat:2 }}</td></tr>
-          {% endif %}
-        </tbody>
-      </table>
+        </ul>
+      </div>
+      <div>
+        <div class="flex justify-between font-bold text-gray-900"><span>Texts received</span><span class="tabular-nums">${{ costs.received.cost|floatformat:3 }}</span></div>
+        <p class="text-[11px] text-gray-500">{{ costs.received.texts }} text{{ costs.received.texts|pluralize }} from leads · ${{ costs.received.per_text|floatformat:3 }} per text{% if costs.received.pending %} · {{ costs.received.pending }} awaiting Twilio's price{% endif %}</p>
+      </div>
+      <div>
+        <div class="flex justify-between font-bold text-gray-900"><span>US carrier fees <span class="font-normal text-gray-400">(estimate)</span></span><span class="tabular-nums">${{ costs.carrier.cost|floatformat:3 }}</span></div>
+        <p class="text-[11px] text-gray-500">Twilio bills these separately: ${{ costs.carrier.rate|floatformat:4 }} per segment (your account's average) × your {{ costs.sent.segments }} segments sent</p>
+      </div>
+      <div>
+        <div class="flex justify-between font-bold text-gray-900"><span>Phone numbers</span><span class="tabular-nums">${{ costs.numbers.cost|floatformat:3 }}</span></div>
+        <p class="text-[11px] text-gray-500">Your {{ costs.numbers.mine }} of the account's {{ costs.numbers.all }} number{{ costs.numbers.all|pluralize }}</p>
+      </div>
+      <div>
+        <div class="flex justify-between font-bold text-gray-900"><span>A2P 10DLC registration</span><span class="tabular-nums">${{ costs.registration.cost|floatformat:3 }}</span></div>
+        {% if not costs.registration.found %}
+        <p class="text-[11px] text-amber-700">We couldn't find your A2P brand on Twilio yet: your phone numbers aren't in a Messaging Service with a registered campaign{% if a2p_error %} ({{ a2p_error }}){% endif %}. Click Refresh now after registering.</p>
+        {% else %}
+        <p class="text-[11px] text-gray-500">Your brand's own registration charges, matched by date ({{ costs.registration.brands }} brand{{ costs.registration.brands|pluralize }} on the Twilio account)</p>
+        <ul class="mt-1.5 space-y-1 pl-3 border-l border-gray-100">
+          {% for i in costs.registration.items %}
+          <li class="flex justify-between text-gray-600"><span>{{ i.label }} <span class="text-gray-400">· {{ i.day|date:"M j, Y" }}</span></span><span class="tabular-nums">${{ i.cost|floatformat:3 }}</span></li>
+          {% empty %}
+          <li class="text-gray-400">No registration charges on these days.</li>
+          {% endfor %}
+        </ul>
+        {% endif %}
+      </div>
+      <div class="flex justify-between pt-3 border-t border-gray-200 text-sm font-bold text-gray-950"><span>Total</span><span class="tabular-nums">${{ costs.total|floatformat:3 }}</span></div>
     </div>
   </section>
 
@@ -133,10 +122,10 @@
     <header class="px-5 py-4 border-b border-gray-100 flex flex-wrap items-end justify-between gap-3">
       <div>
         <h2 class="text-sm font-bold text-gray-900">Cost by campaign</h2>
-        <p class="text-[11px] text-gray-500">Follow-up days (Relaunch) count with their campaign · cost per lead = total ÷ leads texted</p>
+        <p class="text-[11px] text-gray-500">Texts sent on these days · follow-up days count with their campaign · per lead = total ÷ leads texted</p>
       </div>
       <div class="text-right text-xs">
-        <div class="font-bold text-gray-900">${{ totals.total|floatformat:2 }} · ${{ totals.per_lead|floatformat:3 }} per lead</div>
+        <div class="font-bold text-gray-900">${{ totals.total|floatformat:3 }} · ${{ totals.per_lead|floatformat:3 }} per lead</div>
         <div class="text-[11px] text-gray-500">{{ totals.leads }} lead{{ totals.leads|pluralize }} across all campaigns</div>
       </div>
     </header>
@@ -148,7 +137,7 @@
             <th class="text-right px-3 py-2.5">Leads</th>
             <th class="text-right px-3 py-2.5">Texts</th>
             <th class="text-right px-3 py-2.5">Text cost</th>
-            {% if totals.estimated_fees %}<th class="text-right px-3 py-2.5" title="Twilio bills carrier fees separately; this is your account's carrier fees per segment × this campaign's segments">Carrier fees (est.)</th>{% endif %}
+            <th class="text-right px-3 py-2.5" title="Your account's carrier fees per segment × this campaign's segments">Carrier fees (est.)</th>
             <th class="text-right px-3 py-2.5">Total</th>
             <th class="text-right px-5 py-2.5">Per lead</th>
           </tr>
@@ -163,30 +152,53 @@
             </td>
             <td class="px-3 py-2.5 text-right tabular-nums">{{ r.leads }}</td>
             <td class="px-3 py-2.5 text-right tabular-nums">{{ r.texts }}</td>
-            <td class="px-3 py-2.5 text-right tabular-nums">${{ r.cost|floatformat:2 }}</td>
-            {% if totals.estimated_fees %}<td class="px-3 py-2.5 text-right tabular-nums text-gray-500">${{ r.carrier_fees|floatformat:2 }}</td>{% endif %}
-            <td class="px-3 py-2.5 text-right font-semibold tabular-nums">${{ r.total|floatformat:2 }}</td>
+            <td class="px-3 py-2.5 text-right tabular-nums">${{ r.cost|floatformat:3 }}</td>
+            <td class="px-3 py-2.5 text-right tabular-nums text-gray-500">${{ r.carrier_fees|floatformat:3 }}</td>
+            <td class="px-3 py-2.5 text-right font-semibold tabular-nums">${{ r.total|floatformat:3 }}</td>
             <td class="px-5 py-2.5 text-right font-semibold tabular-nums">${{ r.per_lead|floatformat:3 }}</td>
           </tr>
           {% empty %}
-          <tr><td colspan="7" class="px-5 py-6 text-center text-gray-400">No campaign texts yet.</td></tr>
+          <tr><td colspan="7" class="px-5 py-6 text-center text-gray-400">No campaign texts on these days.</td></tr>
           {% endfor %}
         </tbody>
       </table>
     </div>
   </section>
 
-  <!-- By month -->
-  {% if months %}
-  <section class="bg-white border border-gray-200 rounded-2xl shadow-2xs" data-live="months">
-    <header class="px-5 py-4 border-b border-gray-100"><h2 class="text-sm font-bold text-gray-900">Your texts by month</h2></header>
-    <ul class="divide-y divide-gray-100 text-xs">
-      {% for m in months %}
-      <li class="px-5 py-2.5 flex justify-between"><span class="text-gray-700">{{ m.month|date:"F Y" }} · {{ m.texts }} text{{ m.texts|pluralize }}</span><span class="font-semibold tabular-nums">${{ m.cost|floatformat:2 }}</span></li>
-      {% endfor %}
-    </ul>
+  <!-- Day by day -->
+  <section class="bg-white border border-gray-200 rounded-2xl shadow-2xs" data-live="days">
+    <header class="px-5 py-4 border-b border-gray-100"><h2 class="text-sm font-bold text-gray-900">Day by day</h2></header>
+    <div class="overflow-x-auto">
+      <table class="w-full text-xs">
+        <thead class="text-[10px] uppercase tracking-wider text-gray-500 bg-gray-50/70">
+          <tr>
+            <th class="text-left px-5 py-2.5">Day</th>
+            <th class="text-right px-3 py-2.5">Sent</th>
+            <th class="text-right px-3 py-2.5">Received</th>
+            <th class="text-right px-3 py-2.5">Carrier (est.)</th>
+            <th class="text-right px-3 py-2.5">Numbers</th>
+            <th class="text-right px-3 py-2.5">Registration</th>
+            <th class="text-right px-5 py-2.5">Total</th>
+          </tr>
+        </thead>
+        <tbody class="divide-y divide-gray-100 tabular-nums">
+          {% for d in costs.days %}
+          <tr>
+            <td class="px-5 py-2 text-gray-800">{{ d.day|date:"D, M j, Y" }}</td>
+            <td class="px-3 py-2 text-right">${{ d.sent|floatformat:3 }}</td>
+            <td class="px-3 py-2 text-right">${{ d.received|floatformat:3 }}</td>
+            <td class="px-3 py-2 text-right text-gray-500">${{ d.carrier|floatformat:3 }}</td>
+            <td class="px-3 py-2 text-right">${{ d.numbers|floatformat:3 }}</td>
+            <td class="px-3 py-2 text-right">${{ d.registration|floatformat:3 }}</td>
+            <td class="px-5 py-2 text-right font-semibold">${{ d.total|floatformat:3 }}</td>
+          </tr>
+          {% empty %}
+          <tr><td colspan="7" class="px-5 py-6 text-center text-gray-400">Nothing spent on these days.</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
   </section>
-  {% endif %}
 </div>
 
 <script>
