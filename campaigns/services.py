@@ -65,6 +65,11 @@ def render_campaign_message(
         for k, v in contact.custom_fields.items():
             context_vars[k.lower()] = str(v) if v is not None else ""
 
+    # {{ assistant_name }}: who's texting, by the lead's gender (AI Assistant settings); a chat keeps its first name
+    if "assistant_name" in template.lower():
+        from messaging.persona import name_for_text
+        context_vars.setdefault("assistant_name", name_for_text(contact, organization))
+
     # {{ vehicle }} / {{ vehicles }}: the lead's car(s), tidied, found whatever the lead file called the columns
     from .vehicles import vehicle_tags
     cars = vehicle_tags(contact.custom_fields)
@@ -613,32 +618,32 @@ DEFAULT_CAMPAIGN_TEMPLATES: list[dict[str, Any]] = [
     {
         "name": 'Auto Quote 1 - New lead (1-7 days)',
         "category": 'follow_up',
-        "body": "Hi {{ first_name }}, it's Emma, virtual assistant for Pacific Haven Insurance agency in Millbrae. Thanks for requesting an auto quote! Can an agent call for 5 min to check which discounts you qualify for? Reply YES or a good time. STOP to opt out.",
+        "body": "Hi {{ first_name }}, it's {{ assistant_name }} from Pacific Haven Insurance agency in Millbrae. Thanks for requesting an auto quote! Can an agent call for 5 min to check which discounts you qualify for? Reply YES or a good time. STOP to opt out.",
     },
     {
         "name": 'Auto Quote 2 - Follow-up (8-30 days)',
         "category": 'follow_up',
-        "body": 'Hi {{ first_name }}, Emma (virtual assistant) from Pacific Haven, your local Allstate agency. Following up on your auto insurance inquiry. An agent can check which discounts you may qualify for in a quick call. Today or tomorrow? Reply TODAY or TOMORROW. STOP to opt out.',
+        "body": 'Hi {{ first_name }}, {{ assistant_name }} from Pacific Haven, your local Allstate agency. Following up on your auto insurance inquiry. An agent can check which discounts you may qualify for in a quick call. Today or tomorrow? Reply TODAY or TOMORROW. STOP to opt out.',
     },
     {
         "name": 'Auto Quote 3 - Older lead (30+ days)',
         "category": 'follow_up',
-        "body": "Hi {{ first_name }}, Emma (virtual assistant) from Pacific Haven, your local Allstate agency. You asked about auto insurance a while back. Many drivers find discounts they didn't know about. Want an agent to check yours? Reply YES. STOP to opt out.",
+        "body": "Hi {{ first_name }}, {{ assistant_name }} from Pacific Haven, your local Allstate agency. You asked about auto insurance a while back. Many drivers find discounts they didn't know about. Want an agent to check yours? Reply YES. STOP to opt out.",
     },
     {
         "name": 'Home Quote 1 - New lead (1-7 days)',
         "category": 'follow_up',
-        "body": "Hi {{ first_name }}, it's Emma, virtual assistant for Pacific Haven Insurance agency in Millbrae. Thanks for requesting a home insurance quote! Can an agent call for 5 min to check which discounts you qualify for? Reply YES or a good time. STOP to opt out.",
+        "body": "Hi {{ first_name }}, it's {{ assistant_name }} from Pacific Haven Insurance agency in Millbrae. Thanks for requesting a home insurance quote! Can an agent call for 5 min to check which discounts you qualify for? Reply YES or a good time. STOP to opt out.",
     },
     {
         "name": 'Home Quote 2 - Follow-up (8-30 days)',
         "category": 'follow_up',
-        "body": 'Hi {{ first_name }}, Emma (virtual assistant) from Pacific Haven, your local Allstate agency. Following up on your home insurance inquiry. An agent can check which discounts you may qualify for in a quick call. Today or tomorrow? Reply TODAY or TOMORROW. STOP to opt out.',
+        "body": 'Hi {{ first_name }}, {{ assistant_name }} from Pacific Haven, your local Allstate agency. Following up on your home insurance inquiry. An agent can check which discounts you may qualify for in a quick call. Today or tomorrow? Reply TODAY or TOMORROW. STOP to opt out.',
     },
     {
         "name": 'Home Quote 3 - Older lead (30+ days)',
         "category": 'follow_up',
-        "body": "Hi {{ first_name }}, Emma (virtual assistant) from Pacific Haven, your local Allstate agency. You asked about home insurance a while back. Many homeowners find discounts they didn't know about. Want an agent to check yours? Reply YES. STOP to opt out.",
+        "body": "Hi {{ first_name }}, {{ assistant_name }} from Pacific Haven, your local Allstate agency. You asked about home insurance a while back. Many homeowners find discounts they didn't know about. Want an agent to check yours? Reply YES. STOP to opt out.",
     },
     {
         "name": 'Birthday Wishes',
@@ -803,10 +808,20 @@ def _next_campaign_name(organization, base: str, exclude_id: int | None = None) 
                .first() or "").strip()
         if pattern.match(own.lower()) and own.lower() not in other_names:
             return own
-    used = [m for m in (pattern.match(n) for n in other_names) if m]
+    used = [int(m.group(1) or 1) for m in (pattern.match(n) for n in other_names) if m]
+    # numbers of campaigns deleted since are remembered too, so a number is never handed out twice
+    from .models import CampaignNameCounter
+    remembered = CampaignNameCounter.highest_for(organization, base)
+    if exclude_id and remembered:
+        own_base, own_number = CampaignNameCounter.split(
+            Campaign.objects.filter(id=exclude_id).values_list("name", flat=True).first() or "")
+        if own_base == base.lower() and own_number == remembered and own_number not in used:
+            remembered = max(used, default=0)       # the number is this very campaign's: it doesn't count
+    if remembered:
+        used.append(remembered)
     if not used:
         return base
-    return f"{base} {max(int(m.group(1) or 1) for m in used) + 1}"
+    return f"{base} {max(used) + 1}"
 
 
 # How old a lead is picks the quote template: Quote 1 (1-7 days), Quote 2 (8-30 days), Quote 3 (over 30 days)

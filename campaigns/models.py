@@ -542,3 +542,50 @@ class RemoteLead(models.Model):
 
     def __str__(self):
         return f"{self.source.provider} lead {self.remote_id} ({self.category or '?'}, {self.state})"
+
+
+class CampaignNameCounter(models.Model):
+    """The highest number a workspace has ever used for a campaign name ("auto campaign" -> 15), so a deleted
+    "Auto Campaign 15" doesn't hand out 15 again: the next one is 16. A name without a number counts as 1."""
+    organization = models.ForeignKey("core.Organization", on_delete=models.CASCADE, related_name="+")
+    base = models.CharField(max_length=200)                 # lowercased name without its number
+    highest = models.PositiveIntegerField(default=1)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["organization", "base"], name="unique_campaign_name_counter")]
+
+    def __str__(self):
+        return f"{self.base} (up to {self.highest})"
+
+    @staticmethod
+    def split(name: str) -> tuple[str, int]:
+        """"Auto Campaign 15" -> ("auto campaign", 15); "Auto Campaign" -> ("auto campaign", 1)."""
+        import re
+        text = " ".join(str(name or "").split()).lower()
+        m = re.match(r"^(.*\S)\s+(\d{1,6})$", text)
+        return (m.group(1), int(m.group(2))) if m else (text, 1)
+
+    @classmethod
+    def note(cls, organization_id, name: str) -> None:
+        base, number = cls.split(name)
+        if not base or not organization_id:
+            return
+        counter, created = cls.objects.get_or_create(organization_id=organization_id, base=base[:200],
+                                                     defaults={"highest": number})
+        if not created and number > counter.highest:
+            cls.objects.filter(pk=counter.pk, highest__lt=number).update(highest=number)
+
+    @classmethod
+    def highest_for(cls, organization, base: str) -> int:
+        return (cls.objects.filter(organization=organization, base=" ".join(base.split()).lower()[:200])
+                .values_list("highest", flat=True).first() or 0)
+
+
+def _note_campaign_name(sender, instance, **kwargs):
+    try:
+        CampaignNameCounter.note(instance.organization_id, instance.name)
+    except Exception:
+        pass
+
+
+models.signals.post_save.connect(_note_campaign_name, sender=Campaign, dispatch_uid="campaign_name_counter")

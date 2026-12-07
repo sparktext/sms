@@ -144,6 +144,25 @@ class MultiNumberRoutingTests(TestCase):
         self.assertContains(resp, "Direct Sales Line")
         self.assertNotContains(resp, "+15125550199")  # Other org number
 
+    def test_webhook_card_shows_twilio_urls_when_twilio_is_active(self):
+        """The webhook card lists the active provider's URLs only (it used to always show Telnyx)."""
+        url = reverse("messaging:phone_numbers_settings")
+        with self.settings(MESSAGING_PROVIDER="twilio"):
+            resp = self.client.get(url)
+        self.assertContains(resp, "https://testserver.invalid/webhooks/twilio/sms/")
+        self.assertContains(resp, "https://testserver.invalid/webhooks/twilio/status/")
+        self.assertContains(resp, "Twilio Inbound Webhook")
+        self.assertNotContains(resp, "/webhooks/telnyx/")
+        self.assertNotContains(resp, "Telnyx")
+
+    def test_webhook_card_shows_telnyx_urls_when_telnyx_is_active(self):
+        url = reverse("messaging:phone_numbers_settings")
+        with self.settings(MESSAGING_PROVIDER="telnyx"):
+            resp = self.client.get(url)
+        self.assertContains(resp, "/webhooks/telnyx/sms/")
+        self.assertContains(resp, "/webhooks/telnyx/status/")
+        self.assertNotContains(resp, "/webhooks/twilio/")
+
     def test_phone_number_action_make_default(self):
         """Action endpoint switches the primary default phone number."""
         url = reverse("messaging:phone_number_action", kwargs={"phone_id": self.num_sales.id})

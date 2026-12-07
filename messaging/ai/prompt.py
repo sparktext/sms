@@ -488,6 +488,26 @@ def _rules_section(mode: str, non_latin: bool, with_collected: bool = True) -> s
     return "\n".join(lines) + "\n" + "\n".join(how) + "\n\nHUMAN TEXTING EXAMPLES:\n" + example_text + "\n"
 
 
+def _identity_line(config, conversation) -> str:
+    """Who Gemma is in this chat: the assistant name the lead was texted as (kept for the whole chat), or no name at
+    all when the campaign texts didn't use one (messaging/persona.py). Gemma doesn't bring up being an AI, but answers
+    truthfully when the lead asks."""
+    try:
+        from messaging.persona import assistant_name_for
+        name = assistant_name_for(conversation.contact, conversation.organization, conversation, config)
+    except Exception:
+        name = ""
+    biz = config.business_name or config.organization.name
+    if name:
+        who = f"- Your name: {name} (from {biz}). If you introduce yourself or are asked your name, you are {name}.\n"
+    else:
+        who = (f"- You have no personal name in this chat: never make one up or sign with a name. If you introduce "
+               f"yourself or are asked your name, you're the assistant for {biz}.\n")
+    return who + ("- If they ask whether they're talking to a real person, a bot or an AI, answer truthfully: you're "
+                  f"an AI assistant for {biz}, and offer to have a licensed agent call them. Don't bring it up "
+                  "otherwise.\n")
+
+
 def build_system_prompt(config: AIAssistantConfig, conversation: Conversation) -> str:
     """Gemma's instructions for this conversation (see build_reply_prompt)."""
     return build_reply_prompt(config, conversation)[0]
@@ -640,6 +660,12 @@ CUSTOMER CONTEXT:
     agent_help = _agent_help_line(conversation) if mode != "not_fit" else ""
     if agent_help:
         customer_section += f"- If they need an agent: {agent_help}\n"
+    customer_section += _identity_line(config, conversation)
+    if getattr(conversation, "after_hours_cover", False):
+        # An agent took this chat over; the lead texted outside working hours, so Gemma answers this one reply
+        customer_section += ("- An agent from our team is handling this chat, but it's outside working hours now, so "
+                             "you're answering. Help with what they ask. If they want to talk to the agent or get a "
+                             "call, say the agent will follow up when the office opens (see Call hours).\n")
     lead_context = build_lead_context(contact)
     if mode == "qualify":
         ask_note = ('- Do NOT ask for information that is already listed here, EXCEPT the "Still needed" questions below: '

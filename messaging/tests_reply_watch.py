@@ -1,0 +1,264 @@
+"""A lead replied in a chat an agent took over: reminders at 5, 7, 9 min, owner/admins at 11; Gemma after hours."""
+import importlib
+from datetime import timedelta
+from unittest.mock import patch
+
+from django.apps import apps
+from django.test import TestCase, override_settings
+from django.utils import timezone
+
+from contacts.models import Contact
+from core import slack
+from core.models import Organization, User
+from messaging import reply_watch
+from messaging.ai.fake_client import FakeAIClient
+from messaging.ai.pipeline import process_ai_job
+from messaging.models import AIAssistantConfig, AIJob, Conversation, Message, PhoneNumber
+from messaging.services import send_message
+
+
+@override_settings(MESSAGING_PROVIDER="fake", AI_CLIENT="fake")
+class ReplyRemindersTests(TestCase):
+    def setUp(self):
+        FakeAIClient.reset()
+        self.org = Organization.objects.create(name="Watch Org", slug="watch-org",
+                                               slack_webhook_url="https://hooks.slack.com/services/T0/B0/x")
+        self.owner = User.objects.create_user(email="o@watch.test", password="pw-123456789", organization=self.org,
+                                              role=User.Role.OWNER)
+        self.admin = User.objects.create_user(email="a@watch.test", password="pw-123456789", organization=self.org,
+                                              role=User.Role.ADMIN)
+        self.agent = User.objects.create_user(email="x@watch.test", password="pw-123456789", organization=self.org,
+                                              role=User.Role.AGENT, first_name="Xander")
+        AIAssistantConfig.objects.create(organization=self.org, mode="auto")
+        phone = PhoneNumber.objects.create(organization=self.org, e164="+14155550900", is_active=True)
+        self.lead = Contact.objects.create(organization=self.org, phone="+14155550901", first_name="Christopher",
+                                           last_name="Lewis", sms_status=Contact.SMSStatus.OPTED_IN)
+        self.conv = Conversation.objects.create(organization=self.org, contact=self.lead, phone_number=phone)
+        self.pushed, self.slacked = [], []
+        self.patches = [
+            patch("messaging.ws_broadcast.broadcast_user_event", side_effect=lambda uid, p: self.pushed.append((uid, p))),
+            patch.object(slack, "notify", side_effect=lambda org, key, title, *a, **k: self.slacked.append((key, title))),
+        ]
+        for p in self.patches:
+            p.start()
+        self.addCleanup(lambda: [p.stop() for p in self.patches])
+
+    def take_over(self):
+        send_message(self.conv, "Hey Christopher, this is Xander.", user=self.agent)
+        Conversation.objects.filter(pk=self.conv.pk).update(ai_mode=Conversation.AIMode.OFF)
+        self.conv.refresh_from_db()
+
+    def lead_says(self, text, at):
+        msg = Message.objects.create(conversation=self.conv, organization=self.org, direction="inbound", body=text,
+                                     sender_type=Message.SenderType.CUSTOMER, status="received")
+        Message.objects.filter(pk=msg.pk).update(created_at=at)
+        msg.refresh_from_db()
+        reply_watch.on_lead_reply(self.conv, msg)
+        self.conv.refresh_from_db()
+        return msg
+
+    def tick(self, at):
+        self.pushed.clear()
+        self.slacked.clear()
+        return reply_watch.send_due_reply_reminders(at)
+
+    @patch("messaging.reply_watch.in_working_hours", return_value=True)
+    def test_reminders_at_5_7_9_then_owner_and_admins_at_11(self, _):
+        self.take_over()
+        t0 = timezone.now()
+        self.lead_says("I needed auto insurance", t0)
+        self.assertEqual(self.tick(t0 + timedelta(minutes=4)), 0)                   # agent still has time
+        for minute in (5, 7, 9):
+            self.assertEqual(self.tick(t0 + timedelta(minutes=minute)), 1, minute)
+            self.assertEqual([uid for uid, _ in self.pushed], [self.agent.id])      # the agent who took it over
+            self.assertEqual(self.slacked[0][0], "reply_waiting")
+            self.assertIn("Christopher Lewis is waiting for your reply", self.slacked[0][1])
+            self.assertEqual(self.tick(t0 + timedelta(minutes=minute, seconds=70)), 0)   # 2-minute gaps
+        self.assertEqual(self.tick(t0 + timedelta(minutes=11)), 1)
+        self.assertEqual(sorted(uid for uid, _ in self.pushed), sorted([self.owner.id, self.admin.id]))
+        self.assertEqual(self.slacked[0][0], "reply_unanswered")
+        self.assertEqual(self.tick(t0 + timedelta(minutes=20)), 0)                  # nothing more after that
+
+    @patch("messaging.reply_watch.in_working_hours", return_value=True)
+    def test_opening_the_chat_doesnt_stop_them_only_a_reply_does(self, _):
+        self.take_over()
+        t0 = timezone.now()
+        self.lead_says("hello?", t0)
+        self.tick(t0 + timedelta(minutes=5))
+        self.client.force_login(self.agent)
+        self.client.get(f"/inbox/{self.conv.id}/")                                   # seen, not answered
+        self.assertEqual(self.tick(t0 + timedelta(minutes=7)), 1)
+        send_message(self.conv, "Sorry, here now!", user=self.agent)                 # replied
+        self.conv.refresh_from_db()
+        self.assertIsNone(self.conv.awaiting_reply_since)
+        self.assertEqual(self.tick(t0 + timedelta(minutes=11)), 0)
+
+    @patch("messaging.reply_watch.in_working_hours", return_value=True)
+    def test_chats_gemma_is_handling_are_left_alone(self, _):
+        t0 = timezone.now()
+        self.lead_says("hi", t0)                                                     # nobody took it over
+        self.assertIsNone(self.conv.awaiting_reply_since)
+        self.assertEqual(self.tick(t0 + timedelta(minutes=30)), 0)
+
+    @patch("messaging.reply_watch.in_working_hours", return_value=True)
+    def test_closed_chat_or_ai_resumed_stops_them(self, _):
+        self.take_over()
+        t0 = timezone.now()
+        self.lead_says("hi", t0)
+        Conversation.objects.filter(pk=self.conv.pk).update(ai_mode=Conversation.AIMode.DEFAULT)   # AI resumed
+        self.assertEqual(self.tick(t0 + timedelta(minutes=5)), 0)
+        self.conv.refresh_from_db()
+        self.assertIsNone(self.conv.awaiting_reply_since)
+
+    def test_a_text_just_before_closing_gets_the_full_schedule_after_opening(self):
+        """4:58 PM text, office 9-5: nothing overnight, then 5, 7, 9 min reminders and owner/admins at 11 from 9 AM
+        (it used to fire everything at once at 9:00 and escalate at 9:06)."""
+        from datetime import datetime, time
+        from zoneinfo import ZoneInfo
+        Organization.objects.filter(pk=self.org.pk).update(timezone="America/Los_Angeles", call_start=time(9),
+                                                           call_end=time(17), call_days=[0, 1, 2, 3, 4])
+        self.org.refresh_from_db()
+        self.conv.organization = self.org
+        self.take_over()
+        la = ZoneInfo("America/Los_Angeles")
+        tue = lambda h, m, s=0: datetime(2026, 12, 8, h, m, s, tzinfo=la)       # noqa: E731
+        wed = lambda h, m, s=0: datetime(2026, 12, 9, h, m, s, tzinfo=la)       # noqa: E731
+        self.lead_says("still interested, can someone call?", tue(16, 58))
+        self.assertIsNotNone(self.conv.awaiting_reply_since)                     # in hours: the clock started
+        self.assertEqual(self.tick(tue(17, 10)), 0)                              # closed: held
+        self.assertEqual(self.tick(wed(3, 0)), 0)
+        self.assertEqual(self.tick(wed(9, 0, 10)), 0)                            # opened: clock restarts at 9:00
+        self.conv.refresh_from_db()
+        self.assertEqual(self.conv.awaiting_reply_since, wed(9, 0))
+        self.assertEqual(self.tick(wed(9, 4)), 0)
+        for minute in (5, 7, 9):
+            self.assertEqual(self.tick(wed(9, minute)), 1, minute)
+            self.assertEqual([uid for uid, _ in self.pushed], [self.agent.id])
+        self.assertEqual(self.tick(wed(9, 10)), 0)
+        self.assertEqual(self.tick(wed(9, 11)), 1)
+        self.assertEqual(self.slacked[0][0], "reply_unanswered")
+        self.assertIn("waited 11 min", self.slacked[0][1])
+
+    def test_one_failing_reminder_check_doesnt_stop_the_other(self):
+        from io import StringIO
+
+        from django.core.management import call_command
+        with patch("scheduling.reminders.send_due_reminders", side_effect=RuntimeError("calendar down")), \
+                patch("scheduling.management.commands.send_call_reminders.send_due_reminders",
+                      side_effect=RuntimeError("calendar down")), \
+                patch("scheduling.management.commands.send_call_reminders.send_due_reply_reminders",
+                      return_value=2) as replies, self.assertLogs(level="ERROR"):
+            out = StringIO()
+            call_command("send_call_reminders", stdout=out)
+        replies.assert_called_once()
+        self.assertIn("Sent 2 reminder(s)", out.getvalue())
+
+        from messaging.management.commands.run_ai_worker import Command
+        cmd = Command(stdout=StringIO())
+        with patch("scheduling.reminders.send_due_reminders", side_effect=RuntimeError("calendar down")), \
+                patch("messaging.reply_watch.send_due_reply_reminders", return_value=1) as worker_replies, \
+                self.assertLogs(level="ERROR"):
+            cmd._send_reminders()
+        worker_replies.assert_called_once()
+
+    def test_after_hours_gemma_answers_and_the_chat_stays_the_agents(self):
+        self.take_over()
+        with patch("messaging.reply_watch.in_working_hours", return_value=False):
+            msg = self.lead_says("are you there?", timezone.now())
+            self.assertIsNone(self.conv.awaiting_reply_since)                        # no reminders after hours
+            FakeAIClient.push_response({"reply": "We're closed now; Xander will follow up when we open!",
+                                        "intent": "answer", "collected": {}, "needs_human": False,
+                                        "handoff_reason": None, "checks": {}})
+            process_ai_job(AIJob.objects.create(conversation=self.conv, trigger_message=msg, status="pending",
+                                                run_after=timezone.now()))
+        self.assertTrue(Message.objects.filter(conversation=self.conv, sender_type=Message.SenderType.AI).exists())
+        self.conv.refresh_from_db()
+        self.assertEqual(self.conv.ai_mode, Conversation.AIMode.OFF)                 # still the agent's chat
+
+    def test_during_hours_gemma_stays_quiet(self):
+        self.take_over()
+        with patch("messaging.reply_watch.in_working_hours", return_value=True):
+            msg = self.lead_says("are you there?", timezone.now())
+            process_ai_job(AIJob.objects.create(conversation=self.conv, trigger_message=msg, status="pending",
+                                                run_after=timezone.now()))
+        self.assertFalse(Message.objects.filter(conversation=self.conv, sender_type=Message.SenderType.AI).exists())
+
+    @patch("messaging.reply_watch.in_working_hours", return_value=True)
+    def test_the_bell_shows_them_after_a_page_load(self, _):
+        self.take_over()
+        t0 = timezone.now()
+        self.lead_says("hi", t0)
+        self.tick(t0 + timedelta(minutes=5))
+        items = reply_watch.waiting_items_for(self.agent, t0 + timedelta(minutes=6))
+        self.assertEqual([i["stage"] for i in items], ["reply_waiting"])
+        self.assertEqual(reply_watch.waiting_items_for(self.owner, t0 + timedelta(minutes=6)), [])
+
+    def test_real_hours_even_for_a_local_test_number(self):
+        """Test mode (TEST_NUMBERS) lifts time limits, but 6 AM must still be "after hours" here, or Gemma stays quiet."""
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+
+        from core.testmode import _test_lead
+        Organization.objects.filter(pk=self.org.pk).update(timezone="America/Los_Angeles", call_days=[0, 1, 2, 3, 4])
+        self.org.refresh_from_db()
+        early = datetime(2026, 12, 2, 6, 0, tzinfo=ZoneInfo("America/Los_Angeles"))      # a Wednesday, 6 AM
+        token = _test_lead.set(True)
+        try:
+            self.assertFalse(reply_watch.in_working_hours(self.org, early))
+            self.assertTrue(reply_watch.in_working_hours(self.org, early.replace(hour=11)))
+        finally:
+            _test_lead.reset(token)
+
+    def test_slack_alerts_on_by_default_and_for_saved_choices(self):
+        from core.models import default_slack_events
+        self.assertIn("reply_waiting", default_slack_events())
+        Organization.objects.filter(pk=self.org.pk).update(slack_events=["hot_lead"])
+        importlib.import_module("messaging.migrations.0014_reply_reminders").switch_on_new_slack_alerts(apps, None)
+        self.org.refresh_from_db()
+        self.assertEqual(self.org.slack_events, ["hot_lead", "reply_waiting", "reply_unanswered"])
+
+
+class NoSecondCallAfterTheyWereReachedTests(TestCase):
+    """The lead was called (stage Talked), then texted "perfect": Gemma's repeated "Wants a call" flag must not
+    book another call (it booked one for 1:45 that then sent "Call coming up" / "Time to call")."""
+
+    def setUp(self):
+        from scheduling.models import CalendarEvent
+        self.org = Organization.objects.create(name="Called Org", slug="called-org")
+        phone = PhoneNumber.objects.create(organization=self.org, e164="+14155550950", is_active=True)
+        self.lead = Contact.objects.create(organization=self.org, phone="+19256993532", first_name="Ranjit")
+        self.conv = Conversation.objects.create(organization=self.org, contact=self.lead, phone_number=phone)
+        now = timezone.now()
+        started = now - timedelta(minutes=10)                    # the "call me now" call, already made
+        self.call = CalendarEvent.objects.create(organization=self.org, title="Call Ranjit", start_at=started,
+                                                 end_at=started + timedelta(minutes=15), contact=self.lead,
+                                                 conversation=self.conv, urgent=True,
+                                                 answered_at=now - timedelta(minutes=2), call_stage="Talked",
+                                                 status=CalendarEvent.Status.COMPLETED)   # Talked: call done
+        self.flag = {"needs_human": True, "handoff_reason": "Wants a call - best time: now"}
+
+    def wanted(self, text):
+        from messaging.ai.pipeline import _call_time_wanted
+        msg = Message.objects.create(conversation=self.conv, organization=self.org, direction="inbound", body=text,
+                                     sender_type=Message.SenderType.CUSTOMER, status="received")
+        return _call_time_wanted(self.conv, msg, self.flag)
+
+    def test_thanks_after_the_call_books_nothing(self):
+        for text in ("perfect", "thanks!", "ok great"):
+            self.assertFalse(self.wanted(text), text)
+
+    def test_asking_again_still_books(self):
+        self.assertTrue(self.wanted("sorry I missed it, can you call me back?"))
+        self.assertTrue(self.wanted("tomorrow at 3pm works"))
+
+    def test_without_a_recent_call_it_works_as_before(self):
+        self.call.answered_at = timezone.now() - timedelta(hours=20)
+        self.call.save(update_fields=["answered_at"])
+        self.assertTrue(self.wanted("perfect"))
+
+    def test_thanking_for_the_call_isnt_a_new_request(self):
+        for text in ("thanks for the call!", "great call, thank you", "you just called me", "nice talking to you",
+                     "got your call, thanks"):
+            self.assertFalse(self.wanted(text), text)
+        for text in ("sorry I missed your call", "thanks! can you call me again tomorrow?", "please call me"):
+            self.assertTrue(self.wanted(text), text)

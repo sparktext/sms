@@ -115,6 +115,23 @@ def send_message(
         provider_name = "twilio"
         status_callback = f"{public_base}/webhooks/twilio/status/" if public_base else None
 
+    # Someone replied to the lead: no more "waiting for your reply" reminders (messaging/reply_watch.py)
+    if sender_type == Message.SenderType.HUMAN:
+        try:
+            from .reply_watch import on_agent_reply
+            on_agent_reply(conversation)
+        except Exception as exc:
+            logger.warning("Reply reminders not cleared for conversation %s: %s", conversation.id, exc)
+
+    # The chat gets its assistant name from the first text that shows the lead one (a campaign text without a name
+    # leaves it nameless); texts and Gemma's replies keep it
+    if sender_type in (Message.SenderType.CAMPAIGN, Message.SenderType.AI):
+        try:
+            from .persona import remember_assistant_name
+            remember_assistant_name(conversation, body, sender_type)
+        except Exception as exc:                          # never block a text over the name
+            logger.warning("Assistant name not saved for conversation %s: %s", conversation.id, exc)
+
     # Step 1: Create and commit the queued message row first
     with transaction.atomic():
         message = Message.objects.create(

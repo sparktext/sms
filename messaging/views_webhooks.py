@@ -298,6 +298,14 @@ def _handle_inbound_sms(
     except Exception as exc:
         logger.warning("Failed to broadcast inbound message %s: %s", message.id, exc)
 
+    # A chat an agent took over: during working hours their 5-minute reply clock starts (messaging/reply_watch.py)
+    try:
+        if classify_keyword(body) not in ("STOP", "START", "HELP"):
+            from .reply_watch import on_lead_reply
+            on_lead_reply(conversation, message)
+    except Exception as exc:
+        logger.warning("Reply clock not started for conversation %s: %s", conversation.id, exc)
+
     # Compliance keyword classification (outside message transaction)
     try:
         keyword = classify_keyword(body)
@@ -343,6 +351,10 @@ def _handle_inbound_sms(
         config = getattr(org, "ai_config", None) or AIAssistantConfig.objects.filter(organization=org).first()
         keyword = classify_keyword(body)
         effective_mode = conversation.get_effective_ai_mode(config)
+        if effective_mode == AIAssistantConfig.Mode.OFF and config is not None:
+            from .reply_watch import gemma_covers
+            if gemma_covers(conversation, message.created_at):     # taken over, but after hours: Gemma answers
+                effective_mode = config.mode
 
         # Skip AI only if message is an echo of a recent outbound campaign broadcast
         ten_mins_ago = timezone.now() - timedelta(minutes=10)

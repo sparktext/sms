@@ -130,6 +130,14 @@ class Conversation(models.Model):
         default=AIMode.DEFAULT,
         help_text=_("Per-conversation AI mode override"),
     )
+    # The assistant name this lead was first texted as: used for the whole chat (texts and Gemma's replies)
+    assistant_name = models.CharField(max_length=40, blank=True, default="", db_default="")
+    # A lead's text waiting for the agent who took the chat over (messaging/reply_watch.py): reminders at 5, 7 and
+    # 9 minutes, then owner/admins at 11; cleared when someone replies
+    awaiting_reply_since = models.DateTimeField(null=True, blank=True)
+    reply_reminders_sent = models.PositiveSmallIntegerField(default=0, db_default=0)
+    reply_last_reminder_at = models.DateTimeField(null=True, blank=True)
+    reply_escalated_at = models.DateTimeField(null=True, blank=True)
     last_campaign = models.ForeignKey(
         "campaigns.Campaign",
         on_delete=models.SET_NULL,
@@ -307,6 +315,14 @@ class AIAssistantConfig(models.Model):
         default=Mode.OFF,
     )
     business_name = models.CharField(max_length=120, blank=True, default="")
+    # The assistant's name ({{ assistant_name }} in texts, and how Gemma introduces itself), by the lead's gender:
+    # from the lead data, else a guess from the first name; unknown -> assistant_name. A chat keeps its first name.
+    assistant_name = models.CharField(max_length=40, blank=True, default="Emma", db_default="Emma",
+                                      help_text=_("Name when the lead's gender isn't known"))
+    assistant_name_male_leads = models.CharField(max_length=40, blank=True, default="", db_default="",
+                                                 help_text=_("Name used with male leads (empty: the name above)"))
+    assistant_name_female_leads = models.CharField(max_length=40, blank=True, default="", db_default="",
+                                                   help_text=_("Name used with female leads (empty: the name above)"))
     business_description = models.TextField(blank=True, default="")
     knowledge = models.TextField(
         blank=True,
