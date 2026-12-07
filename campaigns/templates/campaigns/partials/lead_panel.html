@@ -1,0 +1,90 @@
+{% load tz %}
+{# A campaign lead's full information, shown in the side panel of the campaign page. #}
+<div class="p-4 border-b border-gray-100 flex items-start gap-3">
+  <div class="w-11 h-11 rounded-2xl bg-brand-50 text-brand-700 font-bold flex items-center justify-center border border-brand-100 shrink-0">
+    {{ name|default:contact.phone|slice:":1"|upper }}
+  </div>
+  <div class="min-w-0 flex-1">
+    <h3 id="lead-panel-title" class="text-sm font-bold text-gray-900 leading-tight break-words">{{ name|default:contact.phone }}</h3>
+    <div class="text-xs text-gray-500 font-mono mt-0.5">{{ contact.phone }}</div>
+    {% if contact.email %}<div class="text-xs text-gray-500 break-all">{{ contact.email }}</div>{% endif %}
+    <div class="flex flex-wrap gap-1.5 mt-2">
+      {% if stage %}<span class="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200">{{ stage }}</span>{% endif %}
+      {% if contact.sms_status == "opted_out" %}
+      <span class="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-rose-50 text-rose-700 border border-rose-200">Opted out</span>
+      {% elif contact.sms_status == "opted_in" %}
+      <span class="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">Opted in</span>
+      {% else %}
+      <span class="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-gray-100 text-gray-600">No consent</span>
+      {% endif %}
+      {% for chip in dossier.chips %}
+      <span class="px-2 py-0.5 rounded-full text-[10px] font-semibold {% if chip.kind == 'vertical' %}bg-brand-50 text-brand-700{% elif chip.kind == 'request' %}bg-amber-50 text-amber-700{% else %}bg-gray-100 text-gray-600{% endif %}" title="{{ chip.label }}">{{ chip.value }}</span>
+      {% endfor %}
+    </div>
+  </div>
+  <button type="button" data-lead-panel-close class="p-1.5 text-gray-400 hover:text-gray-700 hover:bg-gray-100 rounded-lg cursor-pointer" aria-label="Close">
+    <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/></svg>
+  </button>
+</div>
+
+<div class="p-4 space-y-4">
+  <div class="flex gap-2">
+    {% if conversation_id %}
+    <a href="{% url 'messaging:conversation_detail' conversation_id %}" class="flex-1 text-center px-3 py-2 text-xs font-semibold text-white bg-brand-600 hover:bg-brand-700 rounded-xl">Open chat</a>
+    {% endif %}
+    <a href="{% url 'contacts:detail' contact.id %}" class="flex-1 text-center px-3 py-2 text-xs font-semibold text-gray-700 bg-white hover:bg-gray-50 border border-gray-200 rounded-xl">Open lead page</a>
+  </div>
+
+  <!-- Texts from this campaign (and its follow-up days) -->
+  <section>
+    <h4 class="text-[10px] font-bold uppercase tracking-wider text-gray-400 mb-2">Texts from this campaign</h4>
+    <ol class="space-y-2">
+      {% for h in history %}
+      <li class="p-2.5 rounded-xl border {% if h.id == recip.id %}border-brand-200 bg-brand-50/40{% else %}border-gray-100{% endif %}">
+        <div class="flex items-center justify-between gap-2 text-[11px]">
+          <span class="font-semibold text-gray-900">{% if h.campaign.is_continuous %}{{ h.campaign.name }}{% elif h.campaign.followup_day %}Day {{ h.campaign.followup_day }}{% else %}Day 0 · first text{% endif %}</span>
+          <span class="{% if h.status == 'failed' %}text-rose-700{% elif h.status == 'skipped' %}text-amber-700{% elif h.status == 'delivered' %}text-emerald-700{% else %}text-gray-500{% endif %} font-semibold">{{ h.get_status_display }}</span>
+        </div>
+        {% if h.sent_at %}<div class="text-[10px] text-gray-400 mt-0.5">{{ h.sent_at|timezone:workspace_tz|date:"M d, h:i A" }}</div>
+        {% elif h.send_after and h.status == 'pending' %}<div class="text-[10px] text-gray-400 mt-0.5">Goes out {{ h.send_after|timezone:workspace_tz|date:"M d, h:i A" }}</div>{% endif %}
+        {% if h.skip_reason %}<div class="text-[10px] text-amber-700 mt-0.5">{{ h.skip_reason }}</div>{% endif %}
+        {% if h.status == 'failed' %}<div class="text-[10px] text-rose-700 mt-0.5">{{ h.failure_reason.0 }}</div>{% endif %}
+        {% if h.personalized_body %}<p class="text-[11px] text-gray-600 mt-1 leading-snug">{{ h.personalized_body }}</p>{% endif %}
+      </li>
+      {% endfor %}
+    </ol>
+  </section>
+
+  <!-- Imported lead details (CRM / lead form) -->
+  {% for section in dossier.sections %}
+  <section>
+    <h4 class="text-[10px] font-bold uppercase tracking-wider text-gray-400 mb-2">{{ section.icon }} {{ section.title }}</h4>
+    <div class="space-y-2">
+      {% for card in section.cards %}{% include "contacts/partials/lead_card.html" with card=card %}{% endfor %}
+      {% for group in section.groups %}
+        {% for card in group.cards %}{% include "contacts/partials/lead_card.html" with card=card %}{% endfor %}
+        {% if group.truncated %}<div class="text-[10px] text-gray-400">More on the lead page</div>{% endif %}
+      {% endfor %}
+    </div>
+  </section>
+  {% endfor %}
+
+  {% if own_fields %}
+  <section>
+    <h4 class="text-[10px] font-bold uppercase tracking-wider text-gray-400 mb-2">Lead fields</h4>
+    <div class="p-3 rounded-xl border border-gray-200 bg-white space-y-1.5 text-xs">
+      {% for label, val in own_fields %}
+      <div class="flex items-start justify-between gap-3">
+        <span class="text-gray-500 text-[11px] shrink-0 max-w-[45%]">{{ label }}</span>
+        <span class="font-semibold text-gray-900 text-right break-words min-w-0">{{ val }}</span>
+      </div>
+      {% endfor %}
+    </div>
+  </section>
+  {% endif %}
+
+  {% if not dossier and not own_fields %}
+  <p class="text-xs text-gray-400 italic">No other details on file for this lead.</p>
+  {% endif %}
+  <div class="text-[10px] text-gray-400">Source: {{ contact.source }} · added {{ contact.created_at|timezone:workspace_tz|date:"M d, Y" }}</div>
+</div>

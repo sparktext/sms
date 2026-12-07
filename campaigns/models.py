@@ -114,6 +114,17 @@ class Campaign(models.Model):
     skipped_count = models.PositiveIntegerField(default=0)
     opt_out_count = models.PositiveIntegerField(default=0)
 
+    # Follow-ups (Relaunch): the first campaign keeps the plan (CampaignFollowUp rows) and the send hour; each
+    # follow-up day that goes out is its own campaign with parent = the first one and followup_day = its day
+    parent = models.ForeignKey("self", on_delete=models.CASCADE, null=True, blank=True, related_name="followup_runs")
+    followup_day = models.PositiveSmallIntegerField(null=True, blank=True)
+    followup_hour = models.PositiveSmallIntegerField(
+        null=True, blank=True, help_text=_("Follow-ups go out in this hour (8 = 8-9 AM ... 17 = 5-6 PM)"))
+    followup_zone = models.CharField(
+        max_length=40, blank=True, default="", help_text=_("Blank: each lead's own time zone"))
+    followups_launched_at = models.DateTimeField(null=True, blank=True)
+    followups_stopped_at = models.DateTimeField(null=True, blank=True)
+
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -203,6 +214,10 @@ class CampaignRecipient(models.Model):
     sent_at = models.DateTimeField(null=True, blank=True)
     # When a batch claimed it for sending: a claim that never sent (crashed run) is released after a while
     queued_at = models.DateTimeField(null=True, blank=True)
+    # Follow-ups: not before this moment (the lead's send hour, spread over its first 10 minutes); a text still
+    # waiting after send_before moves to the same hour the next day
+    send_after = models.DateTimeField(null=True, blank=True)
+    send_before = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
@@ -226,6 +241,27 @@ class CampaignRecipient(models.Model):
 
     def __str__(self):
         return f"Recipient {self.contact.phone} for Campaign #{self.campaign_id} ({self.status})"
+
+
+class CampaignFollowUp(models.Model):
+    """One follow-up day of a campaign's Relaunch plan: on `day` days after the first text, leads that are still
+    silent (no reply, no opt-out, no stage that means a person took over) get `message_template`."""
+    campaign = models.ForeignKey(Campaign, on_delete=models.CASCADE, related_name="followups")
+    position = models.PositiveSmallIntegerField()
+    day = models.PositiveSmallIntegerField()
+    enabled = models.BooleanField(default=True)
+    message_template = models.TextField(blank=True, default="")
+    run = models.OneToOneField(Campaign, on_delete=models.SET_NULL, null=True, blank=True, related_name="followup_of")
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["position"]
+        constraints = [
+            models.UniqueConstraint(fields=["campaign", "position"], name="unique_followup_position"),
+        ]
+
+    def __str__(self):
+        return f"Day {self.day} follow-up of campaign #{self.campaign_id}"
 
 
 class TemplateCategory(models.Model):

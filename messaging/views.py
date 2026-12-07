@@ -389,6 +389,9 @@ def dashboard(request):
         "stats": stats,
         "recent_conversations": recent_conversations,
     }
+    if org and request.user.is_owner:          # owners: what campaigns cost (Twilio prices)
+        from .billing import dashboard_costs
+        context["costs"] = dashboard_costs(org)
     if is_agent:
         context.update(_get_agent_dashboard_data(request.user, org))
     else:

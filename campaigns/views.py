@@ -52,7 +52,8 @@ def campaign_list(request):
     status_filter = request.GET.get("status", "").strip().lower()
     q = request.GET.get("q", "").strip()
 
-    campaigns_qs = Campaign.objects.filter(organization=org).select_related(
+    # Follow-up days (Relaunch) are listed on their first campaign's page, not here
+    campaigns_qs = Campaign.objects.filter(organization=org, parent__isnull=True).select_related(
         "phone_number", "created_by"
     ).prefetch_related("lists")
 
@@ -492,8 +493,75 @@ def campaign_detail(request, campaign_id):
         "q": q,
         "statuses": CampaignRecipient.Status.choices,
         "failure_breakdown": _failure_breakdown(campaign) if status_filter == CampaignRecipient.Status.FAILED else [],
+        **_followup_context(campaign),
     }
     return render(request, "campaigns/campaign_detail.html", context)
+
+
+def _followup_context(campaign) -> dict:
+    """Relaunch: the button on a completed first send, its follow-up days, or (on a follow-up day) its first one."""
+    from . import followups as fu
+    if campaign.parent_id:
+        return {"followup_parent": campaign.parent}
+    launched = bool(campaign.followups_launched_at)
+    if not (fu.can_relaunch(campaign) or launched):
+        return {}
+    plan = fu.schedule_summary(campaign) if launched else []
+    return {"can_relaunch": True, "followups_running": launched and not campaign.followups_stopped_at,
+            "followups_stopped": bool(campaign.followups_stopped_at), "followup_plan": plan,
+            "followup_when": _followup_when(campaign)}
+
+
+def _followup_when(campaign) -> str:
+    from . import followups as fu
+    from .views_followups import _hour_label
+    if not campaign.followup_hour:
+        return ""
+    zone = dict(fu.ZONES).get(campaign.followup_zone, campaign.followup_zone)
+    return f"{_hour_label(campaign.followup_hour)}, {zone.replace(' (recommended)', '')}"
+
+
+@login_required
+@never_cache
+@manager_required
+def campaign_lead_panel(request, campaign_id, contact_id):
+    """The side panel on a campaign page: everything known about one of its leads (imported details, stage, what
+    this campaign sent them and how it went)."""
+    from contacts.lead_dossier import PAYLOAD_FIELD_KEYS, extract_contact_lead_details, label_for
+    from contacts.utils import proper_name
+    org = request.user.organization
+    if not org:
+        raise PermissionDenied("User is not associated with an organization.")
+    campaign = get_object_or_404(Campaign, id=campaign_id, organization=org)
+    recip = get_object_or_404(CampaignRecipient.objects.select_related("contact", "message"),
+                              campaign=campaign, contact_id=contact_id)
+    contact = recip.contact
+    fields = contact.custom_fields if isinstance(contact.custom_fields, dict) else {}
+    dossier = extract_contact_lead_details(contact)
+    # The lead's own columns (CSV / CRM fields), besides the imported lead form shown as cards
+    own = []
+    for key, value in fields.items():
+        if key in PAYLOAD_FIELD_KEYS or key == "stage" or isinstance(value, (dict, list)):
+            continue
+        text = str(value if value is not None else "").strip()
+        if text and not text.startswith(("{", "[")):
+            own.append((label_for(key), text))
+    # This lead across the campaign and its follow-up days
+    root = campaign.parent or campaign
+    history = list(CampaignRecipient.objects.filter(
+        contact=contact, campaign__in=[root.id, *root.followup_runs.values_list("id", flat=True)])
+        .select_related("campaign").order_by("campaign__created_at"))
+    return render(request, "campaigns/partials/lead_panel.html", {
+        "contact": contact,
+        "name": " ".join(p for p in (proper_name(contact.first_name), proper_name(contact.last_name)) if p),
+        "stage": str(fields.get("stage") or ""),
+        "recip": recip,
+        "dossier": dossier,
+        "own_fields": own,
+        "history": history,
+        "conversation_id": recip.message.conversation_id if recip.message_id else None,
+        "workspace_tz": str(_workspace_zone(org)),
+    })
 
 
 def _failure_breakdown(campaign):
@@ -1032,7 +1100,10 @@ def preview_message(request):
     if org is None or lead is None:
         return JsonResponse({"status": "error", "message": "No such lead."}, status=404)
     text = (request.POST.get("text") or "")[:1600]
-    return JsonResponse({"status": "success", "text": render_campaign_message(text, lead, org) if text.strip() else ""})
+    opt_out = request.POST.get("opt_out") != "0"            # inbox quick replies: no campaign STOP line
+    return JsonResponse({"status": "success",
+                         "text": render_campaign_message(text, lead, org, auto_append_opt_out=opt_out)
+                         if text.strip() else ""})
 
 
 # =========================================================================

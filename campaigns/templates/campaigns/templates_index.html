@@ -1,4 +1,5 @@
 {% extends "messaging/base_app.html" %}
+{% load merge_tag_tags %}
 
 {% block title %}SMS Templates · Campaigns · SparkText{% endblock %}
 {% block global_breadcrumb %}
@@ -64,7 +65,7 @@
     >
       {% if cat.code == 'marketing' %}📢 {% elif cat.code == 'quick_reply' %}⚡ {% elif cat.code == 'follow_up' %}🎯 {% elif cat.code == 'transactional' %}🔔 {% else %}🏷️ {% endif %}{{ cat.label }} ({{ cat.count }})
     </a>
-    
+
   </div>
   {% endfor %}
 
@@ -258,7 +259,7 @@
 
   <div class="flex min-h-full items-center justify-center p-4 text-center sm:p-0">
     <div class="relative transform overflow-hidden rounded-2xl bg-white text-left shadow-2xl transition-all sm:my-8 sm:w-full sm:max-w-3xl border border-gray-100">
-      
+
       <!-- Modal Header -->
       <div class="px-6 py-5 border-b border-gray-100 flex items-center justify-between">
         <div>
@@ -361,60 +362,7 @@
               </div>
 
               <!-- Quick Tag Insert Chips -->
-              <div class="flex flex-wrap gap-1 mb-2">
-                <button
-                  type="button"
-                  onclick="insertTmplTag('first_name')"
-                  class="px-2 py-0.5 text-[10px] font-semibold bg-gray-100 hover:bg-brand-50 hover:text-brand-700 text-gray-700 rounded-md transition cursor-pointer border border-gray-200"
-                >
-                  + First Name
-                </button>
-                <button
-                  type="button"
-                  onclick="insertTmplTag('last_name')"
-                  class="px-2 py-0.5 text-[10px] font-semibold bg-gray-100 hover:bg-brand-50 hover:text-brand-700 text-gray-700 rounded-md transition cursor-pointer border border-gray-200"
-                >
-                  + Last Name
-                </button>
-                <button
-                  type="button"
-                  onclick="insertTmplTag('business_name')"
-                  class="px-2 py-0.5 text-[10px] font-semibold bg-gray-100 hover:bg-brand-50 hover:text-brand-700 text-gray-700 rounded-md transition cursor-pointer border border-gray-200"
-                >
-                  + Business Name
-                </button>
-                <button
-                  type="button"
-                  onclick="insertTmplTag('phone')"
-                  class="px-2 py-0.5 text-[10px] font-semibold bg-gray-100 hover:bg-brand-50 hover:text-brand-700 text-gray-700 rounded-md transition cursor-pointer border border-gray-200"
-                >
-                  + Phone
-                </button>
-                <button
-                  type="button"
-                  onclick="insertTmplTag('assistant_name')"
-                  title="Who's texting: the assistant name for the lead's gender (AI Assistant settings)"
-                  class="px-2 py-0.5 text-[10px] font-semibold bg-gray-100 hover:bg-brand-50 hover:text-brand-700 text-gray-700 rounded-md transition cursor-pointer border border-gray-200"
-                >
-                  + Assistant name
-                </button>
-                <button
-                  type="button"
-                  onclick="insertTmplTag('vehicle')"
-                  title="The lead's car, e.g. Honda Civic (or 'your vehicle' if none is on file)"
-                  class="px-2 py-0.5 text-[10px] font-semibold bg-gray-100 hover:bg-brand-50 hover:text-brand-700 text-gray-700 rounded-md transition cursor-pointer border border-gray-200"
-                >
-                  + Vehicle
-                </button>
-                <button
-                  type="button"
-                  onclick="insertTmplTag('vehicles')"
-                  title="All the lead's cars, e.g. Honda, Toyota and Ford"
-                  class="px-2 py-0.5 text-[10px] font-semibold bg-gray-100 hover:bg-brand-50 hover:text-brand-700 text-gray-700 rounded-md transition cursor-pointer border border-gray-200"
-                >
-                  + All vehicles
-                </button>
-              </div>
+              <div class="mb-2">{% merge_tag_buttons "tmpl_body" %}</div>
 
               <textarea
                 id="tmpl_body"
@@ -440,7 +388,7 @@
           <!-- Right Column: Interactive Phone Mockup -->
           <div class="lg:col-span-5 flex flex-col items-center justify-center bg-slate-50 border border-slate-200/80 rounded-2xl p-4">
             <span class="text-[11px] font-bold text-slate-500 uppercase tracking-wider mb-2">Live Mobile Preview</span>
-            
+
             <!-- Phone shell -->
             <div class="w-full max-w-[240px] bg-white rounded-3xl shadow-lg border border-slate-300 overflow-hidden flex flex-col">
               <!-- Phone notch header -->
@@ -449,7 +397,7 @@
                 <div class="w-12 h-2.5 bg-slate-900 rounded-full mx-auto"></div>
                 <span>5G 100%</span>
               </div>
-              
+
               <!-- Sender info -->
               <div class="bg-slate-100 border-b border-slate-200 px-3 py-1.5 text-center">
                 <div class="w-6 h-6 rounded-full bg-slate-300 text-slate-600 font-bold text-[10px] flex items-center justify-center mx-auto mb-0.5">
@@ -1115,9 +1063,7 @@
         .replace(/\{\{\s*last_name\s*\}\}/g, 'Morgan')
         .replace(/\{\{\s*business_name\s*\}\}/g, '{{ org.name }}')
         .replace(/\{\{\s*phone\s*\}\}/g, '+1 (650) 555-0199')
-        .replace(/\{\{\s*assistant_name\s*\}\}/g, '{{ org.ai_config.assistant_name|default:"Emma"|escapejs }}')
-        .replace(/\{\{\s*vehicles\s*\}\}/g, 'Honda, Toyota and Ford')
-        .replace(/\{\{\s*vehicle\s*\}\}/g, 'Honda Civic')
+        .replace(/\{\{\s*(\w+)\s*\}\}/g, (m, k) => (window.MERGE_TAG_SAMPLES || {})[k.toLowerCase()] ?? m)
         // a tag with no sample disappears, as it does when sent (no raw tag text, no gaps)
         .replace(/\{\{\s*[\w.\-]+\s*\}\}/g, '')
         .replace(/[ \t]{2,}/g, ' ').replace(/[ \t]+([,.!?;:])/g, '$1').trim();
@@ -1167,4 +1113,3 @@
   }
 </script>
 {% endblock %}
-

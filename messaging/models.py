@@ -263,6 +263,10 @@ class Message(models.Model):
         default="",
     )
     num_segments = models.PositiveSmallIntegerField(null=True, blank=True)
+    # What Twilio charged for this text (its "price", stored positive, USD), read back from Twilio after it's sent
+    price = models.DecimalField(max_digits=10, decimal_places=5, null=True, blank=True)
+    price_unit = models.CharField(max_length=3, blank=True, default="")
+    price_checked_at = models.DateTimeField(null=True, blank=True)
     # AI translations for team members who don't speak the lead's language: {"en": "...", "es": "..."}
     translations = models.JSONField(default=dict, blank=True)
     is_ai_assisted = models.BooleanField(
@@ -479,3 +483,36 @@ class AIReply(models.Model):
 
     def __str__(self):
         return f"AIReply #{self.id} [{self.status}] conv={self.conversation_id}"
+
+
+class TwilioDailyUsage(models.Model):
+    """What the Twilio account was charged on one day (UTC, Twilio's billing day) in one category, from Twilio's
+    daily Usage Records. Account-wide: brands are told apart in messaging/billing.py."""
+    day = models.DateField()
+    category = models.CharField(max_length=80)
+    price = models.DecimalField(max_digits=12, decimal_places=5, default=0)
+    count = models.DecimalField(max_digits=14, decimal_places=2, default=0)
+    fetched_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["day", "category"], name="unique_twilio_daily_usage")]
+        indexes = [models.Index(fields=["category", "day"], name="idx_twilio_usage_cat_day")]
+
+    def __str__(self):
+        return f"{self.day} {self.category} ${self.price}"
+
+
+class TwilioAccountInfo(models.Model):
+    """The Twilio account's A2P 10DLC brands and campaigns (with their dates and phone numbers) and how many phone
+    numbers it has, as last read from Twilio. One row."""
+    a2p = models.JSONField(default=dict, blank=True)
+    number_count = models.PositiveIntegerField(default=0)
+    fetched_at = models.DateTimeField(null=True, blank=True)
+    error = models.CharField(max_length=300, blank=True, default="")
+
+    @classmethod
+    def current(cls) -> TwilioAccountInfo:
+        return cls.objects.order_by("id").first() or cls.objects.create()
+
+    def __str__(self):
+        return f"Twilio account info @ {self.fetched_at}"
