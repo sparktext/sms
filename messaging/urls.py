@@ -1,12 +1,14 @@
 from django.urls import path
 
-from . import views, views_webhooks
+from . import views, views_billing, views_webhooks
 
 app_name = "messaging"
 
 urlpatterns = [
     # Dashboard & Inbox
     path("dashboard/", views.dashboard, name="dashboard"),
+    path("billing/", views_billing.billing_page, name="billing"),
+    path("billing/refresh/", views_billing.billing_refresh, name="billing_refresh"),
     path("search/quick/", views.global_quick_search, name="global_quick_search"),
     path("ai-assistant/", views.ai_assistant_settings, name="ai_assistant_settings"),
     path("ai-assistant/ping/", views.ai_assistant_ping, name="ai_assistant_ping"),

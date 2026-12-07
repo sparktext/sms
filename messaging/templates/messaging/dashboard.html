@@ -3,7 +3,7 @@
 {% block title %}Dashboard · SparkText{% endblock %}
 {% block header_title %}Welcome, {{ request.user.first_name|default:request.user.email }}{% endblock %}
 {% block header_subtitle %}
-  
+
 {% endblock %}
 
 {% block header_actions %}
@@ -247,6 +247,28 @@
       </a>
     {% endif %}
   </section>
+
+  {% if costs %}
+  <!-- Owner: what campaigns cost (Twilio prices); both open the campaign costs on the Billing page -->
+  <section class="grid grid-cols-2 gap-3 sm:gap-4" aria-label="Campaign costs" data-live="costs">
+    <a href="{% url 'messaging:billing' %}#campaigns" class="bg-white border border-gray-200/90 hover:border-brand-300 hover:shadow-xs rounded-2xl p-4 sm:p-5 transition group block shadow-2xs">
+      <div class="flex items-center justify-between gap-2">
+        <p class="text-xs font-semibold uppercase tracking-wider text-gray-500">Total cost</p>
+        <span class="text-gray-300 group-hover:text-brand-600 text-sm font-bold">$</span>
+      </div>
+      <p class="text-2xl sm:text-3xl font-extrabold text-gray-950 mt-2" id="kpi-total-cost">${{ costs.total|floatformat:2 }}</p>
+      <p class="text-[11px] text-gray-500 mt-1 truncate">Texts to leads, all campaigns · {{ costs.texts }} text{{ costs.texts|pluralize }}{% if costs.pending %} · {{ costs.pending }} pricing{% endif %}</p>
+    </a>
+    <a href="{% url 'messaging:billing' %}#campaigns" class="bg-white border border-gray-200/90 hover:border-brand-300 hover:shadow-xs rounded-2xl p-4 sm:p-5 transition group block shadow-2xs">
+      <div class="flex items-center justify-between gap-2">
+        <p class="text-xs font-semibold uppercase tracking-wider text-gray-500">Cost per lead</p>
+        <span class="text-gray-300 group-hover:text-brand-600 text-sm font-bold">$</span>
+      </div>
+      <p class="text-2xl sm:text-3xl font-extrabold text-gray-950 mt-2" id="kpi-cost-per-lead">${{ costs.per_lead|floatformat:3 }}</p>
+      <p class="text-[11px] text-gray-500 mt-1 truncate">All campaigns combined · {{ costs.leads }} lead{{ costs.leads|pluralize }} texted</p>
+    </a>
+  </section>
+  {% endif %}
 
   <!-- ============================================================ -->
   <!-- MAIN SECTION: phone 1 column · laptop queue + side column ·    -->
