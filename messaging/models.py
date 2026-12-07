@@ -469,18 +469,34 @@ class AIReply(models.Model):
         return f"AIReply #{self.id} [{self.status}] conv={self.conversation_id}"
 
 
-class TwilioUsage(models.Model):
-    """What the Twilio account was charged, by category (texts, carrier fees, phone numbers, A2P registration...), for
-    one period, as last read from Twilio's Usage Records API. Account-wide: every brand on this Twilio account."""
-    class Period(models.TextChoices):
-        THIS_MONTH = "this_month", _("This month")
-        LAST_MONTH = "last_month", _("Last month")
-        ALL_TIME = "all_time", _("All time")
+class TwilioDailyUsage(models.Model):
+    """What the Twilio account was charged on one day (UTC, Twilio's billing day) in one category, from Twilio's
+    daily Usage Records. Account-wide: brands are told apart in messaging/billing.py."""
+    day = models.DateField()
+    category = models.CharField(max_length=80)
+    price = models.DecimalField(max_digits=12, decimal_places=5, default=0)
+    count = models.DecimalField(max_digits=14, decimal_places=2, default=0)
+    fetched_at = models.DateTimeField(auto_now=True)
 
-    period = models.CharField(max_length=20, choices=Period.choices, unique=True)
-    records = models.JSONField(default=list, blank=True)
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["day", "category"], name="unique_twilio_daily_usage")]
+        indexes = [models.Index(fields=["category", "day"], name="idx_twilio_usage_cat_day")]
+
+    def __str__(self):
+        return f"{self.day} {self.category} ${self.price}"
+
+
+class TwilioAccountInfo(models.Model):
+    """The Twilio account's A2P 10DLC brands and campaigns (with their dates and phone numbers) and how many phone
+    numbers it has, as last read from Twilio. One row."""
+    a2p = models.JSONField(default=dict, blank=True)
+    number_count = models.PositiveIntegerField(default=0)
     fetched_at = models.DateTimeField(null=True, blank=True)
     error = models.CharField(max_length=300, blank=True, default="")
 
+    @classmethod
+    def current(cls) -> TwilioAccountInfo:
+        return cls.objects.order_by("id").first() or cls.objects.create()
+
     def __str__(self):
-        return f"Twilio usage ({self.period}) @ {self.fetched_at}"
+        return f"Twilio account info @ {self.fetched_at}"
