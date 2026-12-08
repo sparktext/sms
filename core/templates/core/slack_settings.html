@@ -94,9 +94,12 @@
         {% endif %}
         <div>
           <label for="slack-url" class="block font-bold text-gray-700 mb-1">{% if connected %}Replace the webhook URL{% else %}Webhook URL{% endif %}</label>
+          <div class="relative">
           <input id="slack-url" type="password" name="slack_webhook_url" autocomplete="off" spellcheck="false"
                  placeholder="https://hooks.slack.com/services/…" {% if not is_admin %}disabled{% endif %}
-                 class="w-full px-3 py-2 text-xs font-mono border border-gray-200 rounded-xl bg-white text-gray-900 placeholder:text-gray-400 focus:outline-none focus:ring-2 focus:ring-brand-500/20 focus:border-brand-500 disabled:bg-gray-50">
+                 class="w-full px-3 py-2 pr-14 text-xs font-mono border border-gray-200 rounded-xl bg-white text-gray-900 placeholder:text-gray-400 focus:outline-none focus:ring-2 focus:ring-brand-500/20 focus:border-brand-500 disabled:bg-gray-50">
+          {% if is_admin %}<button type="button" onclick="const u=document.getElementById('slack-url'); u.type = u.type==='password' ? 'text' : 'password'; this.textContent = u.type==='password' ? 'Show' : 'Hide';" class="absolute right-2 top-1/2 -translate-y-1/2 text-[10px] font-semibold text-gray-500 hover:text-gray-800 px-1.5 cursor-pointer">Show</button>{% endif %}
+          </div>
           <p class="text-[11px] text-gray-500 mt-1">It's kept secret: after saving, only its last characters are shown.{% if connected %} Leave this empty to keep the current one.{% endif %}</p>
         </div>
       </div>

@@ -201,3 +201,25 @@ def send_team_invite_email(invite, invite_url: str) -> None:
             logger.warning("Could not send team invite email: %s", exc)
 
     threading.Thread(target=_dispatch, daemon=True).start()
+
+
+def send_rejoin_password_email(user, org_name: str, reset_url: str) -> None:
+    """Removed member rejoining a team but forgot their password: a one-time link to set a new one, sent to the
+    account's own address (the inviter never sees it). Background thread; never raises."""
+    import threading
+
+    def _dispatch():
+        try:
+            _send_email_now(
+                email_type="rejoin_password_reset",
+                to_address=user.email,
+                subject=f"Set a new password to rejoin {org_name} on SparkText",
+                html_template="accounts/emails/rejoin_password_email.html",
+                txt_template="accounts/emails/rejoin_password_email.txt",
+                context={"org_name": org_name, "reset_url": reset_url},
+                user=user,
+            )
+        except Exception as exc:
+            logger.warning("Could not send rejoin password email: %s", exc)
+
+    threading.Thread(target=_dispatch, daemon=True).start()

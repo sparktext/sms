@@ -4,6 +4,7 @@ from zoneinfo import ZoneInfo
 from django.contrib import messages
 from django.contrib.auth import login
 from django.contrib.auth.decorators import login_required
+from django.core.cache import cache
 from django.db import transaction
 from django.db.models import Count
 from django.http import JsonResponse
@@ -461,6 +462,32 @@ def _render_accept(request, invite, **extra):
     return render(request, "core/accept_invite.html", context)
 
 
+def _mark_invitee_ready(user, full_name: str = "") -> None:
+    """The invite link was emailed to this address, so opening it proves they own it: mark the email
+    verified (else allauth's mandatory verification stops them at the next login) and skip the new-workspace
+    onboarding (they joined an existing workspace)."""
+    from allauth.account.models import EmailAddress
+
+    from core.models import UserProfile
+
+    now = timezone.now()
+    address = EmailAddress.objects.filter(user=user, email__iexact=user.email).first()
+    if address is None:
+        EmailAddress.objects.create(user=user, email=user.email, verified=True,
+                                    primary=not EmailAddress.objects.filter(user=user, primary=True).exists())
+    elif not address.verified:
+        address.verified = True
+        address.save(update_fields=["verified"])
+    if not user.email_verified_at:
+        user.email_verified_at = now
+        user.save(update_fields=["email_verified_at"])
+    profile, _ = UserProfile.objects.get_or_create(user=user)
+    if not profile.onboarding_completed_at:
+        profile.onboarding_completed_at = now
+        profile.full_name = profile.full_name or full_name
+        profile.save(update_fields=["onboarding_completed_at", "full_name"])
+
+
 @require_http_methods(["GET", "POST"])
 def accept_invite(request, token):
     invite = get_object_or_404(OrganizationInvite, token=token)
@@ -477,7 +504,11 @@ def accept_invite(request, token):
     # (the inviter can see and copy the link). Existing users accept by logging in as themselves.
     existing = User.objects.filter(email__iexact=invite.email).first()
     signed_in_as_invitee = request.user.is_authenticated and request.user.email.lower() == invite.email.lower()
-    if existing and not signed_in_as_invitee:
+    # Someone removed from a team (account switched off) can't sign in, so "sign in to accept" was a dead end.
+    # They rejoin right here: with their own password, or, if the account never had one (Google), a new one.
+    rejoining = bool(existing and not existing.is_active and existing.status == "active")   # not suspended
+    rejoin_with_password = rejoining and existing.has_usable_password()
+    if existing and not signed_in_as_invitee and not rejoining:
         login_url = f"{reverse('account_login')}?next={request.path}"
         return _render_accept(request, invite, needs_login=True, login_url=login_url)
     if existing and existing.organization_id and existing.organization_id != invite.organization_id \
@@ -486,19 +517,46 @@ def accept_invite(request, token):
             "This email already belongs to another SparkText workspace. Ask your new team to invite a "
             "different email address."))
 
+    if request.method == "POST" and request.POST.get("action") == "forgot" and rejoin_with_password:
+        # One email a minute per invite; the link goes to the account's own address, never shown here
+        if cache.add(f"invite-rejoin-mail:{invite.id}", 1, 60):
+            from django.contrib.auth.tokens import default_token_generator
+            from django.utils.encoding import force_bytes
+            from django.utils.http import urlsafe_base64_encode
+
+            from accounts.email_service import send_rejoin_password_email
+            reset_url = request.build_absolute_uri(reverse("accept_invite_reset", kwargs={
+                "token": invite.token, "uidb64": urlsafe_base64_encode(force_bytes(existing.pk)),
+                "key": default_token_generator.make_token(existing)}))
+            send_rejoin_password_email(existing, invite.organization.name, reset_url)
+        return _render_accept(request, invite, rejoin_with_password=True, notice=(
+            f"We emailed a link to {invite.email}. Open it to choose a new password, then come back here."))
+
     if request.method == "POST":
         first_name = request.POST.get("first_name", "").strip()
         last_name = request.POST.get("last_name", "").strip()
         password = request.POST.get("password", "").strip()
         confirm_password = request.POST.get("confirm_password", "").strip()
         languages = clean_languages(request.POST.getlist("languages"))
-        form = {"first_name": first_name, "last_name": last_name, "selected_languages": languages}
+        form = {"first_name": first_name, "last_name": last_name, "selected_languages": languages,
+                "existing_account": bool(existing) and not rejoining, "rejoin_with_password": rejoin_with_password}
 
         if not first_name:
             return _render_accept(request, invite, error="Please enter your first name.", **form)
         if not languages:
             return _render_accept(request, invite, error="Choose at least one language you speak.", **form)
-        if not existing:
+        if rejoin_with_password:
+            tries_key = f"invite-rejoin-tries:{invite.id}"
+            if cache.get(tries_key, 0) >= 5:
+                return _render_accept(request, invite, error="Too many wrong passwords. Try again in 15 minutes.",
+                                      **form)
+            if not existing.check_password(request.POST.get("current_password", "")):
+                cache.set(tries_key, cache.get(tries_key, 0) + 1, 15 * 60)
+                return _render_accept(request, invite, error=(
+                    "That's not the password of your SparkText account. Forgot it? Use \"Email me a link\" "
+                    "below the password box."), **form)
+            cache.delete(tries_key)
+        elif not existing or rejoining:
             if not password or len(password) < 8:
                 return _render_accept(request, invite, error="Password must be at least 8 characters.", **form)
             if password != confirm_password:
@@ -515,6 +573,8 @@ def accept_invite(request, token):
                 user.languages = languages
                 user.is_active = True
                 user.terms_accepted_at = timezone.now()
+                if rejoining and not rejoin_with_password:
+                    user.set_password(password)
                 user.save()
             else:
                 user = User.objects.create_user(
@@ -530,6 +590,7 @@ def accept_invite(request, token):
 
             invite.status = OrganizationInvite.Status.ACCEPTED
             invite.save(update_fields=["status"])
+            _mark_invitee_ready(user, f"{first_name} {last_name}".strip())
 
         team_event(request, AccountEvent.EventType.TEAM_INVITE_ACCEPTED, subject=user, org=invite.organization,
                    invite_id=invite.id, role=joined_as, languages=languages, existing_account=bool(existing),
@@ -542,7 +603,47 @@ def accept_invite(request, token):
         messages.success(request, f"Welcome to {invite.organization.name}! You joined as {role_display}.")
         return redirect("messaging:inbox")
 
-    return _render_accept(request, invite, existing_account=bool(existing))
+    notice = "Your new password is saved. Enter it below to rejoin." if request.GET.get("password_reset") else ""
+    return _render_accept(request, invite, existing_account=bool(existing) and not rejoining,
+                          rejoin_with_password=rejoin_with_password, notice=notice)
+
+
+@require_http_methods(["GET", "POST"])
+def accept_invite_reset(request, token, uidb64, key):
+    """The emailed "forgot password" link for someone rejoining a team: choose a new password. Works only for the
+    invited address, only while the invite is valid, and only once (the token dies when the password changes)."""
+    from django.contrib.auth.password_validation import validate_password
+    from django.contrib.auth.tokens import default_token_generator
+    from django.core.exceptions import ValidationError
+    from django.utils.http import urlsafe_base64_decode
+
+    invite = get_object_or_404(OrganizationInvite, token=token)
+    try:
+        user = User.objects.get(pk=urlsafe_base64_decode(uidb64).decode())
+    except (User.DoesNotExist, ValueError, TypeError, OverflowError):
+        user = None
+    usable = (invite.is_valid and user is not None and user.email.lower() == invite.email.lower()
+              and not user.is_active and user.status == "active" and default_token_generator.check_token(user, key))
+    if not usable:
+        return render(request, "core/accept_invite_reset.html", {"invite": invite, "expired": True})
+
+    error = ""
+    if request.method == "POST":
+        password = request.POST.get("password", "")
+        if password != request.POST.get("confirm_password", ""):
+            error = "Passwords do not match."
+        else:
+            try:
+                validate_password(password, user)
+            except ValidationError as exc:
+                error = " ".join(exc.messages)
+        if not error:
+            user.set_password(password)
+            user.password_set_at = timezone.now()
+            user.save(update_fields=["password", "password_set_at"])
+            cache.delete(f"invite-rejoin-tries:{invite.id}")
+            return redirect(f"{reverse('accept_invite', kwargs={'token': invite.token})}?password_reset=1")
+    return render(request, "core/accept_invite_reset.html", {"invite": invite, "error": error})
 
 
 # =========================================================================

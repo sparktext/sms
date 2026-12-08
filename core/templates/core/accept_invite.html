@@ -9,6 +9,9 @@
 {% if error %}
   <div class="alert" role="alert">{{ error }}</div>
 {% endif %}
+{% if notice %}
+  <div class="alert" role="status" style="background:#ecfdf5;border-color:#a7f3d0;color:#065f46;">{{ notice }}</div>
+{% endif %}
 
 {% if needs_login %}
   {# Existing account: accept by signing in as yourself. An invite link never resets a password. #}
@@ -50,7 +53,22 @@
     </div>
   </fieldset>
 
-  {% if not existing_account %}
+  {% if rejoin_with_password %}
+  <div class="alert" role="status" style="background:#eff6ff;border-color:#bfdbfe;color:#1e3a8a;">
+    Welcome back! <strong>{{ invite.email }}</strong> already has a SparkText account. Enter its password to rejoin.
+  </div>
+  <div class="field">
+    <label for="current_password">Your SparkText password *</label>
+    <div class="pw-wrap">
+      <input type="password" id="current_password" name="current_password" required placeholder="••••••••" autocomplete="current-password">
+      {% include "core/partials/pw_toggle.html" with target="current_password" %}
+    </div>
+    <p style="font-size:12px;color:#64748b;margin:6px 0 0;">Forgot it?
+      <button type="submit" name="action" value="forgot" formnovalidate
+              style="background:none;border:0;padding:0;color:#4f46e5;font-weight:600;font-size:12px;cursor:pointer;text-decoration:underline;width:auto;">Email me a link to set a new one</button>
+    </p>
+  </div>
+  {% elif not existing_account %}
   <div class="field">
     <label for="password">Create Password (at least 8 chars) *</label>
     <div class="pw-wrap">
