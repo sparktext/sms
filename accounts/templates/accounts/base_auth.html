@@ -44,6 +44,12 @@
   </script>
 
   <style>
+    /* Colours the page templates use (the login email chip etc.) */
+    :root {
+      --brand: #4f46e5; --brand-50: #eef2ff;
+      --slate-50: #f8fafc; --slate-200: #e2e8f0; --slate-800: #1e293b;
+      --radius-sm: 0.5rem;
+    }
     /* ─────────────────────────────────────────────
        GLOBAL RESET / BASE
     ───────────────────────────────────────────── */
@@ -265,10 +271,18 @@
       transition: color .15s;
     }
     .pw-toggle:hover { color: #475569; }
-    /* eye icon states via data-visible attr */
-    .pw-toggle .eye-off { display: none; }
-    .pw-toggle[data-visible="true"] .eye-on  { display: none; }
-    .pw-toggle[data-visible="true"] .eye-off { display: block; }
+    /* Hidden password: the open eye (.eye-off) = "show". Shown: the slashed eye (.eye-on) = "hide".
+       !important beats the inline style="display:none" the templates put on .eye-on. */
+    .pw-toggle .eye-off { display: block; }
+    .pw-toggle .eye-on  { display: none !important; }
+    .pw-toggle[data-visible="true"] .eye-off { display: none; }
+    .pw-toggle[data-visible="true"] .eye-on  { display: block !important; }
+
+    /* Label with a link on the right (Password … Forgot password?) */
+    .label-row { display: flex; align-items: baseline; justify-content: space-between; margin-bottom: 0.375rem; }
+    .label-row label { margin-bottom: 0; }
+    .link-sm { font-size: 0.75rem; font-weight: 500; color: #4f46e5; text-decoration: none; }
+    .link-sm:hover { color: #4338ca; text-decoration: underline; }
 
     /* ─────────────────────────────────────────────
        PASSWORD STRENGTH BAR
@@ -715,10 +729,19 @@
     function togglePw(inputId, btn) {
       var input = document.getElementById(inputId);
       if (!input) return;
-      var isText = input.type === 'text';
-      input.type = isText ? 'password' : 'text';
-      btn.setAttribute('data-visible', String(!isText));
-      btn.setAttribute('aria-label', isText ? 'Show password' : 'Hide password');
+      var show = input.type === 'password';
+      // A new password and its confirmation show / hide together (you compare them); login stays single
+      var inputs = [input];
+      if (input.form && input.autocomplete === 'new-password') {
+        inputs = Array.prototype.slice.call(input.form.querySelectorAll('input[autocomplete="new-password"]'));
+      }
+      inputs.forEach(function (el) {
+        el.type = show ? 'text' : 'password';
+        var b = el.parentNode.querySelector('.pw-toggle');
+        if (!b) return;
+        b.setAttribute('data-visible', String(show));
+        b.setAttribute('aria-label', show ? 'Hide password' : 'Show password');
+      });
     }
 
     /* ── Anti double-submit + spinner ─────────── */

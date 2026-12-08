@@ -777,14 +777,16 @@
         headers: { "X-Requested-With": "XMLHttpRequest", "X-CSRFToken": csrfToken },
         body: formData,
       });
-      const data = await resp.json();
+      const data = await resp.json().catch(() => ({}));
       if (resp.ok && data.status === "success") {
         window.location.reload();
       } else {
-        window.showAppToast(data.message || "Failed to update role.", "error");
+        const why = resp.status === 401 || resp.redirected ? "Your session ended: sign in again."
+          : `Couldn't update the role (error ${resp.status}). Refresh the page and try again.`;
+        window.showAppToast(data.message || why, "error");
       }
     } catch (err) {
-      window.showAppToast("Error updating role.", "error");
+      window.showAppToast("Couldn't reach the server. Check your connection and try again.", "error");
     }
   }
 

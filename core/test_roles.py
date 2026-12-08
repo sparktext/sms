@@ -1,7 +1,8 @@
 """Roles: Owner (everything) > Admins (any number, manage agents, take leads) > Agent (works their leads)."""
 from unittest.mock import patch
 
-from django.test import TestCase
+from django.core import mail
+from django.test import TestCase, override_settings
 from django.urls import reverse
 
 from core.models import AccountEvent, Organization, OrganizationInvite, User
@@ -156,6 +157,23 @@ class AcceptInviteTests(RolesBase):
         self.assertFalse(User.objects.filter(email="nia@p.test").exists())
         self.assertRedirects(self.post_accept(inv, languages=["en", "es"]), "/inbox/", fetch_redirect_response=False)
         self.assertEqual(User.objects.get(email="nia@p.test").languages, ["en", "es"])
+
+    @override_settings(EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend")
+    def test_new_member_logs_in_again_without_verifying_or_onboarding(self):
+        # The invite was emailed to them, so the address is already proven: no "check your email" at the
+        # next login, and no new-workspace onboarding.
+        inv = OrganizationInvite.objects.create(organization=self.org, email="nia@p.test", role=User.Role.AGENT)
+        self.post_accept(inv)
+        self.client.logout()
+        mail.outbox.clear()
+        r = self.client.post(reverse("account_login"), {"login": "nia@p.test", "password": "pw-123456789"})
+        user = User.objects.get(email="nia@p.test")
+        self.assertRedirects(r, f"/app/{user.public_id}/", fetch_redirect_response=False)
+        self.assertEqual(mail.outbox, [])
+        self.assertIsNotNone(user.email_verified_at)
+        self.assertEqual(user.profile.full_name, "Nia New")
+        self.assertEqual(self.client.get(f"/app/{user.public_id}/").status_code, 302)
+        self.assertNotIn("onboarding", self.client.get(f"/app/{user.public_id}/")["Location"])
 
     def test_admin_invite_joins_as_admin_even_when_there_already_is_one(self):
         inv = OrganizationInvite.objects.create(organization=self.org, email="second@p.test", role=User.Role.ADMIN)

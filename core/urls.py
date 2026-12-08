@@ -30,4 +30,6 @@ urlpatterns = [
 
     # Public Invite Acceptance
     path("join/<str:token>/", views_settings.accept_invite, name="accept_invite"),
+    path("join/<str:token>/new-password/<str:uidb64>/<str:key>/", views_settings.accept_invite_reset,
+         name="accept_invite_reset"),
 ]

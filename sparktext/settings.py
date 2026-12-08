@@ -386,6 +386,9 @@ ACCOUNT_EMAIL_VERIFICATION = 'mandatory'
 ACCOUNT_SESSION_REMEMBER = None      # let user choose "remember me"
 ACCOUNT_SIGNUP_REDIRECT_URL = '/accounts/check-email/'
 ACCOUNT_EMAIL_CONFIRMATION_EXPIRE_DAYS = 1
+# Clicking the link in the same browser that signed up continues straight to onboarding (allauth only does this
+# when the signup is still in that session; a link opened elsewhere still asks to sign in)
+ACCOUNT_LOGIN_ON_EMAIL_CONFIRMATION = True
 ACCOUNT_ADAPTER = 'accounts.adapters.AccountAdapter'
 ACCOUNT_FORMS = {'login': 'accounts.forms.CustomLoginForm'}
 ACCOUNT_PREVENT_ENUMERATION = True

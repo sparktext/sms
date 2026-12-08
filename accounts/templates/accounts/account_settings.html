@@ -44,6 +44,9 @@
   <form method="post">
     {% csrf_token %}
     <input type="hidden" name="action" value="change_password">
+    {% if not user.has_usable_password %}
+    <p style="font-size:0.85rem;color:#64748b;margin-bottom:1rem;">You sign in with Google. Set a password to also sign in with your email and password.</p>
+    {% else %}
     <div class="form-group">
       <label>Current password</label>
       <div class="pw-wrap">
@@ -55,6 +58,7 @@
         </button>
       </div>
     </div>
+    {% endif %}
     <div class="form-group">
       <label>New password</label>
       <div class="pw-wrap">
@@ -72,9 +76,16 @@
     </div>
     <div class="form-group">
       <label>Confirm new password</label>
-      <input type="password" name="new_password2" id="id_new_pw2" autocomplete="new-password" required class="auth-input">
+      <div class="pw-wrap">
+        <input type="password" name="new_password2" id="id_new_pw2" autocomplete="new-password" required class="auth-input">
+        <button type="button" class="pw-toggle" onclick="togglePw('id_new_pw2',this)">
+          <svg width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+            <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/>
+          </svg>
+        </button>
+      </div>
     </div>
-    <button type="submit" class="btn btn-primary">Change password</button>
+    <button type="submit" class="btn btn-primary">{% if user.has_usable_password %}Change password{% else %}Set password{% endif %}</button>
   </form>
 </div>
 
@@ -124,8 +135,15 @@ function showTab(name) {
 }
 function togglePw(id, btn) {
   const inp = document.getElementById(id);
-  inp.type = inp.type === 'password' ? 'text' : 'password';
-  btn.querySelector('svg').style.opacity = inp.type === 'text' ? '0.5' : '1';
+  const show = inp.type === 'password';
+  // New password + confirmation show / hide together; the current password stays on its own
+  const inputs = inp.autocomplete === 'new-password'
+    ? [...inp.form.querySelectorAll('input[autocomplete="new-password"]')] : [inp];
+  inputs.forEach(el => {
+    el.type = show ? 'text' : 'password';
+    const svg = el.parentNode.querySelector('.pw-toggle svg');
+    if (svg) svg.style.opacity = show ? '0.5' : '1';
+  });
 }
 function checkStrength(pw) {
   const fill = document.getElementById('strength-fill');

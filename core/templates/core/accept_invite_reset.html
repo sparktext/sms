@@ -1,0 +1,37 @@
+{% extends "core/base_auth.html" %}
+
+{% block title %}New password · SparkText{% endblock %}
+
+{% block content %}
+{% if expired %}
+<h1>This link has expired</h1>
+<p class="sub">It was already used, it's more than 3 days old, or the invitation is no longer valid.</p>
+{% if invite.is_valid %}
+<a class="btn" href="{% url 'accept_invite' invite.token %}" style="display:block;text-align:center;text-decoration:none;">Back to the invitation</a>
+{% endif %}
+{% else %}
+<h1>Choose a new password</h1>
+<p class="sub">For <strong>{{ invite.email }}</strong>. Then you'll rejoin <strong>{{ invite.organization.name }}</strong> with it.</p>
+
+{% if error %}<div class="alert" role="alert">{{ error }}</div>{% endif %}
+
+<form method="post" novalidate>
+  {% csrf_token %}
+  <div class="field">
+    <label for="password">New password *</label>
+    <div class="pw-wrap">
+      <input type="password" id="password" name="password" required autocomplete="new-password">
+      {% include "core/partials/pw_toggle.html" with target="password" %}
+    </div>
+  </div>
+  <div class="field">
+    <label for="confirm_password">Confirm new password *</label>
+    <div class="pw-wrap">
+      <input type="password" id="confirm_password" name="confirm_password" required autocomplete="new-password">
+      {% include "core/partials/pw_toggle.html" with target="confirm_password" %}
+    </div>
+  </div>
+  <button class="btn" type="submit">Save password</button>
+</form>
+{% endif %}
+{% endblock %}
