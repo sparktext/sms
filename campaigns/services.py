@@ -441,6 +441,14 @@ def process_campaign_batch(campaign: Campaign, limit: int = 50) -> int:
 
     now = timezone.now()
     root = campaign.parent if campaign.parent_id else None
+    # Continuous campaigns, and their follow-up days, never finish: they wait for the next lead
+    keeps_open = campaign.is_continuous or (root is not None and root.is_continuous)
+    if root is not None and root.is_continuous and root.status != Campaign.Status.SENDING:
+        return 0                            # its continuous campaign is paused: follow-ups wait too
+    if campaign.is_continuous:
+        from .send_window import in_window
+        if not in_window(campaign, now):
+            return 0                        # scheduled: queued leads wait for the next send window
     if root is not None:
         from .followups import roll_missed
         roll_missed(campaign, now)          # missed its hour (closed hours there, worker down): same hour tomorrow
@@ -484,7 +492,7 @@ def process_campaign_batch(campaign: Campaign, limit: int = 50) -> int:
                 campaign=campaign,
                 status__in=[CampaignRecipient.Status.PENDING, CampaignRecipient.Status.QUEUED],
             ).count()
-            if remaining == 0 and campaign.status == Campaign.Status.SENDING and not campaign.is_continuous:
+            if remaining == 0 and campaign.status == Campaign.Status.SENDING and not keeps_open:
                 campaign.status = Campaign.Status.COMPLETED
                 campaign.completed_at = timezone.now()
                 campaign.save(update_fields=["status", "completed_at"])
@@ -596,7 +604,7 @@ def process_campaign_batch(campaign: Campaign, limit: int = 50) -> int:
         status__in=[CampaignRecipient.Status.PENDING, CampaignRecipient.Status.QUEUED],
     ).count()
 
-    if remaining == 0 and not campaign.is_continuous:      # a continuous campaign waits for the next lead
+    if remaining == 0 and not keeps_open:      # a continuous campaign waits for the next lead
         campaign.status = Campaign.Status.COMPLETED
         campaign.completed_at = timezone.now()
         campaign.save(update_fields=["status", "completed_at"])

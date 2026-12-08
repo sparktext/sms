@@ -15,7 +15,7 @@
 {% endblock %}
 
 {% block header_title %}{{ campaign.name }}{% endblock %}
-{% block header_subtitle %}Texts every new {{ campaign.lead_category }} lead from {{ provider.name|default:"your CRM" }} as it arrives{% endblock %}
+{% block header_subtitle %}{% if campaign.lead_age_days %}Texts every {{ campaign.lead_category }} lead from {{ provider.name|default:"your CRM" }} on the day it turns {{ campaign.lead_age_days }} days old{% else %}Texts every new {{ campaign.lead_category }} lead from {{ provider.name|default:"your CRM" }} as it arrives{% endif %}{% if window_label %} · sends {{ window_label }}{% endif %}{% endblock %}
 
 {% block header_actions %}
 <div class="flex items-center flex-wrap gap-2">
@@ -52,6 +52,43 @@
 
   <!-- Health / notices -->
   <div id="notices" class="space-y-2" aria-live="polite"></div>
+
+  {% if campaign.lead_age_days %}
+  <!-- Today's lookup of the leads that are exactly N days old -->
+  <div id="lookup" class="hidden bg-white rounded-2xl border border-gray-200 shadow-2xs px-4 py-3" role="status" aria-live="polite">
+    <div class="flex items-center gap-2 text-xs">
+      <span id="lookup-spin" class="lv-dots text-brand-500 inline-flex gap-0.5"><span></span><span></span><span></span></span>
+      <span id="lookup-title" class="font-semibold text-gray-900 flex-1 min-w-0 truncate"></span>
+      <span id="lookup-pct" class="tabular-nums text-gray-500"></span>
+    </div>
+    <div class="mt-2 h-1.5 bg-gray-100 rounded-full overflow-hidden" aria-hidden="true">
+      <div id="lookup-bar" class="h-full bg-brand-500 rounded-full transition-all duration-700" style="width: 0%"></div>
+    </div>
+    <div id="lookup-sub" class="mt-1.5 text-[11px] text-gray-500"></div>
+  </div>
+  {% endif %}
+
+  {% if followups %}
+  <!-- Relaunch: follow-up days, each lead on its own calendar -->
+  <div class="bg-white rounded-2xl border border-gray-200 shadow-2xs px-4 py-3 flex flex-wrap items-center gap-x-4 gap-y-2">
+    <div class="text-xs">
+      <span class="font-bold text-gray-900">Follow-ups</span>
+      <span class="text-gray-500">{% if followups.running %}on · {{ followups.when }}{% else %}stopped{% endif %}</span>
+    </div>
+    <div class="flex flex-wrap gap-1.5 flex-1">
+      {% for st in followups.steps %}
+      {% if st.run_id %}
+      <a href="{% url 'campaigns:detail' st.run_id %}" class="px-2 py-1 rounded-lg border border-gray-200 bg-gray-50 hover:bg-white text-[11px] font-semibold text-gray-700">Day {{ st.day }} · {{ st.sent }} sent{% if st.waiting %}, {{ st.waiting }} waiting{% endif %}</a>
+      {% else %}
+      <span class="px-2 py-1 rounded-lg border border-gray-100 text-[11px] font-semibold text-gray-400" title="Nobody has reached this day yet">Day {{ st.day }}</span>
+      {% endif %}
+      {% endfor %}
+    </div>
+    {% if followups.running %}
+    <button type="button" onclick="stopFollowups()" class="px-3 py-1.5 text-[11px] font-semibold text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 rounded-lg cursor-pointer">Stop follow-ups</button>
+    {% endif %}
+  </div>
+  {% endif %}
 
   <!-- Stats: queue is right now; the rest are for the chosen dates -->
   <div class="bg-white rounded-2xl border border-gray-200 shadow-2xs flex flex-wrap items-stretch divide-x divide-gray-100">
@@ -166,7 +203,7 @@
     ul.appendChild(li);
   }
   function refreshEmpty() {
-    emptyState($("lane-queue"), status === "sending" ? "All caught up. Waiting for the next new lead…" : "No leads waiting.");
+    emptyState($("lane-queue"), status === "sending" ? ({{ campaign.lead_age_days|default:0 }} ? "All caught up. Waiting for the next lead to reach {{ campaign.lead_age_days }} days…" : "All caught up. Waiting for the next new lead…") : "No leads waiting.");
     emptyState($("lane-done"), "Nothing sent yet.");
     $("q-count").textContent = $("lane-queue").querySelectorAll("li[data-rid]").length;
     $("d-count").textContent = $("lane-done").querySelectorAll("li[data-rid]").length;
@@ -279,6 +316,40 @@
     div.textContent = text;
     return div;
   }
+  let lookupTimer = null;
+  function setLookup(L) {
+    const box = $("lookup");
+    if (!box) return;
+    if (!L || !L.stage) { box.classList.add("hidden"); return; }
+    box.classList.remove("hidden");
+    const plural = (n, w) => `${Number(n).toLocaleString()} ${w}${n === 1 ? "" : "s"}`;
+    const day = L.day_label, done = L.stage === "done";
+    let title = "", sub = "";
+    if (L.stage === "waiting") {
+      title = `Waiting to look up leads from ${day}…`;
+      sub = L.worker_running === false ? "The campaign worker isn't running, so nothing is being fetched. Start it and this begins within seconds."
+                                       : "Starting in a few seconds.";
+    } else if (L.stage === "finding") {
+      title = `Finding ${day} in your CRM…`;
+      sub = L.total_pages ? `Jumping through ${Number(L.total_pages).toLocaleString()} pages of leads to that date.` : "";
+    } else if (L.stage === "checking") {
+      title = `Checking leads from ${day}: ${L.checked.toLocaleString()} of ${L.total.toLocaleString()}`;
+      sub = `${plural(L.matched, L.category + " lead")} queued so far. Each lead's category and do-not-text / do-not-call flags are read from your CRM.`;
+    } else {
+      title = `✓ ${plural(L.matched, L.category + " lead")} from ${day} queued`;
+      sub = `${plural(L.total, "lead")} came in on ${day}; the rest were another category or do-not-text / do-not-call / no phone. Tomorrow's leads are looked up tomorrow.`;
+    }
+    $("lookup-title").textContent = title;
+    $("lookup-sub").textContent = sub;
+    $("lookup-pct").textContent = done ? "" : `${L.percent}%`;
+    $("lookup-spin").classList.toggle("hidden", done || (L.stage === "waiting" && L.worker_running === false));
+    const bar = $("lookup-bar");
+    bar.style.width = `${Math.max(L.stage === "waiting" ? 2 : 4, L.percent)}%`;
+    bar.className = "h-full rounded-full transition-all duration-700 " + (done ? "bg-emerald-500" : "bg-brand-500");
+    clearTimeout(lookupTimer);
+    if (!done) lookupTimer = setTimeout(poll, 2000);           // follow it closely while it runs
+  }
+
   function setNotices(d) {
     const box = $("notices");
     box.innerHTML = "";
@@ -286,7 +357,8 @@
     if (src.auth_failed) box.append(notice("error", "Your CRM rejected the saved API key, so new leads aren't coming in. Reconnect it from New campaign → Continuous."));
     else if (src.last_error) box.append(notice("warn", "Last check of your CRM had a problem: " + src.last_error + " We keep retrying automatically."));
     if (d.status === "sending" && d.worker_running === false) box.append(notice("warn", "The sending worker isn't running, so texts are on hold. They'll go out as soon as it's back."));
-    if (d.status === "sending" && d.waiting) box.append(notice("info", "Outside texting hours. Queued leads will be texted " + d.waiting + "."));
+    if (d.status === "sending" && d.window_wait) box.append(notice("info", `Scheduled: texts go out ${d.window_label}. Queued leads wait for the next slot: ${d.window_wait}.`));
+    else if (d.status === "sending" && d.waiting) box.append(notice("info", "Outside texting hours. Queued leads will be texted " + d.waiting + "."));
   }
 
   // ---------- full snapshot (first paint + polling) ----------
@@ -307,6 +379,7 @@
     }
     setStats(d);
     setNotices(d);
+    setLookup(d.lookup);
     refreshEmpty();
   }
 
@@ -365,6 +438,17 @@
       poll();
     } catch (err) { toast(err.message, "error"); }
     finally { busy = false; $("btn-toggle").disabled = false; }
+  };
+  window.stopFollowups = async function () {
+    if (busy) return;
+    const ok = await window.showAppConfirm({ title: "Stop follow-ups", message: "No more follow-up texts will go out for this campaign, including any waiting for today's send hour. First texts keep going out.", confirmText: "Stop follow-ups" });
+    if (!ok) return;
+    busy = true;
+    try {
+      const data = await act("stop_followups");
+      toast(data.message, "success");
+      window.location.reload();
+    } catch (err) { toast(err.message, "error"); busy = false; }
   };
   window.deleteCampaign = async function () {
     if (busy) return;
