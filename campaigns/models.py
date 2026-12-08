@@ -57,6 +57,14 @@ class Campaign(models.Model):
         "campaigns.LeadSource", on_delete=models.PROTECT, null=True, blank=True, related_name="campaigns",
     )
     lead_category = models.CharField(max_length=80, blank=True, default="")
+    # 0 = new leads as they arrive (in a "new" status). N = every lead (any status) on the day it turns exactly
+    # N days old, counted from the day it entered the CRM
+    lead_age_days = models.PositiveSmallIntegerField(default=0)
+    # Continuous campaigns on a schedule: texts only go out on these weekdays (0 = Monday ... 6 = Sunday), in the
+    # hour starting at send_time in send_zone. Empty = send as soon as a lead is queued (within texting hours)
+    send_weekdays = models.JSONField(default=list, blank=True)
+    send_time = models.TimeField(null=True, blank=True)
+    send_zone = models.CharField(max_length=40, blank=True, default="")
     filter_criteria = models.JSONField(
         default=dict,
         blank=True,
@@ -519,6 +527,11 @@ class LeadSource(models.Model):
     auth_failed = models.BooleanField(default=False, help_text=_("The CRM rejected the key: syncing is stopped"))
     # Only one process syncs a source at a time (the worker and a wizard page may both try)
     sync_lock_until = models.DateTimeField(null=True, blank=True)
+    # Lead-age campaigns: the dates whose leads were already looked up in the CRM ({"2026-11-08": "2026-12-08"}:
+    # date -> the day it was looked up), so each date's pages are found once
+    listed_days = models.JSONField(default=dict, blank=True)
+    # The date lookup running now ({"day", "stage", "reads", "expected", "total_pages"}), for the progress bar
+    lookup_progress = models.JSONField(default=dict, blank=True)
 
     created_by = models.ForeignKey("core.User", on_delete=models.SET_NULL, null=True, blank=True, related_name="+")
     created_at = models.DateTimeField(auto_now_add=True)
@@ -551,6 +564,8 @@ class RemoteLead(models.Model):
         READY = "ready", "Ready"
         IGNORED = "ignored", "Ignored"
         FAILED = "failed", "Failed"
+        # Not in a "new" status when found: only lead-age campaigns use it (on the day it turns N days old)
+        SEEN = "seen", "Kept for lead-age campaigns"
 
     source = models.ForeignKey(LeadSource, on_delete=models.CASCADE, related_name="leads")
     remote_id = models.BigIntegerField()
@@ -563,6 +578,10 @@ class RemoteLead(models.Model):
     attempts = models.PositiveSmallIntegerField(default=0)
     contact = models.ForeignKey("contacts.Contact", on_delete=models.SET_NULL, null=True, blank=True,
                                 related_name="+")
+    # Lead-age campaigns: the day its details were last read again, and whether it could be texted then
+    # (not do-not-text / do-not-call / DNC, has a valid phone)
+    checked_on = models.DateField(null=True, blank=True)
+    textable = models.BooleanField(default=False)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -574,6 +593,7 @@ class RemoteLead(models.Model):
         indexes = [
             models.Index(fields=["source", "state"], name="idx_remote_lead_state"),
             models.Index(fields=["source", "category", "state"], name="idx_remote_lead_cat"),
+            models.Index(fields=["source", "remote_created_at"], name="idx_remote_lead_created"),
         ]
 
     def __str__(self):

@@ -28,6 +28,7 @@ urlpatterns = [
     path("campaigns/continuous/save/", views_continuous.continuous_save, name="continuous_save"),
     path("campaigns/sources/connect/", views_continuous.source_connect, name="source_connect"),
     path("campaigns/sources/<int:source_id>/status/", views_continuous.source_status, name="source_status"),
+    path("campaigns/sources/<int:source_id>/age/", views_continuous.source_age, name="source_age"),
     path("campaigns/<int:campaign_id>/live/", views_continuous.continuous_live, name="continuous_live"),
     path("campaigns/<int:campaign_id>/continuous-action/", views_continuous.continuous_action,
          name="continuous_action"),

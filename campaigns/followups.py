@@ -11,6 +11,10 @@ Each follow-up day is its own campaign (parent = the first one), built on that d
 leads that are still silent, so every day drops whoever replied, opted out or was called since. Each lead gets the
 text in the hour picked at Relaunch (in their own time zone, or one chosen zone), spread over the first 10 minutes.
 Everything is checked again right before each text goes out.
+
+Continuous campaigns (texting each lead as it comes in / turns N days old) have the same plan, but each lead's
+Day 0 is the day *that lead* got the first text. Each follow-up day is one campaign that stays open (parent = the
+continuous one); every few minutes the worker adds the leads whose day it is (run_continuous_followups).
 """
 import logging
 from datetime import date, datetime, time, timedelta
@@ -123,11 +127,16 @@ def max_day(campaign) -> int:
     return CONSENT_DAYS - age
 
 
-def validate_days(campaign, rows: list[dict], limit: int | None = None) -> dict[int, str]:
-    """Errors by position for the enabled rows: a whole day from 1 to the 90-day limit, each after the one before."""
-    limit = max_day(campaign) if limit is None else limit
+def validate_days(campaign, rows: list[dict], limit: int | None = None, lead_age: int | None = None) -> dict[int, str]:
+    """Errors by position for the enabled rows: a whole day from 1 to the 90-day limit, each after the one before.
+
+    lead_age: a continuous campaign being set up (no leads yet): its leads are this many days old on Day 0."""
+    if lead_age is not None:
+        limit, asked = CONSENT_DAYS - lead_age, None
+    else:
+        limit = max_day(campaign) if limit is None else limit
+        _age, asked = oldest_lead(campaign)
     errors, last = {}, 0
-    _age, asked = oldest_lead(campaign)
     for row in sorted(rows, key=lambda r: r["position"]):
         if not row.get("enabled"):
             continue
@@ -136,6 +145,11 @@ def validate_days(campaign, rows: list[dict], limit: int | None = None) -> dict[
             errors[row["position"]] = "Enter a whole number of days."
         elif day < 1:
             errors[row["position"]] = "Follow-ups start on Day 1 (Day 0 is the first text)."
+        elif day > limit and lead_age is not None:
+            errors[row["position"]] = (
+                f"You can't use Day {day}. You can't text a lead more than {CONSENT_DAYS} days after they opt in, "
+                f"because their consent expires. These leads are {lead_age} days old when they get the first text, "
+                f"so the latest day you can use is Day {max(0, limit)}.")
         elif day > limit:
             when = f" on {asked:%b} {asked.day}" if asked else ""
             errors[row["position"]] = (
@@ -306,7 +320,8 @@ def run_due_followups(now=None) -> int:
     today_et = timezone.localtime(now, ET).date()
     built = 0
     roots = Campaign.objects.filter(followups_launched_at__isnull=False, followups_stopped_at__isnull=True,
-                                    parent__isnull=True).select_related("organization", "phone_number", "created_by")
+                                    parent__isnull=True, kind=Campaign.Kind.STANDARD,
+                                    ).select_related("organization", "phone_number", "created_by")
     for root in roots:
         for step in root.followups.filter(enabled=True, run__isnull=True).order_by("position"):
             if due_on(root, step) > today_et:
@@ -321,6 +336,136 @@ def run_due_followups(now=None) -> int:
 
 
 # ---------------------------------------------------------------------------
+# Continuous campaigns: each lead on its own calendar (worker)
+# ---------------------------------------------------------------------------
+
+CONTINUOUS_SCAN_EVERY = 60          # seconds between two looks for leads whose follow-up day has come
+_continuous_scanned: dict[int, float] = {}
+
+
+def _step_run(root, step) -> Campaign:
+    """The follow-up day's campaign (created the first time it's needed). It stays open for new leads."""
+    if step.run_id:
+        return step.run
+    with transaction.atomic():
+        step = CampaignFollowUp.objects.select_for_update().get(pk=step.pk)
+        if step.run_id:
+            return step.run
+        now = timezone.now()
+        run = Campaign.objects.create(
+            organization=root.organization, created_by=root.created_by, kind=Campaign.Kind.STANDARD,
+            parent=root, followup_day=step.day, name=f"{root.name} · Day {step.day}"[:200],
+            phone_number=root.phone_number, message_template=step.message_template,
+            status=Campaign.Status.SENDING, scheduled_at=now, started_at=now,
+            ai_mode=root.ai_mode, ai_campaign_goal=root.ai_campaign_goal,
+            ai_qualification_questions=root.ai_qualification_questions,
+            ai_special_instructions=root.ai_special_instructions,
+        )
+        step.run = run
+        step.save(update_fields=["run"])
+    return run
+
+
+def queue_continuous_step(root, step, now=None) -> int:
+    """Add to this follow-up day the leads of the continuous campaign whose first text was `step.day` days ago.
+    Returns how many were lined up to be texted."""
+    from .services import business_name_of, refresh_campaign_counts, render_campaign_message
+    now = now or timezone.now()
+    hour = root.followup_hour or DEFAULT_HOUR
+    oldest = now - timedelta(days=step.day + MAX_ROLL_DAYS + 2)
+    newest = now - timedelta(days=max(0, step.day - 1))
+    firsts = (first_texted(root).filter(sent_at__gte=oldest, sent_at__lt=newest)
+              .exclude(contact_id__in=CampaignRecipient.objects.filter(campaign__followup_of=step)
+                       .values("contact_id"))
+              .select_related("contact").order_by("id"))
+    if not firsts.exists():
+        return 0
+    run = _step_run(root, step)
+    if run.message_template != step.message_template:
+        run.message_template = step.message_template
+        run.save(update_fields=["message_template"])
+    business = business_name_of(root.organization)
+    rows, pending = [], []
+    for first in firsts:
+        contact = first.contact
+        zone = lead_zone(contact, root)
+        send_day = _lead_day0(first, root, zone) + timedelta(days=step.day)
+        today_there = timezone.localtime(now, ZoneInfo(zone)).date()
+        if send_day > today_there:
+            continue                                            # not their day yet
+        start, end = window(zone, send_day, hour)
+        while end <= now:                                       # this hour already passed there: next day
+            start, end = start + timedelta(days=1), end + timedelta(days=1)
+        body = render_campaign_message(step.message_template, contact, root.organization,
+                                       business_name=business, today=start.astimezone(ZoneInfo(zone)).date())
+        r = CampaignRecipient(campaign=run, contact=contact, personalized_body=body)
+        reason = stop_reason(contact, root, on=send_day)
+        if not reason and (today_there - send_day).days > MAX_ROLL_DAYS:
+            reason = "Its follow-up day passed while the campaign was paused"
+        if reason:
+            r.status, r.skip_reason = CampaignRecipient.Status.SKIPPED, reason
+        else:
+            r.status, r.send_after, r.send_before = CampaignRecipient.Status.PENDING, start, end
+            pending.append(r)
+        rows.append(r)
+    if not rows:
+        return 0
+    spread(pending)
+    CampaignRecipient.objects.bulk_create(rows, batch_size=500, ignore_conflicts=True)
+    Campaign.objects.filter(pk=run.pk).update(total_recipients=run.recipients.count(), status=Campaign.Status.SENDING,
+                                              completed_at=None)
+    run.refresh_from_db()
+    refresh_campaign_counts(run)
+    logger.info("Continuous follow-up Day %s of campaign #%s: %d more to text, %d stopped", step.day, root.id,
+                len(pending), len(rows) - len(pending))
+    try:
+        from .ws_broadcast import broadcast_campaign_progress
+        broadcast_campaign_progress(run)
+    except Exception:
+        pass
+    return len(pending)
+
+
+def run_continuous_followups(now=None, force: bool = False) -> int:
+    """Worker: for every live continuous campaign with follow-ups on, add the leads whose follow-up day it is
+    (once a minute per campaign). Returns how many texts were lined up."""
+    import time as _time
+    now = now or timezone.now()
+    lined_up = 0
+    roots = Campaign.objects.filter(kind=Campaign.Kind.CONTINUOUS, parent__isnull=True,
+                                    status=Campaign.Status.SENDING, followups_launched_at__isnull=False,
+                                    followups_stopped_at__isnull=True).select_related("organization", "phone_number")
+    for root in roots:
+        last = _continuous_scanned.get(root.id, 0.0)
+        if not force and _time.monotonic() - last < CONTINUOUS_SCAN_EVERY:
+            continue
+        _continuous_scanned[root.id] = _time.monotonic()
+        for step in root.followups.filter(enabled=True).select_related("run").order_by("position"):
+            try:
+                lined_up += queue_continuous_step(root, step, now)
+            except Exception:
+                logger.exception("Continuous follow-up Day %s of campaign #%s failed", step.day, root.id)
+    return lined_up
+
+
+def save_continuous_plan(root, rows: list[dict], hour: int, zone: str) -> None:
+    """The wizard's follow-up plan for a new continuous campaign: the rows, the send hour and zone; on."""
+    plan = {r.position: r for r in ensure_plan(root)}
+    for row in rows:
+        r = plan.get(row["position"])
+        if r is None:
+            continue
+        r.enabled = bool(row["enabled"])
+        r.message_template = row["message_template"]
+        if isinstance(row["day"], int):
+            r.day = row["day"]
+        r.save(update_fields=["enabled", "message_template", "day", "updated_at"])
+    root.followup_hour, root.followup_zone = hour, zone
+    root.followups_launched_at, root.followups_stopped_at = timezone.now(), None
+    root.save(update_fields=["followup_hour", "followup_zone", "followups_launched_at", "followups_stopped_at"])
+
+
+# ---------------------------------------------------------------------------
 # Sending (called by process_campaign_batch for follow-up campaigns)
 # ---------------------------------------------------------------------------
 
@@ -329,11 +474,12 @@ def roll_missed(run, now) -> None:
     up to MAX_ROLL_DAYS late; after that they're dropped."""
     late = CampaignRecipient.objects.filter(campaign=run, status=CampaignRecipient.Status.PENDING,
                                             send_before__lte=now)
-    built_on = timezone.localtime(run.created_at, ET).date()
     for r in late:
         while r.send_before <= now:
             r.send_after += timedelta(days=1)
             r.send_before += timedelta(days=1)
+        # Counted from the day the text was lined up (a continuous campaign's follow-up day keeps adding leads)
+        built_on = timezone.localtime(r.created_at or run.created_at, ET).date()
         if (timezone.localtime(r.send_after, ET).date() - built_on).days > MAX_ROLL_DAYS + 1:
             r.status, r.skip_reason = CampaignRecipient.Status.SKIPPED, "Couldn't be sent in its hour for days"
             r.save(update_fields=["status", "skip_reason"])

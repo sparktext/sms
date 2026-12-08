@@ -1,5 +1,6 @@
-"""Continuous campaigns: connect a CRM, pick a category of new leads, pick the SMS, launch; then every new lead of
-that category is texted as it arrives, until the campaign is paused or deleted.
+"""Continuous campaigns: connect a CRM, pick which leads (new ones as they arrive, or every lead on the day it turns
+exactly N days old) and their category, pick the SMS, optionally a Relaunch plan (follow-ups), then send now or on a
+weekly schedule. Every matching lead is texted until the campaign is paused or deleted.
 
 Owner / admin only (core.permissions.manager_required). Every step is logged and recorded in the audit trail.
 """
@@ -24,12 +25,17 @@ from core.models import AccountEvent
 from core.permissions import manager_required
 from messaging.models import PhoneNumber
 
+from . import followups as fu
+from . import send_window
 from .lead_sources import PROVIDERS, LeadSourceError
 from .lead_sources.sync import (
+    MAX_LEAD_AGE,
+    age_summary,
     backfill,
     campaign_for_category,
     category_summary,
     default_message_for,
+    lookup_status,
     match_template,
     recipient_payload,
     sync_source,
@@ -79,8 +85,8 @@ def _source_json(source: LeadSource) -> dict:
     }
 
 
-def _summary_with_templates(source: LeadSource) -> dict:
-    summary = category_summary(source)
+def _summary_with_templates(source: LeadSource, days: int = 0) -> dict:
+    summary = age_summary(source, days) if days else category_summary(source)
     for cat in summary["categories"]:
         template = match_template(source.organization, cat["name"])
         cat["template_id"] = template.id if template else None
@@ -106,8 +112,20 @@ def continuous_create(request):
     phones = list(PhoneNumber.objects.filter(organization=org, is_active=True))
     default_phone = PhoneNumber.get_default_for_org(org)
     from core.timezones import timezone_label
+
+    from .views_followups import _hour_label
     zone = _zone(org)
+    default_zone = str(zone) if str(zone) in send_window.ZONE_VALUES else "America/New_York"
     return render(request, "campaigns/continuous_create.html", {
+        "max_lead_age": MAX_LEAD_AGE,
+        "followup_steps_json": json.dumps([{"position": i + 1, "day": day, "job": job, "text": text}
+                                           for i, (day, job, text) in enumerate(fu.DEFAULT_STEPS)]),
+        "followup_hours": [{"hour": h, "label": _hour_label(h), "best": fu.BEST_HOURS.get(h, "")} for h in fu.HOURS],
+        "followup_default_hour": fu.DEFAULT_HOUR,
+        "followup_zones": fu.ZONES,
+        "send_zones": send_window.ZONES,
+        "default_send_zone": default_zone,
+        "weekdays": list(enumerate(send_window.WEEKDAYS)),
         "schedule_min_local": timezone.localtime(timezone.now(), zone).strftime("%Y-%m-%dT%H:%M"),
         "workspace_tz_label": timezone_label(str(zone)),
         "providers": PROVIDERS,
@@ -196,6 +214,39 @@ def source_status(request, source_id):
     return JsonResponse({"status": "success", "source": _source_json(source), **_summary_with_templates(source)})
 
 
+def _age_param(raw) -> int | None:
+    try:
+        days = int(str(raw).strip())
+    except (TypeError, ValueError):
+        return None
+    return days if 0 <= days <= MAX_LEAD_AGE else None
+
+
+@login_required
+@require_GET
+@manager_required
+def source_age(request, source_id):
+    """The wizard's "leads that are exactly N days old": the date and the categories to pick from. Instant (no CRM
+    calls): that date's leads are found and queued by the worker after Save / Launch."""
+    org = _org(request)
+    source = get_object_or_404(LeadSource, id=source_id, organization=org)
+    days = _age_param(request.GET.get("days"))
+    if not days:
+        return _error(f"Enter a number of days from 1 to {MAX_LEAD_AGE}.")
+    return JsonResponse({"status": "success", **_summary_with_templates(source, days)})
+
+
+def _followup_rows(request) -> list[dict]:
+    rows = []
+    for i in range(1, len(fu.DEFAULT_STEPS) + 1):
+        raw_day = (request.POST.get(f"day_{i}") or "").strip()
+        rows.append({"position": i,
+                     "enabled": request.POST.get(f"enabled_{i}") in ("1", "on", "true"),
+                     "day": int(raw_day) if raw_day.isdigit() else (raw_day or None),
+                     "message_template": (request.POST.get(f"text_{i}") or "").strip()[:1600]})
+    return rows
+
+
 @login_required
 @require_POST
 @manager_required
@@ -208,9 +259,13 @@ def continuous_save(request):
     category = request.POST.get("category", "").strip()[:80]
     if not category:
         return _error("Choose which leads this campaign texts.")
-    existing = campaign_for_category(source, category)
+    age = _age_param(request.POST.get("lead_age_days") or "0")
+    if age is None:
+        return _error(f"Lead age must be a whole number of days from 1 to {MAX_LEAD_AGE}.")
+    which = f"{category} leads that are {age} days old" if age else f"new {category} leads"
+    existing = campaign_for_category(source, category, age)
     if existing:
-        return JsonResponse({"status": "error", "message": f"“{existing.name}” already texts new {category} leads.",
+        return JsonResponse({"status": "error", "message": f"“{existing.name}” already texts {which}.",
                              "campaign_url": reverse("campaigns:detail", args=[existing.id])}, status=409)
     phone = PhoneNumber.objects.filter(organization=org, is_active=True, id=request.POST.get("phone_number_id") or 0).first() \
         or PhoneNumber.get_default_for_org(org)
@@ -226,8 +281,16 @@ def continuous_save(request):
     mode = request.POST.get("mode") or ("launch" if request.POST.get("launch") == "1" else "save")
     if mode not in ("save", "launch", "schedule"):
         return _error("Unknown action.")
-    scheduled_at = None
-    if mode == "schedule":
+    # Schedule: a weekly send window (weekdays + time + zone) -> live now, texts wait for the window.
+    # (A one-time start, scheduled_at, is still accepted: the campaign goes live then.)
+    scheduled_at, weekdays, send_time, send_zone = None, [], None, ""
+    if mode == "schedule" and request.POST.get("send_weekdays") is not None:
+        weekdays, send_time, send_zone, err = send_window.parse(request.POST.get("send_weekdays"),
+                                                                request.POST.get("send_time"),
+                                                                request.POST.get("send_zone"))
+        if err:
+            return _error(err)
+    elif mode == "schedule":
         from datetime import datetime
         raw = request.POST.get("scheduled_at", "").strip()
         try:
@@ -236,28 +299,59 @@ def continuous_save(request):
             return _error("Pick the date and time to start.")
         if scheduled_at <= timezone.now():
             return _error("Pick a time in the future to schedule it.")
-    launch = mode == "launch"
+
+    # Relaunch (follow-ups), only when ticked
+    relaunch = request.POST.get("relaunch") in ("1", "on", "true")
+    rows, hour, fzone = [], 0, ""
+    if relaunch:
+        rows = _followup_rows(request)
+        errors = fu.validate_days(None, rows, lead_age=age)
+        if errors:
+            return JsonResponse({"status": "error", "message": "Fix the highlighted follow-up days first.",
+                                 "followup_errors": {str(k): v for k, v in errors.items()}}, status=400)
+        if not any(r["enabled"] for r in rows):
+            return _error("Tick at least one follow-up day, or untick Relaunch.")
+        try:
+            hour = int(request.POST.get("followup_hour") or 0)
+        except ValueError:
+            hour = 0
+        fzone = (request.POST.get("followup_zone") or "").strip()
+        if hour not in fu.HOURS:
+            return _error("Pick the hour follow-ups go out (8 AM to 6 PM).")
+        if fzone not in fu.ZONE_VALUES:
+            return _error("Pick the time zone for follow-ups.")
+
+    live = mode == "launch" or (mode == "schedule" and bool(weekdays))
     name = request.POST.get("name", "").strip()[:200]
     if not name:
         from .services import _next_campaign_name
-        name = _next_campaign_name(org, f"{category} Leads · Continuous")
+        name = _next_campaign_name(org, f"{category} Leads · {age} Days Old" if age else f"{category} Leads · Continuous")
 
-    campaign = Campaign.objects.create(
-        organization=org, name=name, phone_number=phone, message_template=body, kind=Campaign.Kind.CONTINUOUS,
-        status={"launch": Campaign.Status.SENDING, "schedule": Campaign.Status.SCHEDULED}.get(mode, Campaign.Status.PAUSED),
-        scheduled_at=scheduled_at,
-        started_at=timezone.now() if launch else None, lead_source=source, lead_category=category,
-        created_by=request.user,
-    )
+    with transaction.atomic():
+        campaign = Campaign.objects.create(
+            organization=org, name=name, phone_number=phone, message_template=body, kind=Campaign.Kind.CONTINUOUS,
+            status=(Campaign.Status.SENDING if live else
+                    Campaign.Status.SCHEDULED if scheduled_at else Campaign.Status.PAUSED),
+            scheduled_at=scheduled_at, started_at=timezone.now() if live else None,
+            lead_source=source, lead_category=category, lead_age_days=age,
+            send_weekdays=weekdays, send_time=send_time, send_zone=send_zone,
+            created_by=request.user,
+        )
+        if relaunch:
+            fu.save_continuous_plan(campaign, rows, hour, fzone)
     queued = backfill(campaign)
+    if age:
+        # The worker finds that date's leads in the CRM on its next pass (now) and queues them as it checks them
+        LeadSource.objects.filter(pk=source.pk).update(next_sync_at=timezone.now())
     team_event(request, AccountEvent.EventType.CAMPAIGN_CREATED, campaign_id=campaign.id, kind="continuous",
                category=category, source_id=source.id, template=template.name if template else "",
-               launched=launch, mode=mode, scheduled_at=scheduled_at.isoformat() if scheduled_at else "",
+               launched=live, mode=mode, scheduled_at=scheduled_at.isoformat() if scheduled_at else "",
+               lead_age_days=age, send_window=send_window.window_label(campaign), relaunch=relaunch,
                leads_queued=queued)
-    if launch:
+    if live:
         team_event(request, AccountEvent.EventType.CAMPAIGN_STARTED, campaign_id=campaign.id)
-    logger.info("Continuous campaign #%s created org=%s category=%s mode=%s queued=%d", campaign.id, org.id,
-                category, mode, queued)
+    logger.info("Continuous campaign #%s created org=%s category=%s age=%d mode=%s window=%r relaunch=%s queued=%d",
+                campaign.id, org.id, category, age, mode, send_window.window_label(campaign), relaunch, queued)
     try:
         from .ws_broadcast import broadcast_campaign_list_update
         broadcast_campaign_list_update(campaign, action="created")
@@ -271,9 +365,25 @@ def continuous_save(request):
 # Live page & controls
 # ------------------------------------------------------------------------------------------------------------------
 
+def _followup_summary(campaign) -> dict:
+    if not campaign.followups_launched_at:
+        return {}
+    from .views_followups import _hour_label
+    steps = [{"day": r.day, "run_id": r.run_id, "sent": r.run.sent_count if r.run_id else 0,
+              "waiting": r.run.recipients.filter(status__in=[CampaignRecipient.Status.PENDING,
+                                                             CampaignRecipient.Status.QUEUED]).count()
+              if r.run_id else 0}
+             for r in campaign.followups.filter(enabled=True).select_related("run").order_by("position")]
+    zone = dict(fu.ZONES).get(campaign.followup_zone, campaign.followup_zone).replace(" (recommended)", "")
+    return {"steps": steps, "running": not campaign.followups_stopped_at,
+            "when": f"{_hour_label(campaign.followup_hour or fu.DEFAULT_HOUR)}, {zone}"}
+
+
 def render_continuous_detail(request, campaign):
     return render(request, "campaigns/continuous_detail.html", {
         "campaign": campaign,
+        "window_label": send_window.window_label(campaign),
+        "followups": _followup_summary(campaign),
         "source": campaign.lead_source,
         "provider": next((p for p in PROVIDERS if campaign.lead_source and p["id"] == campaign.lead_source.provider), {}),
         "snapshot_json": json.dumps(live_snapshot(campaign)),
@@ -305,6 +415,14 @@ def period_stats(campaign, period: str) -> dict:
     )
 
 
+def _lookup(campaign) -> dict:
+    status = lookup_status(campaign)
+    if status and status["stage"] != "done":
+        from .services import campaign_worker_running
+        status["worker_running"] = campaign_worker_running()
+    return status
+
+
 def live_snapshot(campaign, period: str = "today") -> dict:
     from .services import refresh_campaign_counts, waiting_summary
     refresh_campaign_counts(campaign)
@@ -319,7 +437,11 @@ def live_snapshot(campaign, period: str = "today") -> dict:
         done.append(item)
     source = campaign.lead_source
     waiting_label, worker_running = "", True
-    if campaign.status == Campaign.Status.SENDING:
+    window_wait = ""
+    if campaign.status == Campaign.Status.SENDING and send_window.has_window(campaign) \
+            and not send_window.in_window(campaign):
+        window_wait = send_window.next_window_label(campaign)
+    if campaign.status == Campaign.Status.SENDING and not window_wait:
         try:
             w = waiting_summary(campaign)
             worker_running = bool(w.get("worker_running", True))
@@ -336,6 +458,9 @@ def live_snapshot(campaign, period: str = "today") -> dict:
         "total": campaign.total_recipients,
         "scheduled_label": _schedule_label(campaign),
         "waiting": waiting_label,
+        "window_wait": window_wait,
+        "lookup": _lookup(campaign),
+        "window_label": send_window.window_label(campaign),
         "worker_running": worker_running,
         "source": {
             "last_ok_at": timezone.localtime(source.last_ok_at).strftime("%I:%M %p") if source and source.last_ok_at else "",
@@ -373,7 +498,7 @@ def continuous_action(request, campaign_id):
             return done(False, "The CRM rejected the saved API key. Reconnect it before starting.", 400)
         if campaign.status not in (Campaign.Status.PAUSED, Campaign.Status.DRAFT, Campaign.Status.SCHEDULED):
             return done(False, "This campaign is already live.", 400)
-        other = campaign_for_category(campaign.lead_source, campaign.lead_category)
+        other = campaign_for_category(campaign.lead_source, campaign.lead_category, campaign.lead_age_days)
         if other and other.id != campaign.id and other.status == Campaign.Status.SENDING:
             return done(False, f"“{other.name}” is already live for {campaign.lead_category} leads.", 409)
         campaign.status = Campaign.Status.SENDING
@@ -382,7 +507,12 @@ def continuous_action(request, campaign_id):
         campaign.save(update_fields=["status", "started_at", "scheduled_at"])
         team_event(request, AccountEvent.EventType.CAMPAIGN_STARTED, campaign_id=campaign.id)
         logger.info("Continuous campaign #%s started by user=%s", campaign.id, request.user.id)
-        message = "Campaign is live. Queued leads are being texted, and new leads will be texted as they arrive."
+        message = ("Campaign is live. Queued leads are being texted, and new leads will be texted as they arrive."
+                   if not campaign.lead_age_days else
+                   f"Campaign is live. Queued leads are being texted, and every lead on the day it turns "
+                   f"{campaign.lead_age_days} days old.")
+        if send_window.has_window(campaign):
+            message += f" Texts go out {send_window.window_label(campaign)}."
     elif action == "pause":
         if campaign.status not in (Campaign.Status.SENDING, Campaign.Status.SCHEDULED):
             return done(False, "This campaign isn't live.", 400)
@@ -396,6 +526,13 @@ def continuous_action(request, campaign_id):
         team_event(request, AccountEvent.EventType.CAMPAIGN_PAUSED, campaign_id=campaign.id)
         logger.info("Continuous campaign #%s paused by user=%s", campaign.id, request.user.id)
         message = "Campaign paused. New leads keep queueing; nothing is sent until you start it again."
+    elif action == "stop_followups":
+        if not campaign.followups_launched_at or campaign.followups_stopped_at:
+            return done(False, "Follow-ups aren't on for this campaign.", 400)
+        fu.stop_followups(campaign)
+        team_event(request, AccountEvent.EventType.CAMPAIGN_PAUSED, campaign_id=campaign.id, followups="stopped")
+        logger.info("Continuous campaign #%s follow-ups stopped by user=%s", campaign.id, request.user.id)
+        message = "Follow-ups stopped. No more follow-up texts will go out for this campaign."
     elif action == "delete":
         name, cid = campaign.name, campaign.id
         stats = {"sent": campaign.sent_count, "queued": campaign.recipients.filter(

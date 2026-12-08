@@ -9,13 +9,21 @@ One sync pass (sync_source), bounded in time so the campaign worker keeps sendin
   3. route    : a READY lead joins the continuous campaign for its category (status Live or Paused). No such
                 campaign -> one is created, PAUSED, with a matching SMS template (source.auto_create_campaigns).
 
+Lead-age campaigns ("leads that are exactly 30 days old", any CRM status):
+  4. find day : each day, the list pages holding the leads that came in exactly N days ago are found by jumping
+                (binary search: the list is newest first, ~8 page reads even in a big CRM) and those leads are kept,
+                in any status (non-new ones as SEEN, which the steps above never touch). Once per day per date.
+  5. due day  : those leads get their details read (category, do-not-text / do-not-call / DNC, phone); the
+                textable ones join the campaign for that age + category.
+
 Errors: the CRM rejecting the key stops syncing (auth_failed) until someone reconnects; other errors back off
 (1, 2, 4 ... 30 min). Everything is logged ("lead_sync ..."), and the source keeps last_error for the UI.
 """
 import logging
 import time
 from concurrent.futures import ThreadPoolExecutor
-from datetime import timedelta
+from datetime import date, datetime, timedelta
+from zoneinfo import ZoneInfo
 
 from django.db import IntegrityError, transaction
 from django.db.models import Count, Q
@@ -39,6 +47,11 @@ POLL_EVERY = timedelta(seconds=60)
 BACKLOG_POLL = timedelta(seconds=5)
 MAX_BACKOFF = timedelta(minutes=30)
 LOCK_FOR = timedelta(seconds=120)
+MAX_FIND_READS = 25                # finding one date's pages: page reads allowed (guesses + that day's pages)
+FIND_EXPECTED_READS = 4            # usual reads to find a date (for the progress bar)
+AGED_THREADS = 16                  # lead-age details read at once (= the client's keep-alive connections)
+AGED_MIN_SECONDS = 12              # the lead-age step always gets this long, even after a big new-lead backlog
+MAX_LEAD_AGE = 90                  # a lead's consent runs out 90 days after it asks (campaigns.followups)
 
 
 # ------------------------------------------------------------------------------------------------------------------
@@ -63,7 +76,8 @@ def _release(source) -> None:
 
 def sync_source(source: LeadSource, budget_seconds: float = 10.0, force_discover: bool = False) -> dict:
     """One bounded sync pass. Never raises: problems are recorded on the source and returned in "error"."""
-    result = {"discovered": 0, "ready": 0, "ignored": 0, "failed": 0, "routed": 0, "error": "", "skipped": False}
+    result = {"discovered": 0, "ready": 0, "ignored": 0, "failed": 0, "routed": 0, "error": "", "skipped": False,
+              "aged_checked": 0, "aged_routed": 0}
     if not source.is_active or source.auth_failed:
         result["skipped"] = True
         return result
@@ -82,16 +96,20 @@ def sync_source(source: LeadSource, budget_seconds: float = 10.0, force_discover
         from messaging.ws_broadcast import batched_dashboard_refresh
         with batched_dashboard_refresh():           # one dashboard refresh per pass, not one per imported lead
             stats = _enrich(client, source, deadline)
+            aged = _aged_pass(client, source, max(deadline, time.monotonic() + AGED_MIN_SECONDS))
         result.update(stats)
-        backlog = RemoteLead.objects.filter(source=source, state=RemoteLead.State.PENDING).exists()
+        result.update(aged)
+        backlog = (RemoteLead.objects.filter(source=source, state=RemoteLead.State.PENDING).exists()
+                   or aged["aged_backlog"])
         source.last_ok_at = now
         source.consecutive_failures = 0
         source.last_error = ""
         source.next_sync_at = now + (BACKLOG_POLL if backlog else POLL_EVERY)
-        if any(result[k] for k in ("discovered", "ready", "ignored", "failed")):
-            logger.info("lead_sync source=%s org=%s discovered=%d ready=%d ignored=%d failed=%d routed=%d backlog=%s",
+        if any(result[k] for k in ("discovered", "ready", "ignored", "failed", "aged_checked")):
+            logger.info("lead_sync source=%s org=%s discovered=%d ready=%d ignored=%d failed=%d routed=%d "
+                        "aged_checked=%d aged_routed=%d backlog=%s",
                         source.id, source.organization_id, result["discovered"], result["ready"], result["ignored"],
-                        result["failed"], result["routed"], backlog)
+                        result["failed"], result["routed"], result["aged_checked"], result["aged_routed"], backlog)
     except LeadSourceAuthError as exc:
         result["error"] = exc.message
         source.auth_failed = True
@@ -117,7 +135,8 @@ def sync_source(source: LeadSource, budget_seconds: float = 10.0, force_discover
         source.last_sync_at = now
         source.sync_lock_until = None
         source.save(update_fields=["last_sync_at", "last_ok_at", "last_discovered_at", "next_sync_at", "consecutive_failures",
-                                   "last_error", "last_error_at", "auth_failed", "high_water_id", "sync_lock_until"])
+                                   "last_error", "last_error_at", "auth_failed", "high_water_id", "sync_lock_until",
+                                   "listed_days", "lookup_progress"])
     return result
 
 
@@ -132,8 +151,24 @@ def _org_tz(source) -> str:
     return getattr(source.organization, "timezone", "") or "America/Los_Angeles"
 
 
+def _status_of(row) -> int:
+    try:
+        return int(row.get("current_status_id") or row.get("status_id") or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _row_lead(source, row, rid, created, status_id, new_ids) -> RemoteLead:
+    """A lead from the list: a "new" lead inside the window is PENDING (texted as it arrives); any other is SEEN."""
+    is_new = status_id in new_ids and created is not None and created >= source.collect_since
+    return RemoteLead(source=source, remote_id=rid, remote_created_at=created, remote_status_id=status_id,
+                      vendor=str(row.get("vendor") or "")[:120],
+                      state=RemoteLead.State.PENDING if is_new else RemoteLead.State.SEEN)
+
+
 def _discover(client, source, deadline) -> int:
-    """Walk the newest-first list until a lead we've seen, one older than collect_since, or the end."""
+    """Walk the newest-first list until a lead we've seen, one older than collect_since, or the end.
+    Returns how many new leads (in a "new" status) it found."""
     from .ricochet import parse_ricochet_time
     tz = _org_tz(source)
     new_ids = set(int(i) for i in (source.new_status_ids or [8]))
@@ -150,13 +185,9 @@ def _discover(client, source, deadline) -> int:
                 reached_known = True
                 break
             highest = max(highest, rid)
-            try:
-                status_id = int(row.get("current_status_id") or row.get("status_id") or 0)
-            except (TypeError, ValueError):
-                status_id = 0
+            status_id = _status_of(row)
             if status_id in new_ids:
-                found.append(RemoteLead(source=source, remote_id=rid, remote_created_at=created,
-                                        remote_status_id=status_id, vendor=str(row.get("vendor") or "")[:120]))
+                found.append(_row_lead(source, row, rid, created, status_id, new_ids))
         end_of_list = not rows or page >= (total_pages or page)
         if reached_known or end_of_list:
             break
@@ -164,6 +195,7 @@ def _discover(client, source, deadline) -> int:
             break
     if found:
         RemoteLead.objects.bulk_create(found, ignore_conflicts=True)
+    found = [rl for rl in found if rl.state == RemoteLead.State.PENDING]
     # Only move the bookmark once the list was read down to known ground (or its end): if a pass stopped early
     # (time / page limit), the next pass reads from the top again and nothing in between is skipped
     if reached_known or end_of_list:
@@ -273,6 +305,278 @@ def _import_contact(source, data):
 
 
 # ------------------------------------------------------------------------------------------------------------------
+# Lead-age campaigns: every lead (any status) on the day it turns exactly N days old
+# ------------------------------------------------------------------------------------------------------------------
+
+def today_for(source) -> date:
+    """Today in the workspace's time zone (the days a lead's age is counted in)."""
+    return timezone.localtime(timezone.now(), ZoneInfo(_org_tz(source))).date()
+
+
+def due_day(source, days: int, today: date | None = None) -> date:
+    """The day the leads that are exactly `days` old today came in."""
+    return (today or today_for(source)) - timedelta(days=days)
+
+
+def _day_bounds(source, day: date) -> tuple[datetime, datetime]:
+    tz = ZoneInfo(_org_tz(source))
+    start = datetime(day.year, day.month, day.day, tzinfo=tz)
+    return start, start + timedelta(days=1)
+
+
+def _oldest_on(rows, tz):
+    """The oldest lead time on a page (the last row with a readable date), or None."""
+    from .ricochet import parse_ricochet_time
+    for row in reversed(rows):
+        created = parse_ricochet_time(row.get("created_at"), tz)
+        if created is not None:
+            return created
+    return None
+
+
+def _set_progress(source, **progress) -> None:
+    """What the date lookup is doing, for the campaign page's progress bar (saved right away: it's read while
+    the lookup is still running)."""
+    source.lookup_progress = progress
+    LeadSource.objects.filter(pk=source.pk).update(lookup_progress=progress)
+
+
+def _newest_on(rows, tz):
+    from .ricochet import parse_ricochet_time
+    for row in rows:
+        created = parse_ricochet_time(row.get("created_at"), tz)
+        if created is not None:
+            return created
+    return None
+
+
+def _list_day(client, source, day: date) -> int:
+    """Keep every lead (any status) that came in on `day`, without reading the whole list.
+
+    The list is newest first, and Ricochet takes ~5 s a page however deep it is (and answers parallel reads one by
+    one), so the aim is few reads, one after another: page 1 tells how much time a page covers, so the page holding
+    the end of `day` is estimated, read, and the estimate corrected from the pages seen so far (interpolation; a
+    steady flow of leads usually needs 1-3 guesses). Then the day's pages are read. Returns how many leads."""
+    from .ricochet import parse_ricochet_time
+    tz = _org_tz(source)
+    start, end = _day_bounds(source, day)
+    new_ids = set(int(i) for i in (source.new_status_ids or [8]))
+    cache: dict[int, tuple[list, int]] = {}
+
+    def read(n):
+        if n not in cache:
+            cache[n] = client.list_page(n)
+            _set_progress(source, day=day.isoformat(), stage="finding", reads=len(cache),
+                          expected=FIND_EXPECTED_READS, total_pages=total)
+        return cache[n][0]
+
+    total = 1
+    rows = read(1)
+    total = max(1, cache[1][1] or 1)
+
+    # The answer: the first page whose oldest lead is before `end` (it holds the day's newest leads).
+    # lo = a page known to be entirely after `end`; hi = a page known to reach back before `end`.
+    def oldest(n):
+        return _oldest_on(read(n), tz)
+
+    first_old = oldest(1)
+    if first_old is None or first_old < end:
+        answer = 1
+    else:
+        lo, lo_time, hi, hi_time = 1, first_old, total + 1, None
+        newest = _newest_on(rows, tz) or first_old
+        per_page = max((newest - first_old).total_seconds(), 60.0)        # how much time one page covers
+        answer = total
+        while hi - lo > 1 and len(cache) < MAX_FIND_READS:
+            if hi_time is None:
+                guess = lo + int((lo_time - end).total_seconds() / per_page) + 1
+            else:
+                share = (lo_time - end).total_seconds() / max((lo_time - hi_time).total_seconds(), 1.0)
+                guess = lo + max(1, int((hi - lo) * share))
+            guess = min(max(guess, lo + 1), hi - 1)
+            page_rows = read(guess)
+            g_old, g_new = _oldest_on(page_rows, tz), _newest_on(page_rows, tz)
+            if g_old is None or not page_rows:
+                hi, hi_time = guess, end - timedelta(seconds=1)            # past the end of the list
+            elif g_old >= end:
+                lo, lo_time = guess, g_old                                 # still newer than the day: go deeper
+            elif g_new is not None and g_new >= end:
+                answer = guess                                             # the day's newest leads start here
+                break
+            else:
+                hi, hi_time = guess, g_old                                 # went past the day's end: come back
+        else:
+            answer = hi if hi <= total else total
+
+    found, n, past = [], answer, False
+    while n <= total and not past and len(cache) < MAX_FIND_READS + 4:
+        page_rows = read(n)
+        if not page_rows:
+            break
+        for row in page_rows:
+            created = parse_ricochet_time(row.get("created_at"), tz)
+            if created is None or created >= end:
+                continue
+            if created < start:
+                past = True
+                break
+            try:
+                rid = int(row.get("id"))
+            except (TypeError, ValueError):
+                continue
+            found.append(_row_lead(source, row, rid, created, _status_of(row), new_ids))
+        n += 1
+    if found:
+        RemoteLead.objects.bulk_create(found, ignore_conflicts=True)
+    _set_progress(source, day=day.isoformat(), stage="listed", reads=len(cache), expected=FIND_EXPECTED_READS,
+                  total_pages=total, found=len(found))
+    logger.info("lead_sync source=%s found %d lead(s) from %s in %d page read(s) (of %d pages)",
+                source.id, len(found), day, len(cache), total)
+    return len(found)
+
+
+def _day_listed(source, day: date) -> bool:
+    return day.isoformat() in (source.listed_days or {})
+
+
+def _mark_listed(source, day: date, today: date) -> None:
+    """Remember the date was looked up (kept ~3 months, then dropped)."""
+    keep = {d: on for d, on in (source.listed_days or {}).items()
+            if d >= (today - timedelta(days=MAX_LEAD_AGE + 2)).isoformat()}
+    keep[day.isoformat()] = today.isoformat()
+    source.listed_days = keep
+
+
+def _check_reason(detail) -> str:
+    """Why a lead-age lead can't be texted (do-not-text, DNC, or do-not-call), "" when it can."""
+    from .ricochet import _truthy, do_not_text_reason
+    return do_not_text_reason(detail) or ("Marked Do Not Call in Ricochet" if _truthy(detail.get("do_not_call")) else "")
+
+
+def check_age_day(client, source, days: int, deadline) -> tuple[int, int]:
+    """Read again, once today, the details of the leads that came in exactly `days` ago: category, do-not-text /
+    do-not-call / DNC, phone. Textable ones are imported as contacts and join the campaigns for that age and
+    category. Returns (checked now, still to check today, queued in campaigns)."""
+    from .ricochet import lead_category, to_ingest_dict
+    today = today_for(source)
+    start, end = _day_bounds(source, due_day(source, days, today))
+    todo_qs = (RemoteLead.objects.filter(source=source, remote_created_at__gte=start, remote_created_at__lt=end)
+               .exclude(checked_on=today))
+    todo = list(todo_qs.order_by("remote_id")[:DETAIL_BATCH])
+    if not todo or time.monotonic() > deadline:
+        return 0, todo_qs.count(), 0
+
+    def fetch(rl):
+        if time.monotonic() > deadline:
+            return rl, None, None
+        try:
+            return rl, client.lead_detail(rl.remote_id), None
+        except LeadSourceAuthError:
+            raise
+        except LeadSourceError as exc:
+            return rl, None, exc
+
+    with ThreadPoolExecutor(max_workers=AGED_THREADS) as pool:
+        fetched = list(pool.map(fetch, todo))
+
+    checked, ready = 0, []
+    for rl, detail, error in fetched:
+        if detail is None and error is None:
+            continue                                    # out of time: next pass
+        if error is not None:
+            if error.retryable:
+                continue                                # tried again next pass
+            rl.checked_on, rl.textable, rl.note = today, False, error.message[:255]
+            rl.save(update_fields=["checked_on", "textable", "note", "updated_at"])
+            checked += 1
+            continue
+        rl.category = lead_category(detail)
+        reason = _check_reason(detail)
+        data = None if reason else to_ingest_dict(detail, None, lead_id=rl.remote_id, vendor=rl.vendor,
+                                                  category=rl.category)
+        if data is not None and not data["phone"]:
+            reason = "No phone number in Ricochet"
+        if not reason:
+            try:
+                rl.contact = _import_contact(source, data)
+            except Exception as exc:
+                msg = "; ".join(getattr(exc, "messages", []) or [str(exc)])[:220]
+                reason = ("Phone number isn't a valid US mobile number" if "valid phone number" in msg
+                          else f"Couldn't import: {msg}")
+                logger.warning("lead_sync source=%s aged lead=%s import failed: %s", source.id, rl.remote_id, msg)
+        rl.checked_on, rl.textable, rl.note = today, not reason, reason[:255]
+        rl.save(update_fields=["category", "contact", "checked_on", "textable", "note", "updated_at"])
+        checked += 1
+        if rl.textable:
+            ready.append(rl)
+
+    routed = 0
+    if ready:
+        campaigns = list(Campaign.objects.filter(kind=Campaign.Kind.CONTINUOUS, lead_source=source,
+                                                 lead_age_days=days, status__in=ROUTABLE))
+        for rl in ready:
+            for camp in campaigns:
+                if camp.lead_category.lower() == rl.category.lower() and add_lead(camp, rl.contact):
+                    routed += 1
+    return checked, todo_qs.count(), routed
+
+
+def lookup_status(campaign) -> dict:
+    """Where today's lookup for a lead-age campaign is, for the progress bar on its page:
+    waiting (the worker hasn't started it) -> finding (the date in the CRM's list) -> checking (each lead's details)
+    -> done. {} for other campaigns."""
+    source = campaign.lead_source
+    if not campaign.lead_age_days or source is None:
+        return {}
+    today = today_for(source)
+    day = due_day(source, campaign.lead_age_days, today)
+    base = {"day": day.isoformat(), "day_label": f"{day:%b} {day.day}", "category": campaign.lead_category}
+    if not _day_listed(source, day):
+        prog = source.lookup_progress or {}
+        if prog.get("day") == day.isoformat() and prog.get("stage") == "finding":
+            reads, expected = prog.get("reads", 0), max(1, prog.get("expected", 1))
+            return {**base, "stage": "finding", "percent": 5 + int(25 * min(reads, expected) / expected),
+                    "total_pages": prog.get("total_pages", 0)}
+        return {**base, "stage": "waiting", "percent": 0}
+    start, end = _day_bounds(source, day)
+    on_day = RemoteLead.objects.filter(source=source, remote_created_at__gte=start, remote_created_at__lt=end)
+    total = on_day.count()
+    checked = on_day.filter(checked_on=today).count()
+    matched = on_day.filter(checked_on=today, textable=True, category__iexact=campaign.lead_category).count()
+    if checked < total:
+        return {**base, "stage": "checking", "percent": 30 + int(70 * checked / max(1, total)),
+                "total": total, "checked": checked, "matched": matched}
+    return {**base, "stage": "done", "percent": 100, "total": total, "checked": checked, "matched": matched}
+
+
+def aged_campaign_ages(source) -> list[int]:
+    """The lead ages the source's live / paused / scheduled lead-age campaigns use."""
+    return sorted(set(Campaign.objects.filter(kind=Campaign.Kind.CONTINUOUS, lead_source=source, lead_age_days__gt=0,
+                                              status__in=ROUTABLE).values_list("lead_age_days", flat=True)))
+
+
+def _aged_pass(client, source, deadline) -> dict:
+    out = {"aged_checked": 0, "aged_routed": 0, "aged_backlog": False}
+    ages = aged_campaign_ages(source)
+    if not ages:
+        return out
+    today = today_for(source)
+    for days in ages:
+        day = due_day(source, days, today)
+        if not _day_listed(source, day):
+            if time.monotonic() > deadline:
+                out["aged_backlog"] = True
+                continue
+            _list_day(client, source, day)
+            _mark_listed(source, day, today)
+        checked, left, routed = check_age_day(client, source, days, deadline)
+        out["aged_checked"] += checked
+        out["aged_routed"] += routed
+        out["aged_backlog"] = out["aged_backlog"] or left > 0
+    return out
+
+
+# ------------------------------------------------------------------------------------------------------------------
 # Routing leads into campaigns
 # ------------------------------------------------------------------------------------------------------------------
 
@@ -280,9 +584,10 @@ def _import_contact(source, data):
 ROUTABLE = (Campaign.Status.SENDING, Campaign.Status.PAUSED, Campaign.Status.SCHEDULED)
 
 
-def campaign_for_category(source, category):
-    """The continuous campaign texting this category of this source's leads (Live ones first, then oldest)."""
-    return (Campaign.objects.filter(kind=Campaign.Kind.CONTINUOUS, lead_source=source,
+def campaign_for_category(source, category, age: int = 0):
+    """The continuous campaign texting this category of this source's leads at this lead age (0 = new leads as
+    they arrive). Live ones first, then oldest."""
+    return (Campaign.objects.filter(kind=Campaign.Kind.CONTINUOUS, lead_source=source, lead_age_days=age,
                                     lead_category__iexact=category, status__in=ROUTABLE)
             .order_by("-status", "created_at").first())       # sending > scheduled > paused: Live first
 
@@ -294,7 +599,7 @@ def route_lead(rl: RemoteLead) -> Campaign | None:
     # A new category gets its own (paused) campaign only once continuous campaigns are running from this CRM:
     # during setup the leads just wait, and the campaign the user creates in the wizard takes them (backfill)
     if campaign is None and rl.source.auto_create_campaigns and Campaign.objects.filter(
-            lead_source=rl.source, kind=Campaign.Kind.CONTINUOUS).exists():
+            lead_source=rl.source, kind=Campaign.Kind.CONTINUOUS, lead_age_days=0).exists():
         campaign = auto_create_campaign(rl.source, rl.category)
     if campaign is None:
         return None
@@ -396,13 +701,24 @@ def recipient_payload(r: CampaignRecipient) -> dict:
 
 
 def backfill(campaign: Campaign) -> int:
-    """A new continuous campaign takes the leads of its category that already arrived (since collect_since)."""
+    """A new continuous campaign takes the leads of its category that already arrived (since collect_since);
+    a lead-age campaign, the ones that are exactly that old today and already checked (the rest follow as the
+    worker checks them)."""
     added = 0
-    leads = (RemoteLead.objects.filter(source=campaign.lead_source, category__iexact=campaign.lead_category,
-                                       state=RemoteLead.State.READY, contact__isnull=False)
-             .select_related("contact").order_by("remote_id"))
+    age = campaign.lead_age_days or 0
+    if age:
+        source = campaign.lead_source
+        start, end = _day_bounds(source, due_day(source, age))
+        leads = (RemoteLead.objects.filter(source=source, category__iexact=campaign.lead_category,
+                                           remote_created_at__gte=start, remote_created_at__lt=end,
+                                           checked_on=today_for(source), textable=True, contact__isnull=False)
+                 .select_related("contact").order_by("remote_id"))
+    else:
+        leads = (RemoteLead.objects.filter(source=campaign.lead_source, category__iexact=campaign.lead_category,
+                                           state=RemoteLead.State.READY, contact__isnull=False)
+                 .select_related("contact").order_by("remote_id"))
     for rl in leads:
-        owner = campaign_for_category(campaign.lead_source, campaign.lead_category)
+        owner = campaign_for_category(campaign.lead_source, campaign.lead_category, age)
         if owner and owner.id != campaign.id and CampaignRecipient.objects.filter(campaign=owner, contact=rl.contact).exists():
             continue                                    # another campaign already has this lead
         if add_lead(campaign, rl.contact, broadcast=False):
@@ -441,7 +757,7 @@ def category_summary(source: LeadSource) -> dict:
     seen = set(leads.exclude(category="").values_list("category", flat=True).distinct())
     names = {n or "Other" for n in ready} | seen | set(template_categories(source.organization))
     existing = {c.lead_category.lower(): c for c in Campaign.objects.filter(
-        lead_source=source, kind=Campaign.Kind.CONTINUOUS, status__in=ROUTABLE)}
+        lead_source=source, kind=Campaign.Kind.CONTINUOUS, status__in=ROUTABLE, lead_age_days=0)}
     categories = []
     for name in names:
         camp = existing.get(name.lower())
@@ -462,6 +778,24 @@ def category_summary(source: LeadSource) -> dict:
         "auth_failed": source.auth_failed,
         "last_ok_at": source.last_ok_at.isoformat() if source.last_ok_at else "",
     }
+
+
+def age_summary(source: LeadSource, days: int) -> dict:
+    """The wizard's "leads that are exactly N days old": the date, and the lead categories to pick from (the ones
+    this CRM's leads have had, plus the ones the workspace has templates for). Instant: no CRM calls. The leads
+    themselves are found and texted after Save / Launch."""
+    day = due_day(source, days)
+    seen = set(RemoteLead.objects.filter(source=source).exclude(category="")
+               .values_list("category", flat=True).distinct())
+    names = seen | set(template_categories(source.organization))
+    existing = {c.lead_category.lower(): c for c in Campaign.objects.filter(
+        lead_source=source, kind=Campaign.Kind.CONTINUOUS, status__in=ROUTABLE, lead_age_days=days)}
+    categories = [{"name": n, "count": None, "campaign_id": existing[n.lower()].id if n.lower() in existing else None,
+                   "campaign_name": existing[n.lower()].name if n.lower() in existing else ""}
+                  for n in sorted(names)]
+    return {"days": days, "day": day.isoformat(), "day_label": f"{day:%a, %b} {day.day}, {day.year}",
+            "categories": categories, "ready": True,
+            "last_error": source.last_error, "auth_failed": source.auth_failed}
 
 
 def sync_due_sources(now=None, budget_seconds: float = 8.0) -> int:
