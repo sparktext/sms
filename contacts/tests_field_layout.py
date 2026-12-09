@@ -257,3 +257,19 @@ class RicochetClippedKeyTests(TestCase):
         self.assertNotIn("Lead age", shown["applicant"])
         self.assertFalse(shown.get("home"))                               # $0 / 0 mortgage values are empty
         self.assertIn("ricochet_lead_id", shown["tracking"])
+
+    def test_the_third_cars_vin_filed_as_primary_phone_result_goes_to_vehicle_3(self):
+        lead = SimpleNamespace(first_name="Estella", last_name="Huerta", phone="", email="", source="x")
+        data = {"rd_vehicle_ownership": "Owned", "driver_3_make_of_vehicle": "FORD",
+                "primary_phone_result": "2FAFP739*WX******", "nd_driver_1st_accident_date": "2025/12/01",
+                "nd_driver_first_name": "Luis"}
+        sections = {s["id"]: s for s in build_field_layout(fields(data), lead)["sections"]}
+        v3 = sections["vehicles"]["cards"][0]
+        self.assertEqual(v3["title"], "Vehicle 3 · FORD")
+        self.assertIn(("VIN", "2FAFP739*WX******"), [(f["label"], f["display"]) for f in v3["fields"]])
+        self.assertNotIn("other", sections)
+        d2 = next(c for c in sections["drivers"]["cards"] if c["title"].startswith("Driver 2"))
+        self.assertIn("Dec 1, 2025", [f["display"] for f in d2["fields"]])
+        # not a VIN, or no third car: left where it was
+        alone = build_field_layout(fields({"primary_phone_result": "Answered"}), lead)
+        self.assertEqual(alone["sections"][-1]["cards"][0]["fields"][-1]["key"], "primary_phone_result")

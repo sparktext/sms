@@ -97,7 +97,7 @@ SECTIONS: list[dict[str, Any]] = [
 
 _TOPIC_RULES: list[tuple[str, tuple[str, ...], tuple[str, ...]]] = [
     # (section id, exact keys, key prefixes / fragments matched at the start)
-    (TRACKING, ("lead_id", "ricochet_lead_id", "ref_id", "lead_source", "main_state", "imported", "merged",
+    (TRACKING, ("lead_id", "lead_type_id", "ricochet_lead_id", "ref_id", "lead_source", "main_state", "imported", "merged",
                 "posted", "pulled", "in_es", "is_test", "is_inbound", "is_outbound", "order_number", "bid_price",
                 "dd_checked", "external_crm_lead_id", "wufooemail", "email_consent", "email_subscribe", "is_dnc",
                 "is_dnt", "lead_main_state", "leadreturn", "assignment", "universal_leadid", "ip_address",
@@ -116,7 +116,7 @@ _TOPIC_RULES: list[tuple[str, tuple[str, ...], tuple[str, ...]]] = [
     ("home", ("foundation", "stories", "bathrooms", "bedrooms", "square_feet", "year_built", "fire_places",
               "fireplaces", "purchase_price", "pool"),
      ("dwelling", "garage", "exterior_wall", "roof", "property", "hazard", "mortgagee", "home_", "construction",
-      "heating", "alarm", "sprinkler", "swimming", "mortgage", "loan_to_value", "additional_cash",
+      "heating", "alarm", "sprinkler", "swimming", "mortgage", "purchase_year", "loan_to_value", "additional_cash",
       "minimum_payment")),
     ("insurance", ("cost", "deductible", "uninsured", "insured_since", "have_insurance", "denied_coverage",
                    "tort_option", "bodily"),
@@ -203,7 +203,7 @@ def display_value(key: str, value: Any) -> str:
     if m and int(m.group(1)) < 24:
         hour, minute = int(m.group(1)), m.group(2)
         return f"{(hour % 12) or 12}:{minute} {'AM' if hour < 12 else 'PM'}"
-    m = re.fullmatch(r"(\d{4})-(\d{2})-(\d{2})", text)
+    m = re.fullmatch(r"(\d{4})[-/](\d{2})[-/](\d{2})", text)
     if m:
         try:
             d = datetime(int(m.group(1)), int(m.group(2)), int(m.group(3)))
@@ -276,6 +276,9 @@ _DRIVER_ORDER = ("first_name", "last_name", "name", "dob", "birthdate", "gender"
 _VEHICLE_ORDER = ("year", "make", "model", "vin", "ownership", "primary_use", "estimated")
 # "Relation to applicant" always arrives with a second driver: it says who that driver is to the applicant
 _RELATION_KEYS = ("relation_to_applicant", "relationship_to_applicant", "relation")
+# Ricochet sends the 3rd vehicle's VIN under "primary_phone_result" (seen on every lead that has it)
+_MISFILED_VIN_KEYS = ("primary_phone_result",)
+_VIN_LIKE = re.compile(r"[A-HJ-NPR-Z0-9*]{17}")
 
 
 def _applicant_as_driver(contact, applicant_items: list[dict], own: list[dict]) -> list[dict]:
@@ -322,6 +325,16 @@ def build_field_layout(fields, contact=None) -> dict[str, Any]:
             plain.setdefault(topic_of(f.key), []).append(item)
     if contact is not None:
         plain["applicant"] = identity_items(contact) + plain.get("applicant", [])
+
+    v3 = entities.get(("vehicle", 3))
+    if v3 and not any(i["rest"].endswith("vin") and not i["empty"] for i in v3):
+        for items in plain.values():
+            vin = next((i for i in items if i["key"].lower() in _MISFILED_VIN_KEYS
+                        and _VIN_LIKE.fullmatch(str(i["value"]).strip().upper())), None)
+            if vin:
+                items.remove(vin)
+                v3.append(dict(vin, label="VIN", rest="vin"))
+                break
 
     if ("driver", 2) in entities:
         applicant = plain.get("applicant", [])
