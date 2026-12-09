@@ -44,7 +44,8 @@ class InactivityLogoutMiddleware:
 
             # Refresh the timestamp on every request the person made. A page checking in the background (hot leads,
             # calls to claim) isn't the person being active: an open tab must not keep them signed in forever.
-            if not background:
+            # Written at most once a minute: saving the session on every page was a database write per click
+            if not background and (last_activity is None or now - last_activity >= 60):
                 request.session["last_activity"] = now
                 request.session.modified = True
 
