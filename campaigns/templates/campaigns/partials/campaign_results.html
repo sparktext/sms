@@ -48,10 +48,10 @@
       <div class="text-2xl font-bold text-gray-900 tabular-nums mt-1">{{ results.positive_leads }}</div>
       <div class="text-[11px] text-gray-400 mt-0.5">of {{ results.leads }} lead{{ results.leads|pluralize }} texted · {{ results.total.positive_rate }}% of texts</div>
     </div>
-    <div class="bg-white rounded-2xl border border-gray-200 shadow-2xs p-4" title="Someone clicked Call (or the call was marked done) after this campaign texted the lead">
-      <div class="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-gray-400"><span class="w-2.5 h-0.5 rounded-full" style="background:#f47230"></span>Leads called</div>
-      <div class="text-2xl font-bold text-gray-900 tabular-nums mt-1">{{ results.called_leads }}</div>
-      <div class="text-[11px] text-gray-400 mt-0.5">{{ results.booked_leads }} with a call booked</div>
+    <div class="bg-white rounded-2xl border border-gray-200 shadow-2xs p-4" title="Leads with a call on the calendar (booked by Gemma or a person, not cancelled) after this campaign texted them">
+      <div class="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-gray-400"><span class="w-2.5 h-0.5 rounded-full" style="background:#f47230"></span>Calls booked</div>
+      <div class="text-2xl font-bold text-gray-900 tabular-nums mt-1">{{ results.booked_leads }}</div>
+      <div class="text-[11px] text-gray-400 mt-0.5">{{ results.gemma_booked_leads }} booked by Gemma</div>
     </div>
     <div class="bg-white rounded-2xl border border-gray-200 shadow-2xs p-4" title="Sent STOP or joined the opt-out list any time after this campaign texted them">
       <div class="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-gray-400"><span class="w-2.5 h-0.5 rounded-full" style="background:#00b894"></span>Opted out</div>
@@ -119,7 +119,7 @@
       </ul>
       <div class="cr-chart relative mt-2" data-cr-chart="bars" data-cr-points="cr-points-daily">
         <svg viewBox="0 0 {{ b.width }} {{ b.height }}" class="w-full h-auto block" role="img"
-             aria-label="New leads each day since the first send: positive replies, leads called and opt-outs">
+             aria-label="New leads each day since the first send: positive replies, calls booked and opt-outs">
           <rect data-cr-band x="0" y="{{ b.plot_top }}" width="{{ b.band_w }}" height="{{ b.plot_height }}" fill="var(--cr-grid)" visibility="hidden"/>
           {% for g in b.grid %}
           <line x1="{{ b.plot_left }}" x2="{{ b.plot_right }}" y1="{{ g.y }}" y2="{{ g.y }}" stroke="var(--cr-grid)" stroke-width="1"/>

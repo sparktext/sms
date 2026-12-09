@@ -140,7 +140,7 @@ def by_day(items) -> list[dict]:
 
 SERIES = (  # (key, label, colour): the chart's lines, in the palette's fixed order
     ("positive", "Positive replies", "#257de0"),
-    ("called", "Leads called", "#f47230"),
+    ("booked", "Calls booked", "#f47230"),
     ("opted_out", "Opted out", "#00b894"),
 )
 CHART_DAYS = 30                    # the chart covers the first month after the first send
@@ -149,8 +149,8 @@ SOLD_STAGES = {"Sold", "Won"}      # "Won": the older name, kept on old leads
 
 def _lead_events(org, first_text: dict, items: list[Outcome]) -> dict[str, dict[int, datetime]]:
     """When each lead first did each thing after this campaign first texted them (any time after, not only
-    within the reply window): replied positively, was called, opted out; plus when a call was booked. And who
-    the team talked to and who bought (sets: a stage has no date)."""
+    within the reply window): replied positively, got a call booked (not cancelled), opted out. And sets (a stage
+    has no date): whose call Gemma booked, who the team talked to, who bought."""
     from compliance.models import OptOut
     from contacts.models import Contact
     from scheduling.models import CalendarEvent
@@ -175,18 +175,19 @@ def _lead_events(org, first_text: dict, items: list[Outcome]) -> dict[str, dict[
         cid = phones[phone]
         if at >= first_text[cid] and (cid not in opted or at < opted[cid]):
             opted[cid] = at
-    called, booked = {}, {}
-    for cid, answered, status, start, created, call_stage in (
+    booked, by_gemma = {}, set()
+    for cid, answered, status, start, created, call_stage, source in (
             CalendarEvent.objects.filter(organization=org, kind=CalendarEvent.Kind.CALL, contact_id__in=first_text)
-            .values_list("contact_id", "answered_at", "status", "start_at", "created_at", "call_stage")):
+            .values_list("contact_id", "answered_at", "status", "start_at", "created_at", "call_stage", "source")):
         made = answered or (start if status == CalendarEvent.Status.COMPLETED else None)
-        if made and made >= first_text[cid] and (cid not in called or made < called[cid]):
-            called[cid] = made
         if made and made >= first_text[cid] and call_stage == "Talked":
             talked.add(cid)
-        if created >= first_text[cid] and (cid not in booked or created < booked[cid]):
-            booked[cid] = created
-    return {"positive": positive, "called": called, "opted_out": opted, "booked": booked, "talked": talked,
+        if created >= first_text[cid] and status != CalendarEvent.Status.CANCELLED:
+            if cid not in booked or created < booked[cid]:
+                booked[cid] = created
+            if source == CalendarEvent.Source.AI:
+                by_gemma.add(cid)
+    return {"positive": positive, "booked": booked, "opted_out": opted, "by_gemma": by_gemma, "talked": talked,
             "sold": sold}
 
 
@@ -310,7 +311,7 @@ def _daily_bars(new: dict[str, list[int]], days: list[date]) -> dict:
 def _breakdown(leads: int, events: dict) -> list[dict]:
     """Every lead texted, then how many of them did each thing: bars as a share of the leads texted."""
     rows = [("Leads texted", leads, "#94a3b8"), ("Positive replies", len(events["positive"]), SERIES[0][2]),
-            ("Leads called", len(events["called"]), SERIES[1][2]), ("Talked", len(events["talked"]), "#94a3b8"),
+            ("Calls booked", len(events["booked"]), SERIES[1][2]), ("Talked", len(events["talked"]), "#94a3b8"),
             ("Sold", len(events["sold"]), "#94a3b8"), ("Opted out", len(events["opted_out"]), SERIES[2][2])]
     return [{"label": label, "value": v, "colour": colour,
              "pct": round(100 * v / leads, 1) if leads else 0.0} for label, v, colour in rows]
@@ -341,8 +342,8 @@ def campaign_report(campaign) -> dict | None:
     return {
         "total": total, "days": days if len(days) > 1 else [],
         "leads": len(first_text),
-        "positive_leads": len(events["positive"]), "called_leads": len(events["called"]),
-        "opted_out_leads": len(events["opted_out"]), "booked_leads": len(events["booked"]),
+        "positive_leads": len(events["positive"]), "booked_leads": len(events["booked"]),
+        "gemma_booked_leads": len(events["by_gemma"]), "opted_out_leads": len(events["opted_out"]),
         "talked_leads": len(events["talked"]), "sold_leads": len(events["sold"]),
         "talked_pct": _pct(len(events["talked"]), len(first_text)), "sold_pct": _pct(len(events["sold"]), len(first_text)),
         "chart": _timeline(events, min(first_text.values()), zone, timezone.now().astimezone(zone).date()),

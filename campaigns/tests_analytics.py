@@ -98,8 +98,7 @@ class CreditingTests(AnalyticsBase):
         self.lead("Di", fields={"state": "CA", "stage": "Sold"})                     # sold: talked too
         self.lead("Ed", fields={"state": "CA", "stage": "New Lead"})
         report = an.campaign_report(self.root)
-        self.assertEqual((report["leads"], report["called_leads"], report["talked_leads"], report["sold_leads"]),
-                         (5, 2, 3, 1))
+        self.assertEqual((report["leads"], report["talked_leads"], report["sold_leads"]), (5, 3, 1))
         self.assertEqual((report["talked_pct"], report["sold_pct"]), (60.0, 20.0))
 
 
@@ -124,7 +123,7 @@ class PageTests(AnalyticsBase):
         self.assertIn('data-cd-tab="analytics"', html)
         self.assertIn('data-cd-tab="details"', html)
         self.assertIn('data-initial="analytics"', html)
-        for words in ("Total audience", "Talked", "Sold", "Positive replies", "Leads called", "Opted out",
+        for words in ("Total audience", "Talked", "Sold", "Positive replies", "Calls booked", "Opted out",
                       "Message Template"):
             self.assertIn(words, html)
         for gone in ("metric-no-receipt-count", "metric-failed-count", "metric-sent-count", "metric-skipped-count",
@@ -140,21 +139,26 @@ class PageTests(AnalyticsBase):
         html = self.page(self.owner)
         self.assertRegex(html, r'id="metric-total-audience"[^>]*>7<')
 
-    def test_leads_called_and_opted_out_after_the_send(self):
-        called = self.lead("Bo")
-        CalendarEvent.objects.create(organization=self.org, title="Call Bo", contact=called,
-                                     kind=CalendarEvent.Kind.CALL, start_at=T0 + timedelta(days=2),
-                                     end_at=T0 + timedelta(days=2, minutes=15), answered_at=T0 + timedelta(days=2))
-        before = self.lead("Cy")                                                  # called before the text: not this campaign
-        CalendarEvent.objects.create(organization=self.org, title="Call Cy", contact=before,
-                                     kind=CalendarEvent.Kind.CALL, start_at=T0 - timedelta(days=2),
-                                     end_at=T0 - timedelta(days=2), answered_at=T0 - timedelta(days=2))
-        late = self.lead("Di")                                                    # opted out a week later: still counts
+    def book(self, contact, booked_at, **kw):
+        e = CalendarEvent.objects.create(organization=self.org, title="Call", contact=contact,
+                                         kind=CalendarEvent.Kind.CALL, start_at=booked_at + timedelta(days=1),
+                                         end_at=booked_at + timedelta(days=1, minutes=15), **kw)
+        CalendarEvent.objects.filter(pk=e.pk).update(created_at=booked_at)
+
+    def test_calls_booked_and_opted_out_after_the_send(self):
+        self.book(self.lead("Bo"), T0 + timedelta(days=1), source=CalendarEvent.Source.AI)      # Gemma booked it
+        self.book(self.lead("Cy"), T0 + timedelta(days=3))                                      # an agent did
+        self.book(self.lead("Di"), T0 - timedelta(days=2))                       # before the text: not this campaign
+        self.book(self.lead("Ed"), T0 + timedelta(days=1), status=CalendarEvent.Status.CANCELLED)   # cancelled
+        late = self.lead("Flo")                                                   # opted out a week later: still counts
         OptOut.objects.create(organization=self.org, phone=late.phone, source=ConsentEvent.Source.MANUAL,
                               opted_out_at=T0 + timedelta(days=7))
         report = an.campaign_report(self.root)
-        self.assertEqual((report["leads"], report["called_leads"], report["opted_out_leads"],
-                          report["positive_leads"]), (4, 1, 1, 1))
+        self.assertEqual((report["leads"], report["booked_leads"], report["gemma_booked_leads"],
+                          report["opted_out_leads"], report["positive_leads"]), (6, 2, 1, 1, 1))
+        new = [{v["key"]: v["value"] for v in p["values"]} for p in report["chart"]["daily"]["points"]]
+        self.assertEqual((new[1]["booked"], new[3]["booked"]), (1, 1))            # on the day each was booked
+        self.assertIn("1 booked by Gemma", self.page(self.owner))
 
     def test_chart_types_per_day_and_breakdown(self):
         bo = self.lead("Bo")
@@ -168,7 +172,7 @@ class PageTests(AnalyticsBase):
         self.assertEqual(sum(n["positive"] for n in new), 2)                         # new each day, not running
         self.assertEqual(len(report["chart"]["daily"]["bars"]), 3)                   # no bar for a zero
         self.assertEqual([(r["label"], r["value"], r["pct"]) for r in report["breakdown"]],
-                         [("Leads texted", 2, 100.0), ("Positive replies", 2, 100.0), ("Leads called", 0, 0.0),
+                         [("Leads texted", 2, 100.0), ("Positive replies", 2, 100.0), ("Calls booked", 0, 0.0),
                           ("Talked", 0, 0.0), ("Sold", 0, 0.0), ("Opted out", 1, 50.0)])
         html = self.page(self.owner)
         for words in ("Running total", "Per day", "Breakdown", 'id="cr-points-total"', 'id="cr-points-daily"'):
