@@ -202,7 +202,7 @@ def _timeline(events: dict, start: datetime, zone, today: date) -> dict | None:
     if n < 2:
         return None
     width, height, pad_l, pad_r, pad_t, pad_b = 640, 200, 34, 118, 12, 26
-    counts = {}
+    counts, new = {}, {}
     for key, _, _ in SERIES:
         per_day = [0] * n
         for at in events[key].values():
@@ -213,10 +213,8 @@ def _timeline(events: dict, start: datetime, zone, today: date) -> dict | None:
         for c in per_day:
             total += c
             running.append(total)
-        counts[key] = running
-    top = max([1] + [v for vals in counts.values() for v in vals])
-    step = max(1, -(-top // 4))                                      # 4 gridlines, whole numbers
-    top = step * 4
+        counts[key], new[key] = running, per_day
+    top, step = _scale(max([0] + [v for vals in counts.values() for v in vals]))
     plot_w, plot_h = width - pad_l - pad_r, height - pad_t - pad_b
 
     def x(i):
@@ -258,7 +256,67 @@ def _timeline(events: dict, start: datetime, zone, today: date) -> dict | None:
                     "values": [{"key": k, "label": lbl, "colour": col, "value": counts[k][i], "y": y(counts[k][i])}
                                for k, lbl, col in SERIES]}
                    for i, d in enumerate(days)],
+        "daily": _daily_bars(new, days),
     }
+
+
+def _scale(biggest: int) -> tuple[int, int]:
+    """The axis top and gridline step: 4 gridlines on whole numbers."""
+    step = max(1, -(-max(1, biggest) // 4))
+    return step * 4, step
+
+
+def _bar_path(x: float, w: float, base: float, top: float) -> str:
+    """A bar standing on the baseline, its top corners rounded (up to 4px), its foot square."""
+    r = min(4.0, w / 2, base - top)
+    return (f"M{x:.1f},{base:.1f}V{top + r:.1f}Q{x:.1f},{top:.1f} {x + r:.1f},{top:.1f}"
+            f"H{x + w - r:.1f}Q{x + w:.1f},{top:.1f} {x + w:.1f},{top + r:.1f}V{base:.1f}Z")
+
+
+def _daily_bars(new: dict[str, list[int]], days: list[date]) -> dict:
+    """New leads each day, one bar per series side by side (2px apart), as SVG paths plus the hover numbers."""
+    width, height, pad_l, pad_r, pad_t, pad_b = 640, 200, 34, 12, 12, 26
+    plot_w, plot_h = width - pad_l - pad_r, height - pad_t - pad_b
+    n, k, gap = len(days), len(SERIES), 2
+    top, step = _scale(max([0] + [v for vals in new.values() for v in vals]))
+    group = plot_w / n
+    bar = max(1.5, min(12.0, (group * 0.8 - gap * (k - 1)) / k))
+    used = bar * k + gap * (k - 1)
+    base = pad_t + plot_h
+
+    def y(v):
+        return round(pad_t + plot_h * (1 - v / top), 1)
+
+    bars, points = [], []
+    for i, d in enumerate(days):
+        left = pad_l + group * i + (group - used) / 2
+        for j, (key, _, colour) in enumerate(SERIES):
+            v = new[key][i]
+            if v:
+                bars.append({"d": _bar_path(left + j * (bar + gap), bar, base, y(v)), "colour": colour})
+        points.append({"x": round(pad_l + group * (i + 0.5), 1), "band_x": round(pad_l + group * i, 1),
+                       "label": f"{d:%a, %b} {d.day}",
+                       "values": [{"key": key, "label": lbl, "colour": col, "value": new[key][i]}
+                                  for key, lbl, col in SERIES]})
+    tick_every = max(1, -(-n // 6))
+    return {
+        "width": width, "height": height, "plot_left": pad_l, "plot_right": width - pad_r, "plot_top": pad_t,
+        "plot_bottom": base, "plot_width": plot_w, "plot_height": plot_h, "axis_x": pad_l - 6,
+        "tick_y": height - 6, "band_w": round(group, 1), "bars": bars,
+        "grid": [{"y": y(v), "label": v} for v in range(0, top + 1, step)],
+        "ticks": [{"x": p["x"], "label": f"{d:%b} {d.day}"} for i, (p, d) in enumerate(zip(points, days, strict=True))
+                  if i % tick_every == 0],
+        "points": points,
+    }
+
+
+def _breakdown(leads: int, events: dict) -> list[dict]:
+    """Every lead texted, then how many of them did each thing: bars as a share of the leads texted."""
+    rows = [("Leads texted", leads, "#94a3b8"), ("Positive replies", len(events["positive"]), SERIES[0][2]),
+            ("Leads called", len(events["called"]), SERIES[1][2]), ("Call booked", len(events["booked"]), "#94a3b8"),
+            ("Opted out", len(events["opted_out"]), SERIES[2][2])]
+    return [{"label": label, "value": v, "colour": colour,
+             "pct": round(100 * v / leads, 1) if leads else 0.0} for label, v, colour in rows]
 
 
 def campaign_report(campaign) -> dict | None:
@@ -285,5 +343,5 @@ def campaign_report(campaign) -> dict | None:
         "positive_leads": len(events["positive"]), "called_leads": len(events["called"]),
         "opted_out_leads": len(events["opted_out"]), "booked_leads": len(events["booked"]),
         "chart": _timeline(events, min(first_text.values()), zone, timezone.now().astimezone(zone).date()),
-        "chart_days": CHART_DAYS,
+        "chart_days": CHART_DAYS, "breakdown": _breakdown(len(first_text), events),
     }

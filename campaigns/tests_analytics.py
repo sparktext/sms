@@ -142,6 +142,24 @@ class PageTests(AnalyticsBase):
         self.assertEqual((report["leads"], report["called_leads"], report["opted_out_leads"],
                           report["positive_leads"]), (4, 1, 1, 1))
 
+    def test_chart_types_per_day_and_breakdown(self):
+        bo = self.lead("Bo")
+        self.reply(bo, T0 + timedelta(days=2, hours=1), "sure")                      # positive on day 3
+        OptOut.objects.create(organization=self.org, phone=bo.phone, source=ConsentEvent.Source.MANUAL,
+                              opted_out_at=T0 + timedelta(days=4))
+        report = an.campaign_report(self.root)
+        daily = report["chart"]["daily"]["points"]
+        new = [{v["key"]: v["value"] for v in p["values"]} for p in daily]
+        self.assertEqual((new[0]["positive"], new[2]["positive"], new[4]["opted_out"]), (1, 1, 1))
+        self.assertEqual(sum(n["positive"] for n in new), 2)                         # new each day, not running
+        self.assertEqual(len(report["chart"]["daily"]["bars"]), 3)                   # no bar for a zero
+        self.assertEqual([(r["label"], r["value"], r["pct"]) for r in report["breakdown"]],
+                         [("Leads texted", 2, 100.0), ("Positive replies", 2, 100.0), ("Leads called", 0, 0.0),
+                          ("Call booked", 0, 0.0), ("Opted out", 1, 50.0)])
+        html = self.page(self.owner)
+        for words in ("Running total", "Per day", "Breakdown", 'id="cr-points-total"', 'id="cr-points-daily"'):
+            self.assertIn(words, html)
+
     def test_the_report_covers_the_follow_up_days(self):
         lead = self.lead("Bo")
         self.text(lead, self.day1, T0 + timedelta(days=1))
