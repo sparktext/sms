@@ -5,12 +5,9 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>{% block title %}SparkText{% endblock %}</title>
 
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link
-      href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap"
-      rel="stylesheet"
-    />
+    {# Inter is served from our own static files (see src/css/app.css): fetched alongside the CSS, so text is #}
+    {# drawn in it from the first paint instead of swapping fonts (and re-flowing) once Google's copy arrived #}
+    <link rel="preload" href="{% static 'fonts/inter-latin-wght-normal.woff2' %}" as="font" type="font/woff2" crossorigin />
     <link rel="stylesheet" href="{% static_v 'css/app.css' %}" />
     <link rel="icon" type="image/png" href="{% static 'img/favicon.png' %}" />
     <link rel="shortcut icon" href="{% static 'img/favicon.ico' %}" />

@@ -98,6 +98,17 @@
 {% csrf_token %}
 
 <div id="contactSplit" class="relative grid grid-cols-1 2xl:grid-cols-[minmax(0,1fr)_var(--contact-right-w)] 2xl:[--contact-right-w:520px] min-[112.5rem]:[--contact-right-w:600px] gap-6 items-start">
+  <script>
+    // The panel width this person dragged to, applied before the columns are drawn (not after, which reflowed the page)
+    try {
+      const w = parseFloat(localStorage.getItem("contactRightPanelWidth"));
+      const grid = document.getElementById("contactSplit");
+      if (w && window.matchMedia("(min-width: 1536px)").matches) {
+        const max = Math.max(300, grid.clientWidth - 24 - 440);
+        grid.style.setProperty("--contact-right-w", Math.round(Math.min(max, Math.max(300, w))) + "px");
+      }
+    } catch (_) {}
+  </script>
 
   <!-- Drag handle between the two columns (lg+). Drag to resize, double-click to reset, arrow keys work too. -->
   <div id="contactSplitHandle" role="separator" aria-orientation="vertical" tabindex="0"
