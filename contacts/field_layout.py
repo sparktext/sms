@@ -36,8 +36,14 @@ _ENTITY = r"(driver|vehicle|car|auto)"
 _ORD_FIRST = re.compile(rf"^{_ORD}_{_ENTITY}s?(?:_s)?_(.+)$")
 # "driver_4_model_of_vehicle", "vehicle_one_collision", "driver4_dob"
 _ENTITY_FIRST = re.compile(rf"^{_ENTITY}_?{_ORD}_(.+)$")
+# Ricochet keys lose their leading digits on import: "1st_driver_first_name" is stored as "st_driver_first_name",
+# "2nd_vehicle_make" as "nd_vehicle_make" (3rd -> rd_, 4th and up -> th_)
+_CLIPPED = {"st": 1, "nd": 2, "rd": 3, "th": 4}
+_CLIPPED_FIRST = re.compile(rf"^(st|nd|rd|th)_{_ENTITY}s?(?:_s)?_(.+)$")
+# "primary_driver_credit_rating", "primary_driver_sr_22": the applicant, Driver 1
+_PRIMARY_DRIVER = re.compile(r"^primary_driver_(.+)$")
 
-_REST_LABELS = {"dob": "Date of birth", "s_dob": "Date of birth", "vin": "VIN", "license": "License",
+_REST_LABELS = {"dob": "Date of birth", "s_dob": "Date of birth", "birthdate": "Date of birth", "sr_22": "SR-22", "vin": "VIN", "license": "License",
                 "s_last_name": "Last name", "s_first_name": "First name"}
 
 
@@ -45,8 +51,14 @@ def entity_of(key: str) -> tuple[str, int, str] | None:
     """("driver" | "vehicle", number, rest of the key) for a numbered driver/vehicle key, else None."""
     k = re.sub(r"^field_", "", str(key).lower())
     m = _ORD_FIRST.match(k)
+    clipped = _CLIPPED_FIRST.match(k)
+    primary = _PRIMARY_DRIVER.match(k)
     if m:
         number, kind, rest = _ORDINALS[m.group(1)], m.group(2), m.group(3)
+    elif clipped:
+        number, kind, rest = _CLIPPED[clipped.group(1)], clipped.group(2), clipped.group(3)
+    elif primary:
+        number, kind, rest = 1, "driver", primary.group(1)
     else:
         m = _ENTITY_FIRST.match(k)
         if not m:
@@ -85,13 +97,17 @@ SECTIONS: list[dict[str, Any]] = [
 
 _TOPIC_RULES: list[tuple[str, tuple[str, ...], tuple[str, ...]]] = [
     # (section id, exact keys, key prefixes / fragments matched at the start)
-    (TRACKING, ("lead_id", "external_crm_lead_id", "wufooemail", "email_consent", "email_subscribe", "is_dnc",
+    (TRACKING, ("lead_id", "ricochet_lead_id", "ref_id", "lead_source", "main_state", "imported", "merged",
+                "posted", "pulled", "in_es", "is_test", "is_inbound", "is_outbound", "order_number", "bid_price",
+                "dd_checked", "external_crm_lead_id", "wufooemail", "email_consent", "email_subscribe", "is_dnc",
                 "is_dnt", "lead_main_state", "leadreturn", "assignment", "universal_leadid", "ip_address",
                 "user_agent", "landing_page", "sub_id", "affiliate_id", "detail", "lead_data", "payload"),
      ("ftc_", "form", "enhanced_targeting", "eqlead", "vendor_", "utm_", "tcpa", "trusted_form", "trustedform",
-      "jornaya", "leadid", "click_id", "gclid", "fbclid", "source_id", "campaign_id", "ping_", "post_")),
+      "jornaya", "leadid", "click_id", "gclid", "fbclid", "source_id", "campaign_id", "ping_", "post_",
+      "company_campaign", "campaign_stop", "completed_drip", "in_big_data", "perfect_vm", "undelivered_",
+      "unreachable_")),
     ("referral", (), ("referral", "referrer", "referred")),
-    ("activity", ("notes", "status", "total_calls", "product"),
+    ("activity", ("notes", "status", "total_calls", "product", "lead_type", "age_in_days"),
      ("lead_status", "lead_owner", "lead_tags", "lead_notes", "lead_created", "first_call", "last_call",
       "last_status", "return_reason", "call_", "disposition", "next_follow")),
     ("quote", ("total_quoted", "savings"), ("our_price", "quote", "quoted_")),
@@ -100,10 +116,12 @@ _TOPIC_RULES: list[tuple[str, tuple[str, ...], tuple[str, ...]]] = [
     ("home", ("foundation", "stories", "bathrooms", "bedrooms", "square_feet", "year_built", "fire_places",
               "fireplaces", "purchase_price", "pool"),
      ("dwelling", "garage", "exterior_wall", "roof", "property", "hazard", "mortgagee", "home_", "construction",
-      "heating", "alarm", "sprinkler", "swimming")),
+      "heating", "alarm", "sprinkler", "swimming", "mortgage", "loan_to_value", "additional_cash",
+      "minimum_payment")),
     ("insurance", ("cost", "deductible", "uninsured", "insured_since", "have_insurance", "denied_coverage",
                    "tort_option", "bodily"),
-     ("current", "insurer", "carrier", "policy", "coverage", "continuous", "prior_", "bodily", "liability")),
+     ("current", "insurer", "carrier", "policy", "coverage", "continuous", "prior_", "bodily", "liability",
+      "level_of_coverage", "requested_coverage", "years_at_current_insurer", "years_with")),
     ("address", ("city", "state", "county", "country"),
      ("address", "zip", "postal", "residence", "years_at_res", "months_at_res", "own_rent", "street")),
     ("applicant", ("gender", "dob", "birthdate", "age", "education", "occupation", "student", "credit",
@@ -127,17 +145,19 @@ def topic_of(key: str) -> str:
 
 _BOOL_KEY = re.compile(
     r"^(is_|has_|have_|currently_|email_|sms_|enhanced_targeting|uninsured|student|spanish|bankruptcy|denied|"
-    r"family_death|license_suspended|suspended|homeowner|military)|(_consent|_subscribe|_intent|_opt_in|_flag)$")
-_MONEY_KEY = re.compile(r"(price|cost|value|amount|savings|premium|income|deductible)")
+    r"family_death|license_suspended|suspended|homeowner|military|quoted$)|(_consent|_subscribe|_intent|_opt_in|_flag)$")
+_MONEY_KEY = re.compile(r"(price|cost|value|amount|savings|premium|income|deductible|cash|payment)")
+# A "0" here means the vendor had nothing (mortgage fields on an auto lead)
+_ZERO_IS_NONE = re.compile(r"(year|make|model|vin|name|dob|_interest|mileage)(_of_vehicle)?$")
 _TRUE, _FALSE = {"true", "yes", "y"}, {"false", "no", "n"}
 _BIRTH_KEY = re.compile(r"(dob|birth_?date|date_of_birth)$")
 
 
 def _birth_text(text: str, today: date | None = None) -> str:
-    """"12/22/1974" or "1974-12-22" -> "Dec 22, 1974 · age 51" ("" when it isn't a date)."""
+    """"12/22/1974", "1974-12-22" or "1974/12/22" -> "Dec 22, 1974 · age 51" ("" when it isn't a date)."""
     m = re.fullmatch(r"(\d{1,2})/(\d{1,2})/(\d{4})", text)
     parts = (m.group(3), m.group(1), m.group(2)) if m else None
-    m = re.fullmatch(r"(\d{4})-(\d{2})-(\d{2})", text)
+    m = re.fullmatch(r"(\d{4})[-/](\d{2})[-/](\d{2})", text)
     if m:
         parts = m.groups()
     if not parts:
@@ -171,7 +191,7 @@ def display_value(key: str, value: Any) -> str:
         return "Yes" if text == "1" else "No"
     if text == "0" and (k.endswith(("_id", "uuid")) or k == "id"):
         return ""                                            # a "0" id means "none"
-    if text == "0" and re.search(r"(year|make|model|vin|name|dob)(_of_vehicle)?$", k):
+    if text == "0" and _ZERO_IS_NONE.search(k):
         return ""                                            # an unused vehicle/driver slot ("Vehicle 3: year 0")
     if "phone" in k:
         return _phone(text)
@@ -193,8 +213,12 @@ def display_value(key: str, value: Any) -> str:
     iso = _iso_to_str(text)
     if iso:
         return iso
+    if "mileage" in k and re.fullmatch(r"\d{4,}", text):
+        return f"{int(text):,}"
     if _MONEY_KEY.search(k) and re.fullmatch(r"\$?\d[\d,]*(\.\d+)?", text):
         number = float(text.replace("$", "").replace(",", ""))
+        if number == 0:
+            return ""                                        # "$0 property value" means the vendor didn't have it
         return f"${number:,.0f}" if number == int(number) else f"${number:,.2f}"
     # "SomeCollege" -> "Some college", "single_family" -> "Single family"
     if re.fullmatch(r"[A-Z][a-z]+(?:[A-Z][a-z]+)+", text):
@@ -247,8 +271,9 @@ _APPLICANT_AS_DRIVER = (
 )
 # How a driver card's rows are ordered (matched on the end of each row's "rest")
 _DRIVER_ORDER = ("first_name", "last_name", "name", "dob", "birthdate", "gender", "marital_status",
-                 "relation", "license_status", "age_licensed", "education", "occupation")
-_VEHICLE_ORDER = ("year", "make", "model")
+                 "relation", "license_status", "age_licensed", "suspen", "sr_22", "credit", "education",
+                 "occupation")
+_VEHICLE_ORDER = ("year", "make", "model", "vin", "ownership", "primary_use", "estimated")
 # "Relation to applicant" always arrives with a second driver: it says who that driver is to the applicant
 _RELATION_KEYS = ("relation_to_applicant", "relationship_to_applicant", "relation")
 
@@ -289,6 +314,10 @@ def build_field_layout(fields, contact=None) -> dict[str, Any]:
             kind, number, rest = ent
             item["label"], item["rest"] = _rest_label(rest), rest
             entities.setdefault((kind, number), []).append(item)
+        elif f.key.lower() == "age_in_days" or (f.key.lower() == "age" and not str(raw).strip().isdigit()):
+            # Ricochet's "age" is how old the lead is ("2 weeks ago"), not the person
+            item["label"] = "Lead age" if f.key.lower() == "age" else "Lead age (days)"
+            plain.setdefault("activity", []).append(item)
         else:
             plain.setdefault(topic_of(f.key), []).append(item)
     if contact is not None:
@@ -316,7 +345,7 @@ def build_field_layout(fields, contact=None) -> dict[str, Any]:
             for (k, number), items in sorted(entities.items(), key=lambda e: e[0][1]):
                 if k != kind:
                     continue
-                items.sort(key=lambda i: next((n for n, p in enumerate(order) if i["rest"].endswith(p)), 99))
+                items.sort(key=lambda i: next((n for n, p in enumerate(order) if p in i["rest"]), 99))
                 title = _entity_title(kind, number, items)
                 lead_name = f"{contact.first_name} {contact.last_name}".strip() if contact is not None else ""
                 if kind == "driver" and number == 1 and " · " not in title and lead_name:

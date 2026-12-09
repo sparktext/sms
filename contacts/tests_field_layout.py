@@ -220,3 +220,40 @@ class LeadPageTests(TestCase):
         self.client.post(f"/contacts/{self.contact.id}/edit/", {**base, "notes": "x" * 20_000})
         self.contact.refresh_from_db()
         self.assertEqual(len(self.contact.notes), 10_000)
+
+
+class RicochetClippedKeyTests(TestCase):
+    """Production Ricochet leads: "1st_driver_first_name" arrives as "st_driver_first_name" (digits dropped)."""
+
+    def test_clipped_ordinals_and_primary_driver_are_drivers_and_vehicles(self):
+        self.assertEqual(entity_of("st_driver_first_name"), ("driver", 1, "first_name"))
+        self.assertEqual(entity_of("nd_vehicle_make"), ("vehicle", 2, "make"))
+        self.assertEqual(entity_of("rd_vehicle_vin"), ("vehicle", 3, "vin"))
+        self.assertEqual(entity_of("primary_driver_sr_22"), ("driver", 1, "sr_22"))
+        self.assertIsNone(entity_of("street_address"))
+        self.assertIsNone(entity_of("state"))
+
+    def test_a_production_lead_reads_cleanly(self):
+        lead = SimpleNamespace(first_name="Maria", last_name="Rodriguez", phone="", email="", source="Ricochet")
+        data = {"age": "2 weeks ago", "age_in_days": "19", "education": "HighSchoolDiploma",
+                "st_driver_first_name": "Maria", "st_driver_last_name": "Rodriguez",
+                "st_driver_birthdate": "1985/08/08", "primary_driver_sr_22": "No",
+                "st_vehicle_year": "2023", "st_vehicle_make": "NISSAN", "st_vehicle_estimated_annual_mileage": "12000",
+                "level_of_coverage_requested": "State Minimum Coverage", "years_at_current_insurer": "5",
+                "property_value": "0", "mortgage_one_interest": "0", "additional_cash": "0",
+                "is_test": "No", "pulled": "0", "ricochet_lead_id": "100982", "lead_source": "Everquote"}
+        sections = {s["id"]: s for s in build_field_layout(fields(data), lead)["sections"]}
+        shown = {sid: {f["label"]: f["display"] for c in s["cards"] for f in c["fields"] if not f["empty"]}
+                 for sid, s in sections.items()}
+        self.assertNotIn("other", shown)                                  # nothing left over
+        self.assertEqual(sections["drivers"]["cards"][0]["title"], "Driver 1 · Maria Rodriguez")
+        d1 = shown["drivers"]
+        self.assertTrue(d1["Date of birth"].startswith("Aug 8, 1985"))
+        self.assertEqual((d1["SR-22"], d1["Education"]), ("No", "High school diploma"))
+        self.assertNotIn("Name", d1)                                      # the vendor named Driver 1 already
+        self.assertEqual(shown["vehicles"]["Estimated Annual Mileage"], "12,000")
+        self.assertEqual(set(shown["insurance"]), {"level_of_coverage_requested", "years_at_current_insurer"})
+        self.assertEqual(shown["activity"]["Lead age"], "2 weeks ago")
+        self.assertNotIn("Lead age", shown["applicant"])
+        self.assertFalse(shown.get("home"))                               # $0 / 0 mortgage values are empty
+        self.assertIn("ricochet_lead_id", shown["tracking"])
