@@ -1,0 +1,14 @@
+{# A chart's numbers as a table (its accessible / exact view). Context: points (label + values), series #}
+<details class="mt-2 text-[11px]">
+  <summary class="cursor-pointer text-gray-500 hover:text-gray-800">Show as a table</summary>
+  <div class="overflow-x-auto mt-2 max-h-64 overflow-y-auto">
+    <table class="w-full text-xs">
+      <thead><tr class="text-[11px] font-semibold uppercase tracking-wide text-gray-400 border-b border-gray-100">
+        <th class="py-1.5 px-3 text-left">Day</th>{% for s in series %}<th class="py-1.5 px-3 text-right">{{ s.label }}</th>{% endfor %}
+      </tr></thead>
+      <tbody class="divide-y divide-gray-50">
+        {% for p in points %}<tr><td class="py-1.5 px-3 text-gray-700">{{ p.label }}</td>{% for v in p.values %}<td class="py-1.5 px-3 text-right tabular-nums text-gray-700">{{ v.value }}</td>{% endfor %}</tr>{% endfor %}
+      </tbody>
+    </table>
+  </div>
+</details>

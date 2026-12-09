@@ -380,6 +380,7 @@ def _followup_summary(campaign) -> dict:
 
 
 def render_continuous_detail(request, campaign):
+    from .views import _results_context
     return render(request, "campaigns/continuous_detail.html", {
         "campaign": campaign,
         "window_label": send_window.window_label(campaign),
@@ -388,6 +389,7 @@ def render_continuous_detail(request, campaign):
         "provider": next((p for p in PROVIDERS if campaign.lead_source and p["id"] == campaign.lead_source.provider), {}),
         "snapshot_json": json.dumps(live_snapshot(campaign)),
         "periods": PERIODS,
+        **_results_context(request, campaign),
     })
 
 
