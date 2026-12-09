@@ -21,15 +21,15 @@
       <div class="text-[11px] text-gray-400 mt-0.5">{{ campaign.delivery_rate }}% of texts sent</div>
     </div>
     {% if results %}
-    <div class="bg-white rounded-2xl border border-gray-200 shadow-2xs p-4">
-      <div class="text-[11px] font-semibold uppercase tracking-wide text-gray-400">Typical reply time</div>
-      <div class="text-2xl font-bold text-gray-900 tabular-nums mt-1">{{ results.wait }}</div>
-      <div class="text-[11px] text-gray-400 mt-0.5">{{ results.total.reply_rate }}% of texts got a reply</div>
+    <div class="bg-white rounded-2xl border border-gray-200 shadow-2xs p-4" title="A call after this campaign texted them was marked Talked, or the lead's stage is now Talked or later (Qualified, Quote Sent, Sold...)">
+      <div class="text-[11px] font-semibold uppercase tracking-wide text-gray-400">Talked</div>
+      <div id="metric-talked" class="text-2xl font-bold text-gray-900 tabular-nums mt-1">{{ results.talked_leads }}</div>
+      <div class="text-[11px] text-gray-400 mt-0.5">{{ results.talked_pct }}% of leads texted</div>
     </div>
-    <div class="bg-white rounded-2xl border border-gray-200 shadow-2xs p-4">
-      <div class="text-[11px] font-semibold uppercase tracking-wide text-gray-400">Cost / positive reply</div>
-      <div class="text-2xl font-bold text-gray-900 tabular-nums mt-1">{% if results.total.cost_per_positive is not None %}${{ results.total.cost_per_positive|floatformat:2 }}{% else %}—{% endif %}</div>
-      <div class="text-[11px] text-gray-400 mt-0.5">{% if results.total.cost is not None %}${{ results.total.cost|floatformat:2 }} spent on texts{% else %}costs not in yet{% endif %}</div>
+    <div class="bg-white rounded-2xl border border-gray-200 shadow-2xs p-4" title="Leads from this campaign whose stage is now Sold">
+      <div class="text-[11px] font-semibold uppercase tracking-wide text-gray-400">Sold</div>
+      <div id="metric-sold" class="text-2xl font-bold {% if results.sold_leads %}text-emerald-700{% else %}text-gray-900{% endif %} tabular-nums mt-1">{{ results.sold_leads }}</div>
+      <div class="text-[11px] text-gray-400 mt-0.5">{{ results.sold_pct }}% of leads texted</div>
     </div>
     {% endif %}
   </div>

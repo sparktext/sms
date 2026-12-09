@@ -9,4 +9,3 @@
 </td>
 <td class="py-2.5 px-3 text-right tabular-nums {% if r.opt_out_rate >= 5 and not r.few %}text-rose-600 font-semibold{% else %}text-gray-600{% endif %}" title="{{ r.opted_out }} opted out">{{ r.opt_out_rate }}%</td>
 <td class="py-2.5 px-3 text-right tabular-nums text-gray-600 hidden md:table-cell">{{ r.reply_rate }}%</td>
-<td class="py-2.5 px-3 text-right tabular-nums text-gray-600 hidden lg:table-cell">{% if r.cost_per_positive is not None %}${{ r.cost_per_positive|floatformat:2 }}{% else %}—{% endif %}</td>

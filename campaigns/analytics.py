@@ -9,16 +9,18 @@ Rules (the workspace's own):
 - A lead **opted out** because of a text when they sent STOP (or "please stop texting me"...) within the window,
   or their number was added to the opt-out list then.
 
+- **Talked**: a call after the campaign's first text was marked Talked, or the lead's stage is now Talked or a
+  later one (Qualified, Quote Sent, Sold...). **Sold**: the lead's stage is now Sold. A lead's stage is kept as it
+  is now (not when it changed), so these are where the campaign's leads stand today.
+
 Everything is read from what's already stored (texts sent, messages received, the opt-out list), so past
 campaigns are measured too; nothing new is recorded.
 """
 from __future__ import annotations
 
-import statistics
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
-from decimal import Decimal
 from zoneinfo import ZoneInfo
 
 REPLY_WINDOW = timedelta(days=3)
@@ -35,10 +37,8 @@ class Outcome:
     replied: bool = False
     positive: bool = False
     opted_out: bool = False
-    reply_after: timedelta | None = None
     positive_at: datetime | None = None
     opted_out_at: datetime | None = None
-    cost: Decimal | None = None
 
 
 def _is_keyword(body: str, kinds: tuple[str, ...]) -> bool:
@@ -58,7 +58,7 @@ def outcomes(org, campaign_ids) -> list[Outcome]:
     sent = CampaignRecipient.objects.filter(campaign__organization=org, sent_at__isnull=False,
                                             status__in=[S.SENT, S.DELIVERED])
     rows = list(sent.filter(campaign_id__in=list(campaign_ids))
-                .values("campaign__followup_day", "contact_id", "sent_at", "status", "message__price"))
+                .values("campaign__followup_day", "contact_id", "sent_at", "status"))
     if not rows:
         return []
     contact_ids = {r["contact_id"] for r in rows}
@@ -93,15 +93,13 @@ def outcomes(org, campaign_ids) -> list[Outcome]:
         later = [t for t in texts_to[r["contact_id"]] if t > at]
         until_at = min([at + REPLY_WINDOW] + later[:1])
         o = Outcome(day=r["campaign__followup_day"] or 0, contact_id=r["contact_id"], sent_at=at,
-                    delivered=r["status"] == S.DELIVERED,
-                    cost=abs(r["message__price"]) if r["message__price"] is not None else None)
+                    delivered=r["status"] == S.DELIVERED)
         for when, body in inbound.get(r["contact_id"], []):
             if when < at:
                 continue
             if when >= until_at:
                 break
-            if not o.replied:
-                o.replied, o.reply_after = True, when - at
+            o.replied = True
             if _is_keyword(body, ("STOP",)):
                 o.opted_out, o.opted_out_at = True, o.opted_out_at or when
             elif not _is_keyword(body, ("HELP",)):
@@ -120,9 +118,6 @@ def summarize(items: list[Outcome]) -> dict:
     replied = sum(o.replied for o in items)
     positive = sum(o.positive for o in items)
     opted_out = sum(o.opted_out for o in items)
-    waits = [o.reply_after.total_seconds() / 60 for o in items if o.reply_after is not None]
-    costs = [o.cost for o in items if o.cost is not None]
-    cost = sum(costs, Decimal("0")) if costs else None
 
     def rate(n):
         return round(100 * n / sent, 1) if sent else 0.0
@@ -131,20 +126,8 @@ def summarize(items: list[Outcome]) -> dict:
         "sent": sent, "delivered": delivered, "replied": replied, "positive": positive, "opted_out": opted_out,
         "delivery_rate": rate(delivered), "reply_rate": rate(replied), "positive_rate": rate(positive),
         "opt_out_rate": rate(opted_out),
-        "median_reply_minutes": round(statistics.median(waits)) if waits else None,
-        "cost": cost, "cost_per_positive": (cost / positive) if cost is not None and positive else None,
         "few": sent < MIN_TEXTS,
     }
-
-
-def wait_label(minutes) -> str:
-    if minutes is None:
-        return "—"
-    if minutes < 60:
-        return f"{minutes} min"
-    if minutes < 48 * 60:
-        return f"{minutes / 60:.1f} h".replace(".0 h", " h")
-    return f"{minutes / 1440:.1f} days".replace(".0 days", " days")
 
 
 def by_day(items) -> list[dict]:
@@ -161,14 +144,18 @@ SERIES = (  # (key, label, colour): the chart's lines, in the palette's fixed or
     ("opted_out", "Opted out", "#00b894"),
 )
 CHART_DAYS = 30                    # the chart covers the first month after the first send
+SOLD_STAGES = {"Sold", "Won"}      # "Won": the older name, kept on old leads
 
 
 def _lead_events(org, first_text: dict, items: list[Outcome]) -> dict[str, dict[int, datetime]]:
     """When each lead first did each thing after this campaign first texted them (any time after, not only
-    within the reply window): replied positively, was called, opted out; plus when a call was booked."""
+    within the reply window): replied positively, was called, opted out; plus when a call was booked. And who
+    the team talked to and who bought (sets: a stage has no date)."""
     from compliance.models import OptOut
     from contacts.models import Contact
     from scheduling.models import CalendarEvent
+
+    from .followups import STOP_STAGES  # Talked and every stage after it
 
     positive, opted = {}, {}
     for o in items:
@@ -176,21 +163,31 @@ def _lead_events(org, first_text: dict, items: list[Outcome]) -> dict[str, dict[
             positive[o.contact_id] = o.positive_at
         if o.opted_out_at and (o.contact_id not in opted or o.opted_out_at < opted[o.contact_id]):
             opted[o.contact_id] = o.opted_out_at
-    phones = dict(Contact.objects.filter(id__in=first_text).values_list("phone", "id"))
+    phones, talked, sold = {}, set(), set()
+    for cid, phone, fields in Contact.objects.filter(id__in=first_text).values_list("id", "phone", "custom_fields"):
+        phones[phone] = cid
+        stage = str((fields or {}).get("stage") or "").strip()
+        if stage in STOP_STAGES:
+            talked.add(cid)
+        if stage in SOLD_STAGES:
+            sold.add(cid)
     for phone, at in OptOut.objects.filter(organization=org, phone__in=phones).values_list("phone", "opted_out_at"):
         cid = phones[phone]
         if at >= first_text[cid] and (cid not in opted or at < opted[cid]):
             opted[cid] = at
     called, booked = {}, {}
-    for cid, answered, status, start, created in (
+    for cid, answered, status, start, created, call_stage in (
             CalendarEvent.objects.filter(organization=org, kind=CalendarEvent.Kind.CALL, contact_id__in=first_text)
-            .values_list("contact_id", "answered_at", "status", "start_at", "created_at")):
+            .values_list("contact_id", "answered_at", "status", "start_at", "created_at", "call_stage")):
         made = answered or (start if status == CalendarEvent.Status.COMPLETED else None)
         if made and made >= first_text[cid] and (cid not in called or made < called[cid]):
             called[cid] = made
+        if made and made >= first_text[cid] and call_stage == "Talked":
+            talked.add(cid)
         if created >= first_text[cid] and (cid not in booked or created < booked[cid]):
             booked[cid] = created
-    return {"positive": positive, "called": called, "opted_out": opted, "booked": booked}
+    return {"positive": positive, "called": called, "opted_out": opted, "booked": booked, "talked": talked,
+            "sold": sold}
 
 
 def _timeline(events: dict, start: datetime, zone, today: date) -> dict | None:
@@ -313,10 +310,14 @@ def _daily_bars(new: dict[str, list[int]], days: list[date]) -> dict:
 def _breakdown(leads: int, events: dict) -> list[dict]:
     """Every lead texted, then how many of them did each thing: bars as a share of the leads texted."""
     rows = [("Leads texted", leads, "#94a3b8"), ("Positive replies", len(events["positive"]), SERIES[0][2]),
-            ("Leads called", len(events["called"]), SERIES[1][2]), ("Call booked", len(events["booked"]), "#94a3b8"),
-            ("Opted out", len(events["opted_out"]), SERIES[2][2])]
+            ("Leads called", len(events["called"]), SERIES[1][2]), ("Talked", len(events["talked"]), "#94a3b8"),
+            ("Sold", len(events["sold"]), "#94a3b8"), ("Opted out", len(events["opted_out"]), SERIES[2][2])]
     return [{"label": label, "value": v, "colour": colour,
              "pct": round(100 * v / leads, 1) if leads else 0.0} for label, v, colour in rows]
+
+
+def _pct(n: int, of: int) -> float:
+    return round(100 * n / of, 1) if of else 0.0
 
 
 def campaign_report(campaign) -> dict | None:
@@ -338,10 +339,12 @@ def campaign_report(campaign) -> dict | None:
     days = by_day(items)
     total = summarize(items)
     return {
-        "total": total, "days": days if len(days) > 1 else [], "wait": wait_label(total["median_reply_minutes"]),
+        "total": total, "days": days if len(days) > 1 else [],
         "leads": len(first_text),
         "positive_leads": len(events["positive"]), "called_leads": len(events["called"]),
         "opted_out_leads": len(events["opted_out"]), "booked_leads": len(events["booked"]),
+        "talked_leads": len(events["talked"]), "sold_leads": len(events["sold"]),
+        "talked_pct": _pct(len(events["talked"]), len(first_text)), "sold_pct": _pct(len(events["sold"]), len(first_text)),
         "chart": _timeline(events, min(first_text.values()), zone, timezone.now().astimezone(zone).date()),
         "chart_days": CHART_DAYS, "breakdown": _breakdown(len(first_text), events),
     }

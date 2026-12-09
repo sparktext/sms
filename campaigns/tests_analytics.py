@@ -79,16 +79,28 @@ class CreditingTests(AnalyticsBase):
         first = an.summarize([o for o in items if o.day == 0])
         self.assertEqual((first["sent"], first["replied"], first["positive"], first["opted_out"]), (6, 3, 1, 2))
         self.assertEqual(first["positive_rate"], 16.7)
-        self.assertEqual(first["cost"], Decimal("0.0158"))
-        self.assertEqual(first["cost_per_positive"], Decimal("0.0158"))
-        self.assertEqual(first["median_reply_minutes"], 60)                          # 5 min, 60 min, 120 min
         day1 = an.summarize([o for o in items if o.day == 1])
         self.assertEqual((day1["sent"], day1["positive"]), (1, 1))
         self.assertEqual([r["label"] for r in an.by_day(items)], ["First send", "Day 1"])
 
-    def test_wait_labels(self):
-        self.assertEqual([an.wait_label(m) for m in (None, 12, 90, 60 * 30, 60 * 72)],
-                         ["—", "12 min", "1.5 h", "30 h", "3 days"])
+    def test_talked_and_sold(self):
+        called = self.lead("Ann")                                                    # the call was marked Talked
+        CalendarEvent.objects.create(organization=self.org, title="Call Ann", contact=called,
+                                     kind=CalendarEvent.Kind.CALL, start_at=T0 + timedelta(days=1),
+                                     end_at=T0 + timedelta(days=1), answered_at=T0 + timedelta(days=1),
+                                     call_stage="Talked")
+        missed = self.lead("Bo")                                                     # called, no answer: not talked
+        CalendarEvent.objects.create(organization=self.org, title="Call Bo", contact=missed,
+                                     kind=CalendarEvent.Kind.CALL, start_at=T0 + timedelta(days=1),
+                                     end_at=T0 + timedelta(days=1), answered_at=T0 + timedelta(days=1),
+                                     call_stage="No Answer")
+        self.lead("Cy", fields={"state": "CA", "stage": "Quote Sent"})               # later stage: they talked
+        self.lead("Di", fields={"state": "CA", "stage": "Sold"})                     # sold: talked too
+        self.lead("Ed", fields={"state": "CA", "stage": "New Lead"})
+        report = an.campaign_report(self.root)
+        self.assertEqual((report["leads"], report["called_leads"], report["talked_leads"], report["sold_leads"]),
+                         (5, 2, 3, 1))
+        self.assertEqual((report["talked_pct"], report["sold_pct"]), (60.0, 20.0))
 
 
 class PageTests(AnalyticsBase):
@@ -112,9 +124,11 @@ class PageTests(AnalyticsBase):
         self.assertIn('data-cd-tab="analytics"', html)
         self.assertIn('data-cd-tab="details"', html)
         self.assertIn('data-initial="analytics"', html)
-        for words in ("Total audience", "Positive replies", "Leads called", "Opted out", "Message Template"):
+        for words in ("Total audience", "Talked", "Sold", "Positive replies", "Leads called", "Opted out",
+                      "Message Template"):
             self.assertIn(words, html)
-        for gone in ("metric-no-receipt-count", "metric-failed-count", "metric-sent-count", "metric-skipped-count"):
+        for gone in ("metric-no-receipt-count", "metric-failed-count", "metric-sent-count", "metric-skipped-count",
+                     "Typical reply time", "Cost / positive"):
             self.assertNotIn(gone, html)
 
     def test_filtering_the_recipients_opens_the_details_tab(self):
@@ -155,7 +169,7 @@ class PageTests(AnalyticsBase):
         self.assertEqual(len(report["chart"]["daily"]["bars"]), 3)                   # no bar for a zero
         self.assertEqual([(r["label"], r["value"], r["pct"]) for r in report["breakdown"]],
                          [("Leads texted", 2, 100.0), ("Positive replies", 2, 100.0), ("Leads called", 0, 0.0),
-                          ("Call booked", 0, 0.0), ("Opted out", 1, 50.0)])
+                          ("Talked", 0, 0.0), ("Sold", 0, 0.0), ("Opted out", 1, 50.0)])
         html = self.page(self.owner)
         for words in ("Running total", "Per day", "Breakdown", 'id="cr-points-total"', 'id="cr-points-daily"'):
             self.assertIn(words, html)
