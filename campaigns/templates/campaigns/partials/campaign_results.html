@@ -1,0 +1,44 @@
+{# Owner only: what leads did after this campaign's texts (campaigns.analytics.campaign_report). Context: results #}
+{% if results %}
+<div class="pt-4 border-t border-gray-100 space-y-3">
+  <div class="flex items-center justify-between gap-2">
+    <h4 class="text-xs font-bold uppercase tracking-wide text-gray-500">Results</h4>
+    <a href="{% url 'campaigns:analytics' %}" class="text-[11px] font-semibold text-brand-600 hover:text-brand-800">Compare campaigns →</a>
+  </div>
+  {% with t=results.total %}
+  <div class="grid grid-cols-2 sm:grid-cols-4 gap-3">
+    <div class="rounded-xl bg-emerald-50/60 border border-emerald-100 p-3" title="Replied with anything other than STOP within {{ window_days }} days">
+      <div class="text-[10px] font-semibold uppercase tracking-wide text-emerald-700">Positive</div>
+      <div class="text-lg font-bold text-emerald-700 tabular-nums">{{ t.positive_rate }}%</div>
+      <div class="text-[11px] text-emerald-800/70">{{ t.positive }} of {{ t.sent }} lead{{ t.sent|pluralize }}</div>
+    </div>
+    <div class="rounded-xl bg-gray-50 border border-gray-100 p-3">
+      <div class="text-[10px] font-semibold uppercase tracking-wide text-gray-400">Opted out</div>
+      <div class="text-lg font-bold tabular-nums {% if t.opt_out_rate >= 5 %}text-rose-600{% else %}text-gray-900{% endif %}">{{ t.opt_out_rate }}%</div>
+      <div class="text-[11px] text-gray-500">{{ t.opted_out }} said STOP</div>
+    </div>
+    <div class="rounded-xl bg-gray-50 border border-gray-100 p-3">
+      <div class="text-[10px] font-semibold uppercase tracking-wide text-gray-400">Typical reply time</div>
+      <div class="text-lg font-bold text-gray-900 tabular-nums">{{ results.wait }}</div>
+      <div class="text-[11px] text-gray-500">{{ t.reply_rate }}% replied at all</div>
+    </div>
+    <div class="rounded-xl bg-gray-50 border border-gray-100 p-3">
+      <div class="text-[10px] font-semibold uppercase tracking-wide text-gray-400">Cost / positive</div>
+      <div class="text-lg font-bold text-gray-900 tabular-nums">{% if t.cost_per_positive is not None %}${{ t.cost_per_positive|floatformat:2 }}{% else %}—{% endif %}</div>
+      <div class="text-[11px] text-gray-500">{% if t.cost is not None %}${{ t.cost|floatformat:2 }} on texts{% else %}costs not in yet{% endif %}</div>
+    </div>
+  </div>
+  {% if t.few %}<p class="text-[11px] text-gray-400">Fewer than {{ min_texts }} texts so far: early numbers can swing a lot.</p>{% endif %}
+  {% endwith %}
+  {% if results.days %}
+  <div class="overflow-x-auto">
+    <table class="w-full text-xs">
+      {% include "campaigns/partials/analytics_head.html" with first="Text" %}
+      <tbody class="divide-y divide-gray-50">
+        {% for r in results.days %}<tr><td class="py-2 px-3 font-semibold text-gray-900">{{ r.label }}</td>{% include "campaigns/partials/analytics_cells.html" %}</tr>{% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% endif %}
+</div>
+{% endif %}

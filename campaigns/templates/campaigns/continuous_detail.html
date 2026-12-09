@@ -105,6 +105,12 @@
     </div>
   </div>
 
+  {% if results %}
+  <div class="bg-white rounded-2xl border border-gray-200 shadow-2xs px-4 pb-4">
+    {% include "campaigns/partials/campaign_results.html" %}
+  </div>
+  {% endif %}
+
   <!-- Lanes: queue -> sent -->
   <div class="grid grid-cols-2 gap-3 items-stretch">
     <section class="bg-white rounded-2xl border border-gray-200 shadow-2xs flex flex-col min-w-0">

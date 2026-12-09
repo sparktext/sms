@@ -494,8 +494,18 @@ def campaign_detail(request, campaign_id):
         "statuses": CampaignRecipient.Status.choices,
         "failure_breakdown": _failure_breakdown(campaign) if status_filter == CampaignRecipient.Status.FAILED else [],
         **_followup_context(campaign),
+        **_results_context(request, campaign),
     }
     return render(request, "campaigns/campaign_detail.html", context)
+
+
+def _results_context(request, campaign) -> dict:
+    """Owner only: what leads did after this campaign's texts (positive replies, opt-outs, per follow-up day)."""
+    if not request.user.is_owner or campaign.status == Campaign.Status.DRAFT:
+        return {}
+    from . import analytics as an
+    return {"results": an.campaign_report(campaign), "min_texts": an.MIN_TEXTS,
+            "window_days": an.REPLY_WINDOW.days}
 
 
 def _followup_context(campaign) -> dict:

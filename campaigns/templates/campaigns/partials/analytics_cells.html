@@ -1,0 +1,12 @@
+{# The numbers columns of an analytics row. Context: r (a campaigns.analytics.summarize() dict + label) #}
+<td class="py-2.5 px-3 text-right tabular-nums text-gray-700">{{ r.sent }}</td>
+<td class="py-2.5 px-3">
+  <div class="flex items-center justify-end gap-2">
+    {% if r.few %}<span class="text-[10px] font-medium text-gray-400" title="Fewer than {{ min_texts }} texts: too few to compare fairly">few texts</span>{% endif %}
+    <span class="tabular-nums font-semibold {% if r.few %}text-gray-400{% else %}text-emerald-700{% endif %}" title="{{ r.positive }} of {{ r.sent }} leads replied with something other than STOP">{{ r.positive_rate }}%</span>
+    <span class="hidden sm:block w-16 h-1.5 rounded-full bg-gray-100 overflow-hidden"><span class="block h-full {% if r.few %}bg-gray-300{% else %}bg-emerald-500{% endif %}" style="width: {% widthratio r.positive_rate 100 100 %}%"></span></span>
+  </div>
+</td>
+<td class="py-2.5 px-3 text-right tabular-nums {% if r.opt_out_rate >= 5 and not r.few %}text-rose-600 font-semibold{% else %}text-gray-600{% endif %}" title="{{ r.opted_out }} opted out">{{ r.opt_out_rate }}%</td>
+<td class="py-2.5 px-3 text-right tabular-nums text-gray-600 hidden md:table-cell">{{ r.reply_rate }}%</td>
+<td class="py-2.5 px-3 text-right tabular-nums text-gray-600 hidden lg:table-cell">{% if r.cost_per_positive is not None %}${{ r.cost_per_positive|floatformat:2 }}{% else %}—{% endif %}</td>

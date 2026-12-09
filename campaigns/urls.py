@@ -1,12 +1,13 @@
 from django.urls import path
 
-from . import views, views_automations, views_continuous, views_followups
+from . import views, views_analytics, views_automations, views_continuous, views_followups
 
 app_name = "campaigns"
 
 urlpatterns = [
     path("campaigns/", views.campaign_list, name="list"),
     path("campaigns/new/", views.campaign_create, name="create"),
+    path("campaigns/analytics/", views_analytics.campaign_analytics, name="analytics"),
     path("campaigns/<int:campaign_id>/", views.campaign_detail, name="detail"),
     path("campaigns/<int:campaign_id>/lead/<int:contact_id>/", views.campaign_lead_panel, name="lead_panel"),
     path("campaigns/<int:campaign_id>/export/", views.campaign_recipient_export, name="recipient_export"),
