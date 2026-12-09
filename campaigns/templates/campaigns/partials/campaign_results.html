@@ -1,44 +1,133 @@
-{# Owner only: what leads did after this campaign's texts (campaigns.analytics.campaign_report). Context: results #}
-{% if results %}
-<div class="pt-4 border-t border-gray-100 space-y-3">
-  <div>
-    <h4 class="text-xs font-bold uppercase tracking-wide text-gray-500">Results</h4>
-    <p class="text-[11px] text-gray-400 mt-0.5">Positive = the lead replied with anything other than STOP within {{ window_days }} days of a text{% if results.days %}; each follow-up day gets credit for its own replies{% endif %}.</p>
+{% load asset_tags %}{# Owner only: the campaign's Analytics tab (campaigns.analytics.campaign_report). Context: campaign, audience, results #}
+<style>
+  .cr-chart { --cr-grid: #f1f5f9; --cr-axis: #94a3b8; --cr-text: #334155; --cr-surface: #ffffff; }
+  .cr-chart .cr-line { fill: none; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+  .cr-chart .cr-dot { stroke: var(--cr-surface); stroke-width: 2; }
+</style>
+<div class="space-y-5">
+  <!-- Who it went to -->
+  <div class="grid grid-cols-2 lg:grid-cols-4 gap-3">
+    <div class="bg-white rounded-2xl border border-gray-200 shadow-2xs p-4" title="Everyone the campaign is for, minus the leads it skipped (not opted in, opted out, no number...)">
+      <div class="text-[11px] font-semibold uppercase tracking-wide text-gray-400">Total audience</div>
+      <div id="metric-total-audience" class="text-2xl font-bold text-gray-900 tabular-nums mt-1">{{ audience }}</div>
+      <div class="text-[11px] text-gray-400 mt-0.5">leads it can text</div>
+    </div>
+    <div class="bg-white rounded-2xl border border-gray-200 shadow-2xs p-4" title="The carrier confirmed these reached the phone">
+      <div class="text-[11px] font-semibold uppercase tracking-wide text-gray-400">Delivered</div>
+      <div id="metric-delivered-count" class="text-2xl font-bold text-gray-900 tabular-nums mt-1">{{ campaign.delivered_count }}</div>
+      <div class="text-[11px] text-gray-400 mt-0.5">{{ campaign.delivery_rate }}% of texts sent</div>
+    </div>
+    {% if results %}
+    <div class="bg-white rounded-2xl border border-gray-200 shadow-2xs p-4">
+      <div class="text-[11px] font-semibold uppercase tracking-wide text-gray-400">Typical reply time</div>
+      <div class="text-2xl font-bold text-gray-900 tabular-nums mt-1">{{ results.wait }}</div>
+      <div class="text-[11px] text-gray-400 mt-0.5">{{ results.total.reply_rate }}% of texts got a reply</div>
+    </div>
+    <div class="bg-white rounded-2xl border border-gray-200 shadow-2xs p-4">
+      <div class="text-[11px] font-semibold uppercase tracking-wide text-gray-400">Cost / positive reply</div>
+      <div class="text-2xl font-bold text-gray-900 tabular-nums mt-1">{% if results.total.cost_per_positive is not None %}${{ results.total.cost_per_positive|floatformat:2 }}{% else %}—{% endif %}</div>
+      <div class="text-[11px] text-gray-400 mt-0.5">{% if results.total.cost is not None %}${{ results.total.cost|floatformat:2 }} spent on texts{% else %}costs not in yet{% endif %}</div>
+    </div>
+    {% endif %}
   </div>
-  {% with t=results.total %}
-  <div class="grid grid-cols-2 sm:grid-cols-4 gap-3">
-    <div class="rounded-xl bg-emerald-50/60 border border-emerald-100 p-3" title="Replied with anything other than STOP within {{ window_days }} days">
-      <div class="text-[10px] font-semibold uppercase tracking-wide text-emerald-700">Positive</div>
-      <div class="text-lg font-bold text-emerald-700 tabular-nums">{{ t.positive_rate }}%</div>
-      <div class="text-[11px] text-emerald-800/70">{{ t.positive }} of {{ t.sent }} lead{{ t.sent|pluralize }}</div>
+
+  {% if not results %}
+  <div class="bg-white rounded-2xl border border-gray-200 shadow-2xs p-8 text-center">
+    <p class="text-sm font-semibold text-gray-800">No results yet</p>
+    <p class="text-xs text-gray-500 mt-1">Replies, calls and opt-outs show here once the campaign's texts go out.</p>
+  </div>
+  {% else %}
+
+  <!-- What the leads did -->
+  <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+    <div class="bg-white rounded-2xl border border-gray-200 shadow-2xs p-4" title="Replied with anything other than STOP within {{ window_days }} days of a text">
+      <div class="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-gray-400"><span class="w-2.5 h-0.5 rounded-full" style="background:#257de0"></span>Positive replies</div>
+      <div class="text-2xl font-bold text-gray-900 tabular-nums mt-1">{{ results.positive_leads }}</div>
+      <div class="text-[11px] text-gray-400 mt-0.5">of {{ results.leads }} lead{{ results.leads|pluralize }} texted · {{ results.total.positive_rate }}% of texts</div>
     </div>
-    <div class="rounded-xl bg-gray-50 border border-gray-100 p-3">
-      <div class="text-[10px] font-semibold uppercase tracking-wide text-gray-400">Opted out</div>
-      <div class="text-lg font-bold tabular-nums {% if t.opt_out_rate >= 5 %}text-rose-600{% else %}text-gray-900{% endif %}">{{ t.opt_out_rate }}%</div>
-      <div class="text-[11px] text-gray-500">{{ t.opted_out }} said STOP</div>
+    <div class="bg-white rounded-2xl border border-gray-200 shadow-2xs p-4" title="Someone clicked Call (or the call was marked done) after this campaign texted the lead">
+      <div class="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-gray-400"><span class="w-2.5 h-0.5 rounded-full" style="background:#f47230"></span>Leads called</div>
+      <div class="text-2xl font-bold text-gray-900 tabular-nums mt-1">{{ results.called_leads }}</div>
+      <div class="text-[11px] text-gray-400 mt-0.5">{{ results.booked_leads }} with a call booked</div>
     </div>
-    <div class="rounded-xl bg-gray-50 border border-gray-100 p-3">
-      <div class="text-[10px] font-semibold uppercase tracking-wide text-gray-400">Typical reply time</div>
-      <div class="text-lg font-bold text-gray-900 tabular-nums">{{ results.wait }}</div>
-      <div class="text-[11px] text-gray-500">{{ t.reply_rate }}% replied at all</div>
-    </div>
-    <div class="rounded-xl bg-gray-50 border border-gray-100 p-3">
-      <div class="text-[10px] font-semibold uppercase tracking-wide text-gray-400">Cost / positive</div>
-      <div class="text-lg font-bold text-gray-900 tabular-nums">{% if t.cost_per_positive is not None %}${{ t.cost_per_positive|floatformat:2 }}{% else %}—{% endif %}</div>
-      <div class="text-[11px] text-gray-500">{% if t.cost is not None %}${{ t.cost|floatformat:2 }} on texts{% else %}costs not in yet{% endif %}</div>
+    <div class="bg-white rounded-2xl border border-gray-200 shadow-2xs p-4" title="Sent STOP or joined the opt-out list any time after this campaign texted them">
+      <div class="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-gray-400"><span class="w-2.5 h-0.5 rounded-full" style="background:#00b894"></span>Opted out</div>
+      <div class="text-2xl font-bold {% if results.total.opt_out_rate >= 5 %}text-rose-600{% else %}text-gray-900{% endif %} tabular-nums mt-1">{{ results.opted_out_leads }}</div>
+      <div class="text-[11px] text-gray-400 mt-0.5">since the campaign was sent</div>
     </div>
   </div>
-  {% if t.few %}<p class="text-[11px] text-gray-400">Fewer than {{ min_texts }} texts so far: early numbers can swing a lot.</p>{% endif %}
-  {% endwith %}
+
+  <!-- Chart: running totals per day since the first send -->
+  <section class="bg-white rounded-2xl border border-gray-200 shadow-2xs p-4 sm:p-5">
+    <div class="flex flex-wrap items-start justify-between gap-3">
+      <div>
+        <h3 class="text-sm font-bold text-gray-900">After the campaign went out</h3>
+        <p class="text-[11px] text-gray-500 mt-0.5">Leads so far, day by day{% if results.chart %} (the first {{ results.chart_days }} days){% endif %}.</p>
+      </div>
+      {% if results.chart %}
+      <ul class="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-gray-600" aria-label="Legend">
+        {% for s in results.chart.series %}<li class="flex items-center gap-1.5"><span class="w-3 h-0.5 rounded-full" style="background: {{ s.colour }}"></span>{{ s.label }}</li>{% endfor %}
+      </ul>
+      {% endif %}
+    </div>
+    {% if results.chart %}
+    {% with c=results.chart %}
+    <div class="cr-chart relative mt-3" data-cr-chart>
+      <svg viewBox="0 0 {{ c.width }} {{ c.height }}" class="w-full h-auto block" role="img"
+           aria-label="Running totals since the first send: {% for s in c.series %}{{ s.label }} {{ s.last }}{% if not forloop.last %}, {% endif %}{% endfor %}">
+        {% for g in c.grid %}
+        <line x1="{{ c.plot_left }}" x2="{{ c.plot_right }}" y1="{{ g.y }}" y2="{{ g.y }}" stroke="var(--cr-grid)" stroke-width="1"/>
+        <text x="{{ c.axis_x }}" y="{{ g.y }}" dy="3" text-anchor="end" font-size="10" fill="var(--cr-axis)">{{ g.label }}</text>
+        {% endfor %}
+        {% for t in c.ticks %}<text x="{{ t.x }}" y="{{ c.tick_y }}" text-anchor="middle" font-size="10" fill="var(--cr-axis)">{{ t.label }}</text>{% endfor %}
+        <line data-cr-cross x1="0" x2="0" y1="{{ c.plot_top }}" y2="{{ c.plot_bottom }}" stroke="var(--cr-axis)" stroke-width="1" visibility="hidden"/>
+        {% for s in c.series %}
+        <polyline class="cr-line" points="{{ s.points }}" stroke="{{ s.colour }}"/>
+        <circle class="cr-dot" cx="{{ s.end_x }}" cy="{{ s.end_y }}" r="4" fill="{{ s.colour }}"/>
+        {% if s.leader %}<line x1="{{ s.leader_x1 }}" y1="{{ s.end_y }}" x2="{{ s.leader_x2 }}" y2="{{ s.label_y }}" stroke="var(--cr-axis)" stroke-width="1"/>{% endif %}
+        <text x="{{ s.label_x }}" y="{{ s.label_y }}" dy="3.5" font-size="11" fill="var(--cr-text)"><tspan font-weight="700">{{ s.last }}</tspan> {{ s.label }}</text>
+        {% endfor %}
+        {% for s in c.series %}<circle data-cr-hover="{{ s.key }}" r="4" fill="{{ s.colour }}" class="cr-dot" visibility="hidden"/>{% endfor %}
+        <rect data-cr-hit x="{{ c.plot_left }}" y="{{ c.plot_top }}" width="{{ c.plot_width }}" height="{{ c.plot_height }}" fill="transparent"/>
+      </svg>
+      <div data-cr-tip class="hidden absolute pointer-events-none z-10 rounded-lg bg-slate-900 text-white text-[11px] px-2.5 py-2 shadow-lg whitespace-nowrap"></div>
+      {{ c.points|json_script:"cr-points" }}
+    </div>
+    <details class="mt-2 text-[11px]">
+      <summary class="cursor-pointer text-gray-500 hover:text-gray-800">Show as a table</summary>
+      <div class="overflow-x-auto mt-2 max-h-64 overflow-y-auto">
+        <table class="w-full text-xs">
+          <thead><tr class="text-[11px] font-semibold uppercase tracking-wide text-gray-400 border-b border-gray-100">
+            <th class="py-1.5 px-3 text-left">Day</th>{% for s in c.series %}<th class="py-1.5 px-3 text-right">{{ s.label }}</th>{% endfor %}
+          </tr></thead>
+          <tbody class="divide-y divide-gray-50">
+            {% for p in c.points %}<tr><td class="py-1.5 px-3 text-gray-700">{{ p.label }}</td>{% for v in p.values %}<td class="py-1.5 px-3 text-right tabular-nums text-gray-700">{{ v.value }}</td>{% endfor %}</tr>{% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </details>
+    {% endwith %}
+    <script src="{% static_v 'js/campaign_chart.js' %}"></script>
+    {% else %}
+    <p class="mt-4 text-xs text-gray-400">The chart fills in from the day after the first send.</p>
+    {% endif %}
+  </section>
+
   {% if results.days %}
-  <div class="overflow-x-auto">
-    <table class="w-full text-xs">
-      {% include "campaigns/partials/analytics_head.html" with first="Text" %}
-      <tbody class="divide-y divide-gray-50">
-        {% for r in results.days %}<tr><td class="py-2 px-3 font-semibold text-gray-900">{{ r.label }}</td>{% include "campaigns/partials/analytics_cells.html" %}</tr>{% endfor %}
-      </tbody>
-    </table>
-  </div>
+  <!-- Per follow-up day (also the chart's table view) -->
+  <section class="bg-white rounded-2xl border border-gray-200 shadow-2xs p-4 sm:p-5">
+    <h3 class="text-sm font-bold text-gray-900">Each text</h3>
+    <p class="text-[11px] text-gray-500 mt-0.5 mb-3">The first send and each follow-up day; every text gets credit for the replies it got.</p>
+    <div class="overflow-x-auto">
+      <table class="w-full text-xs">
+        {% include "campaigns/partials/analytics_head.html" with first="Text" %}
+        <tbody class="divide-y divide-gray-50">
+          {% for r in results.days %}<tr><td class="py-2 px-3 font-semibold text-gray-900">{{ r.label }}</td>{% include "campaigns/partials/analytics_cells.html" %}</tr>{% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </section>
+  {% endif %}
+  {% if results.total.few %}<p class="text-[11px] text-gray-400">Fewer than {{ min_texts }} texts so far: early numbers can swing a lot.</p>{% endif %}
   {% endif %}
 </div>
-{% endif %}

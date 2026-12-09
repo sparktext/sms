@@ -1571,8 +1571,9 @@ class CampaignNumbersAddUpTests(TestCase):
                                          role=User.Role.OWNER)
         self.client.force_login(owner)
         page = self.client.get(f"/campaigns/{self.campaign.id}/").content.decode()
-        self.assertIn('id="metric-no-receipt-count" class="text-lg font-bold text-sky-700">1<', page)
-        self.assertIn('href="?status=sent"', page)          # opens the leads without a receipt
+        self.assertNotIn("metric-no-receipt-count", page)  # the card is gone: the Analytics tab shows the audience
+        self.assertRegex(page, r'id="metric-total-audience"[^>]*>5<')   # 6 minus the 1 skipped
+        self.assertIn('href="?status=sent"', page)          # the recipients list still filters to them
 
     def test_deleting_its_leads_keeps_the_campaigns_numbers(self):
         from campaigns.services import refresh_campaign_counts
@@ -1737,7 +1738,7 @@ class CampaignAnalyticsOwnerOnlyTests(TestCase):
     def test_owner_sees_the_numbers(self):
         detail, listing = self.pages(self.owner)
         for bit in ('id="campaign-delivery-rate"', 'id="campaign-progress-bar"', 'id="metric-delivered-count"',
-                    'id="metric-no-receipt-count"'):
+                    'id="metric-total-audience"'):
             self.assertIn(bit, detail)
         self.assertIn('id="metric-total-campaigns"', listing)
         self.assertIn("Progress / Delivery", listing)
@@ -1746,7 +1747,7 @@ class CampaignAnalyticsOwnerOnlyTests(TestCase):
     def test_admin_gets_the_simple_page(self):
         detail, listing = self.pages(self.admin)
         for bit in ('id="campaign-delivery-rate"', 'id="campaign-progress-bar"', 'id="metric-delivered-count"',
-                    'id="metric-no-receipt-count"', "Delivery rate"):
+                    'id="metric-total-audience"', "Delivery rate"):
             self.assertNotIn(bit, detail)
         self.assertIn("Numbers", detail)                              # the campaign itself is still there
         self.assertIn("All Recipients", detail)                       # and its recipients

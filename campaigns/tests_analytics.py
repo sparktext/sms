@@ -11,6 +11,7 @@ from compliance.models import ConsentEvent, OptOut
 from contacts.models import Contact
 from core.models import Organization, User
 from messaging.models import Conversation, Message, PhoneNumber
+from scheduling.models import CalendarEvent
 
 T0 = datetime(2026, 12, 1, 18, 0, tzinfo=UTC)          # Tue Dec 1, 10 AM in California: the first send
 TEXT = "Hi {{ first_name }}, still looking for auto insurance? Reply YES and I'll send you a quote."
@@ -96,17 +97,50 @@ class PageTests(AnalyticsBase):
         lead = self.lead("Ann")
         self.reply(lead, T0 + timedelta(hours=1), "how much?")
 
-    def test_admins_dont_see_results(self):
-        self.client.force_login(self.admin)
-        html = self.client.get(reverse("campaigns:detail", args=[self.root.id])).content.decode()
-        self.assertNotIn("replied with anything other than STOP", html)
+    def page(self, user, query=""):
+        self.client.force_login(user)
+        return self.client.get(reverse("campaigns:detail", args=[self.root.id]) + query).content.decode()
 
-    def test_the_campaign_page_shows_its_results_to_the_owner(self):
-        self.client.force_login(self.owner)
-        html = self.client.get(reverse("campaigns:detail", args=[self.root.id])).content.decode()
-        self.assertIn("replied with anything other than STOP", html)
-        self.assertIn("1 of 1 lead", html)
-        self.assertIn("100.0%", html)
+    def test_admins_get_no_analytics_tab(self):
+        html = self.page(self.admin)
+        self.assertNotIn('data-cd-tab="analytics"', html)
+        self.assertNotIn("Positive replies", html)
+        self.assertIn("Message Template", html)                                 # the details, without tabs
+
+    def test_owner_gets_analytics_and_details_tabs(self):
+        html = self.page(self.owner)
+        self.assertIn('data-cd-tab="analytics"', html)
+        self.assertIn('data-cd-tab="details"', html)
+        self.assertIn('data-initial="analytics"', html)
+        for words in ("Total audience", "Positive replies", "Leads called", "Opted out", "Message Template"):
+            self.assertIn(words, html)
+        for gone in ("metric-no-receipt-count", "metric-failed-count", "metric-sent-count", "metric-skipped-count"):
+            self.assertNotIn(gone, html)
+
+    def test_filtering_the_recipients_opens_the_details_tab(self):
+        self.assertIn('data-initial="details"', self.page(self.owner, "?status=failed"))
+        self.assertIn('data-initial="details"', self.page(self.owner, "?page=1"))
+
+    def test_audience_leaves_out_the_skipped(self):
+        Campaign.objects.filter(pk=self.root.pk).update(total_recipients=10, skipped_count=3)
+        html = self.page(self.owner)
+        self.assertRegex(html, r'id="metric-total-audience"[^>]*>7<')
+
+    def test_leads_called_and_opted_out_after_the_send(self):
+        called = self.lead("Bo")
+        CalendarEvent.objects.create(organization=self.org, title="Call Bo", contact=called,
+                                     kind=CalendarEvent.Kind.CALL, start_at=T0 + timedelta(days=2),
+                                     end_at=T0 + timedelta(days=2, minutes=15), answered_at=T0 + timedelta(days=2))
+        before = self.lead("Cy")                                                  # called before the text: not this campaign
+        CalendarEvent.objects.create(organization=self.org, title="Call Cy", contact=before,
+                                     kind=CalendarEvent.Kind.CALL, start_at=T0 - timedelta(days=2),
+                                     end_at=T0 - timedelta(days=2), answered_at=T0 - timedelta(days=2))
+        late = self.lead("Di")                                                    # opted out a week later: still counts
+        OptOut.objects.create(organization=self.org, phone=late.phone, source=ConsentEvent.Source.MANUAL,
+                              opted_out_at=T0 + timedelta(days=7))
+        report = an.campaign_report(self.root)
+        self.assertEqual((report["leads"], report["called_leads"], report["opted_out_leads"],
+                          report["positive_leads"]), (4, 1, 1, 1))
 
     def test_the_report_covers_the_follow_up_days(self):
         lead = self.lead("Bo")

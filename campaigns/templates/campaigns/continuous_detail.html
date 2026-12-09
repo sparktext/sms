@@ -105,10 +105,8 @@
     </div>
   </div>
 
-  {% if results %}
-  <div class="bg-white rounded-2xl border border-gray-200 shadow-2xs px-4 pb-4">
+  {% if show_analytics %}
     {% include "campaigns/partials/campaign_results.html" %}
-  </div>
   {% endif %}
 
   <!-- Lanes: queue -> sent -->

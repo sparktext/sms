@@ -303,39 +303,27 @@
       </div>
     </div>
 
-    <!-- Metrics Cards Grid -->
-    <!-- Top: who, and how many went out. Bottom: what happened to each text (no receipt + delivered + failed = dispatched) -->
-    <div class="grid grid-cols-2 sm:grid-cols-3 gap-3 pt-2">
-      <div class="bg-gray-50 rounded-xl p-3 border border-gray-100 text-center">
-        <div id="metric-total-recipients" class="text-lg font-bold text-gray-900">{{ campaign.total_recipients }}</div>
-        <div class="text-[11px] text-gray-500 font-medium">Total Audience</div>
-      </div>
-      <div class="bg-gray-50 rounded-xl p-3 border border-gray-100 text-center">
-        <div id="metric-sent-count" class="text-lg font-bold text-brand-600">{{ campaign.sent_count }}</div>
-        <div class="text-[11px] text-gray-500 font-medium">Dispatched</div>
-      </div>
-      <div class="bg-gray-50 rounded-xl p-3 border border-gray-100 text-center">
-        <div id="metric-delivered-count" class="text-lg font-bold text-emerald-600">{{ campaign.delivered_count }}</div>
-        <div class="text-[11px] text-gray-500 font-medium">Delivered</div>
-      </div>
-      <a href="?status=sent{% if q %}&q={{ q }}{% endif %}" class="bg-gray-50 hover:bg-sky-50/70 rounded-xl p-3 border border-gray-100 hover:border-sky-200 text-center transition block" title="Sent, but the carrier never confirmed it: see who">
-        <div id="metric-no-receipt-count" class="text-lg font-bold text-sky-700">{{ campaign.no_receipt_count }}</div>
-        <div class="text-[11px] text-gray-500 font-medium">No receipt</div>
-        <div class="text-[10px] text-gray-400">Carrier never confirmed</div>
-      </a>
-      <a href="?status=failed{% if q %}&q={{ q }}{% endif %}" class="bg-gray-50 hover:bg-rose-50/70 rounded-xl p-3 border border-gray-100 hover:border-rose-200 text-center transition block" title="Filter failed recipients">
-        <div id="metric-failed-count" class="text-lg font-bold text-rose-600">{{ campaign.failed_count }}</div>
-        <div class="text-[11px] text-gray-500 font-medium">Failed</div>
-      </a>
-      <a href="?status=skipped{% if q %}&q={{ q }}{% endif %}" class="bg-gray-50 hover:bg-amber-50/70 rounded-xl p-3 border border-gray-100 hover:border-amber-200 text-center transition block" title="Filter skipped recipients">
-        <div id="metric-skipped-count" class="text-lg font-bold text-amber-700">{{ campaign.skipped_count }}</div>
-        <div class="text-[11px] text-gray-500 font-medium">Skipped (not opted in)</div>
-      </a>
-    </div>
-    {% include "campaigns/partials/campaign_results.html" %}
     {% endif %}
   </div>
 
+  {% if show_analytics %}
+  <!-- Owner: two tabs. Analytics (results + chart) and Details (message, targeting, AI playbook, recipients).
+       Details opens first when the recipients list is filtered or paged, so those links land where they point. -->
+  <div class="flex items-center gap-1 border-b border-gray-200" role="tablist" aria-label="Campaign sections" data-cd-tabs
+       data-initial="{% if status_filter or q or request.GET.page %}details{% else %}analytics{% endif %}">
+    <button type="button" role="tab" id="cd-tab-analytics" aria-controls="cd-panel-analytics" data-cd-tab="analytics"
+            class="cd-tab -mb-px px-4 py-2.5 text-sm font-semibold border-b-2 transition">Analytics</button>
+    <button type="button" role="tab" id="cd-tab-details" aria-controls="cd-panel-details" data-cd-tab="details"
+            class="cd-tab -mb-px px-4 py-2.5 text-sm font-semibold border-b-2 transition">Details</button>
+  </div>
+  <div id="cd-panel-analytics" role="tabpanel" aria-labelledby="cd-tab-analytics" data-cd-panel="analytics"
+       {% if status_filter or q or request.GET.page %}hidden{% endif %}>
+    {% include "campaigns/partials/campaign_results.html" %}
+  </div>
+  {% endif %}
+
+  <div {% if show_analytics %}id="cd-panel-details" role="tabpanel" aria-labelledby="cd-tab-details" data-cd-panel="details"
+       {% if not status_filter and not q and not request.GET.page %}hidden{% endif %}{% endif %} class="space-y-6">
   <!-- Middle Grid: Template Preview & Audience Criteria -->
   <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
     <!-- Message Template -->
@@ -651,8 +639,47 @@
     {% endif %}
 
   </div>
+  </div>{# details panel #}
 
 </div>
+
+{% if show_analytics %}
+<style>
+  .cd-tab { color: #6b7280; border-color: transparent; }
+  .cd-tab:hover { color: #111827; }
+  .cd-tab[aria-selected="true"] { color: var(--color-brand-700, #1d4ed8); border-color: currentColor; }
+</style>
+<script>
+// Analytics | Details tabs: #details / #analytics in the address picks one, and is kept when switching
+(function () {
+  const bar = document.querySelector("[data-cd-tabs]");
+  if (!bar) return;
+  const tabs = [...bar.querySelectorAll("[data-cd-tab]")];
+  function pick(name, focus) {
+    tabs.forEach((t) => {
+      const on = t.dataset.cdTab === name;
+      t.setAttribute("aria-selected", on ? "true" : "false");
+      t.tabIndex = on ? 0 : -1;
+      document.querySelector(`[data-cd-panel="${t.dataset.cdTab}"]`).hidden = !on;
+      if (on && focus) t.focus();
+    });
+  }
+  const fromHash = location.hash.slice(1);
+  pick(["analytics", "details"].includes(fromHash) ? fromHash : bar.dataset.initial);
+  tabs.forEach((t) => t.addEventListener("click", () => {
+    pick(t.dataset.cdTab);
+    history.replaceState(null, "", "#" + t.dataset.cdTab);
+  }));
+  bar.addEventListener("keydown", (e) => {
+    if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+    const i = tabs.findIndex((t) => t.getAttribute("aria-selected") === "true");
+    const next = tabs[(i + (e.key === "ArrowRight" ? 1 : tabs.length - 1)) % tabs.length];
+    pick(next.dataset.cdTab, true);
+    history.replaceState(null, "", "#" + next.dataset.cdTab);
+  });
+})();
+</script>
+{% endif %}
 
 <!-- ─────────────────────────────────────────────────────────────
      Real-Time Campaign Progress WebSocket (Zero Polling)
@@ -666,11 +693,8 @@
   const progressPercent = document.getElementById("campaign-progress-percent");
   const progressSentCount = document.getElementById("progress-sent-count");
   const progressTotalCount = document.getElementById("progress-total-count");
-  const metricSent = document.getElementById("metric-sent-count");
   const metricDelivered = document.getElementById("metric-delivered-count");
-  const metricFailed = document.getElementById("metric-failed-count");
-  const metricSkipped = document.getElementById("metric-skipped-count");
-  const metricTotal = document.getElementById("metric-total-recipients");
+  const metricAudience = document.getElementById("metric-total-audience");
   const deliveryRate = document.getElementById("campaign-delivery-rate");
   const statusContainer = document.getElementById("campaign-status-pill-container");
   const headerActions = document.getElementById("campaign-header-actions");
@@ -765,14 +789,11 @@
       progressTotalCount.textContent = data.total_recipients;
     }
 
-    // Metrics cards
-    if (metricSent) metricSent.textContent = data.sent_count;
+    // Analytics tab: delivered, and the audience it can text (everyone minus the skipped)
     if (metricDelivered) metricDelivered.textContent = data.delivered_count;
-    if (metricFailed) metricFailed.textContent = data.failed_count;
-    const metricNoReceipt = document.getElementById("metric-no-receipt-count");
-    if (metricNoReceipt) metricNoReceipt.textContent = Math.max(0, (data.sent_count || 0) - (data.delivered_count || 0) - (data.failed_count || 0));
-    if (metricSkipped) metricSkipped.textContent = data.skipped_count;
-    if (metricTotal && data.total_recipients) metricTotal.textContent = data.total_recipients;
+    if (metricAudience && data.total_recipients) {
+      metricAudience.textContent = Math.max(0, data.total_recipients - (data.skipped_count || 0));
+    }
     if (deliveryRate) deliveryRate.textContent = data.delivery_rate + "%";
 
     // Texts are going out again: back to "Sending..." with live updates
