@@ -5,18 +5,41 @@ Esc undoes it; Save Changes saves. Name/phone/email/source jump to their boxes a
 until asked for. Context: field_layout
 {% endcomment %}
 <style>
-  #cfLayout .cf-input { display: none; }
+  /* Rows are drawn from these few classes instead of long utility lists: a lead can carry 250+ fields */
+  #cfLayout .cf-input { display: none; width: 100%; margin: -.125rem 0; padding: .125rem .375rem; font-size: 13px;
+    background: #fff; border: 1px solid var(--color-brand-300, #a5b4fc); border-radius: .25rem; }
+  #cfLayout .cf-input:focus { outline: none; box-shadow: 0 0 0 2px color-mix(in srgb, var(--color-brand-500, #6366f1) 30%, transparent); }
+  #cfLayout .cf-input::placeholder, #cfLayout .cf-dash { color: #d1d5db; }
   #cfLayout [data-cf-row][data-editing] .cf-input { display: block; }
   #cfLayout [data-cf-row][data-editing] .cf-display { display: none; }
   #cfLayout:not([data-show-empty]) [data-cf-row][data-empty]:not([data-match]):not([data-editing]):not([data-changed]) { display: none; }
   #cfLayout [data-cf-row][data-hidden] { display: none !important; }
+  /* Cards / sections with nothing filled in are hidden from the first paint (not after the script runs) */
+  #cfLayout:not([data-show-empty]) [data-blank] { display: none; }
   #cfLayout details > summary::-webkit-details-marker { display: none; }
-  #cfLayout .cf-display .cf-pencil { opacity: 0; }
+  #cfLayout .cf-row { display: grid; grid-template-columns: minmax(0, 9.5rem) minmax(0, 1fr); column-gap: .75rem;
+    align-items: baseline; min-width: 0; padding: .25rem .375rem; margin: 0 -.375rem; border-radius: .25rem; }
+  #cfLayout .cf-row[data-match] { background: var(--color-brand-50, #eef2ff); }
+  #cfLayout .cf-row[data-changed] { background: #fffbeb; }
+  #cfLayout .cf-lbl { font-size: 13px; line-height: 1.375; color: #9ca3af; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #cfLayout label.cf-lbl { cursor: text; }
+  #cfLayout .cf-val { display: flex; align-items: flex-start; gap: .375rem; width: 100%; text-align: left; font-size: 13px;
+    line-height: 1.375; color: #111827; overflow-wrap: anywhere; border-radius: .25rem; }
+  #cfLayout button.cf-val { cursor: text; }
+  #cfLayout button.cf-val[data-cf-goto] { cursor: pointer; }
+  #cfLayout button.cf-val:hover { color: var(--color-brand-700, #4338ca); }
+  #cfLayout button.cf-val:focus { outline: none; }
+  #cfLayout button.cf-val:focus-visible { box-shadow: 0 0 0 2px color-mix(in srgb, var(--color-brand-500, #6366f1) 30%, transparent); }
+  #cfLayout .cf-pencil { width: .75rem; height: .75rem; margin-top: .125rem; flex-shrink: 0; color: #9ca3af; opacity: 0; transition: opacity .15s; }
   #cfLayout .cf-display:hover .cf-pencil, #cfLayout .cf-display:focus-visible .cf-pencil { opacity: 1; }
-  #cfLayout .cf-row { display: grid; grid-template-columns: minmax(0, 9.5rem) minmax(0, 1fr); column-gap: .75rem; align-items: baseline; }
 </style>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="cfPen" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15.232 5.232l3.536 3.536M9 13l6.232-6.232a2.5 2.5 0 113.536 3.536L12.536 16.536 9 17l.464-3.536z"/></symbol>
+  <symbol id="cfUp" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 10l7-7m0 0l7 7m-7-7v18"/></symbol>
+</svg>
 
 <div id="cfLayout" class="pt-5 border-t border-gray-100">
+  <script>try { if (localStorage.getItem("cfShowEmpty") === "yes") document.getElementById("cfLayout").setAttribute("data-show-empty", ""); } catch (_) {}</script>
   <!-- Header -->
   <div class="flex items-center justify-between gap-3 flex-wrap mb-4">
     <h4 class="text-sm font-semibold text-gray-900" title="Click any value to change it, then Save Changes">Lead information</h4>
@@ -40,7 +63,7 @@ until asked for. Context: field_layout
   <!-- Sections -->
   <div class="space-y-5">
     {% for section in field_layout.sections %}
-    <details data-cf-section class="group/cfs" {% if not section.collapsed %}open{% endif %}>
+    <details data-cf-section{% if not section.filled %} data-blank{% endif %} class="group/cfs" {% if not section.collapsed %}open{% endif %}>
       <summary class="flex items-center gap-3 mb-2 cursor-pointer select-none list-none">
         <span class="text-[11px] font-semibold uppercase tracking-wider text-gray-500 group-hover/cfs:text-gray-800 shrink-0">{{ section.title }}</span>
         <span class="flex-1 h-px bg-gray-100"></span>
@@ -49,33 +72,22 @@ until asked for. Context: field_layout
 
       <div class="{% if section.cards|length > 1 %}grid grid-cols-1 @2xl:grid-cols-2 gap-x-10 gap-y-4{% endif %}">
         {% for card in section.cards %}
-        <div data-cf-card>
+        <div data-cf-card{% if not card.filled %} data-blank{% endif %}>
           {% if card.title %}<div class="text-[13px] font-semibold text-gray-900 mb-1">{{ card.title }}</div>{% endif %}
           <div class="grid grid-cols-1 {% if not card.title %}@2xl:grid-cols-2 gap-x-10{% endif %}">
             {% for f in card.fields %}
-            <div data-cf-row data-search="{{ f.label|lower }} {{ f.key|lower }} {{ f.display|lower }}"{% if f.empty %} data-empty data-init-empty="1"{% endif %}
-                 class="cf-row min-w-0 py-1 rounded -mx-1.5 px-1.5 data-[match]:bg-brand-50 data-[changed]:bg-amber-50">
-              {% if f.readonly and not f.goto %}
-              {# Driver 1 showing the applicant's details: plain text (they're changed under Applicant) #}
-              <span class="text-[13px] text-gray-400 leading-snug truncate" title="{{ f.label }}">{{ f.label }}</span>
-              <div class="text-[13px] text-gray-900 leading-snug break-words" title="From the Applicant section">{{ f.display }}</div>
+            <div data-cf-row class="cf-row" data-search="{{ f.label|lower }} {{ f.key|lower }} {{ f.display|lower }}"{% if f.empty %} data-empty data-init-empty="1"{% endif %}>
+              {% if f.readonly and not f.goto %}{# Driver 1 showing the applicant's details: changed under Applicant #}
+              <span class="cf-lbl" title="{{ f.label }}">{{ f.label }}</span>
+              <div class="cf-val" title="From the Applicant section">{{ f.display }}</div>
               {% elif f.readonly %}
-              <span class="text-[13px] text-gray-400 leading-snug truncate" title="{{ f.label }}">{{ f.label }}</span>
-              <button type="button" data-cf-goto="{{ f.key }}" title="Change it in the box above"
-                      class="cf-display flex items-start gap-1.5 w-full text-left text-[13px] text-gray-900 leading-snug break-words cursor-pointer rounded hover:text-brand-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-500/30">
-                <span class="min-w-0">{% if f.empty %}<span class="text-gray-300">—</span>{% else %}{{ f.display }}{% endif %}</span>
-                <svg class="cf-pencil w-3 h-3 mt-0.5 shrink-0 text-gray-400 transition-opacity" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 10l7-7m0 0l7 7m-7-7v18"/></svg>
-              </button>
+              <span class="cf-lbl" title="{{ f.label }}">{{ f.label }}</span>
+              <button type="button" data-cf-goto="{{ f.key }}" title="Change it in the box above" class="cf-display cf-val"><span>{% if f.empty %}<span class="cf-dash">—</span>{% else %}{{ f.display }}{% endif %}</span><svg class="cf-pencil" aria-hidden="true"><use href="#cfUp"/></svg></button>
               {% else %}
-              <label for="cf_{{ f.key }}" class="text-[13px] text-gray-400 leading-snug truncate cursor-text" title="{{ f.label }} · merge tag: {{ '{{' }} {{ f.key }} }}">{{ f.label }}</label>
+              <label for="cf_{{ f.key }}" class="cf-lbl" title="{{ f.label }} · merge tag: {{ '{{' }} {{ f.key }} }}">{{ f.label }}</label>
               <div class="min-w-0">
-                <button type="button" data-cf-edit aria-label="Change {{ f.label }}"
-                        class="cf-display flex items-start gap-1.5 w-full text-left text-[13px] text-gray-900 leading-snug break-words cursor-text rounded hover:text-brand-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-500/30">
-                  <span class="cf-text min-w-0">{% if f.empty %}<span class="text-gray-300">—</span>{% else %}{{ f.display }}{% endif %}</span>
-                  <svg class="cf-pencil w-3 h-3 mt-0.5 shrink-0 text-gray-400 transition-opacity" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15.232 5.232l3.536 3.536M9 13l6.232-6.232a2.5 2.5 0 113.536 3.536L12.536 16.536 9 17l.464-3.536z"/></svg>
-                </button>
-                <input type="text" id="cf_{{ f.key }}" name="custom_field_{{ f.key }}" value="{{ f.value }}" placeholder="—"
-                       class="cf-input w-full -my-0.5 px-1.5 py-0.5 text-[13px] bg-white border border-brand-300 rounded focus:outline-none focus:ring-2 focus:ring-brand-500/30 placeholder:text-gray-300">
+                <button type="button" data-cf-edit aria-label="Change {{ f.label }}" class="cf-display cf-val"><span class="cf-text">{% if f.empty %}<span class="cf-dash">—</span>{% else %}{{ f.display }}{% endif %}</span><svg class="cf-pencil" aria-hidden="true"><use href="#cfPen"/></svg></button>
+                <input type="text" id="cf_{{ f.key }}" name="custom_field_{{ f.key }}" value="{{ f.value }}" placeholder="—" class="cf-input">
               </div>
               {% endif %}
             </div>
@@ -102,32 +114,42 @@ until asked for. Context: field_layout
   let showEmpty = false;
   try { showEmpty = localStorage.getItem("cfShowEmpty") === "yes"; } catch (_) {}
 
-  const shown = (el) => getComputedStyle(el).display !== "none";
+  const sections = Array.from(root.querySelectorAll("[data-cf-section]")).map((el) => ({
+    el, cards: Array.from(el.querySelectorAll("[data-cf-card]")).map((card) => ({
+      el: card, rows: Array.from(card.querySelectorAll("[data-cf-row]")) })) }));
+
+  // Whether a row shows, worked out from its attributes (mirrors the CSS rules above) instead of asking the
+  // browser for computed styles, which on a lead with hundreds of fields made the page re-layout again and again
+  const shown = (row) => !row.hasAttribute("data-hidden") && (showEmpty || !row.hasAttribute("data-empty") ||
+    row.hasAttribute("data-match") || row.hasAttribute("data-editing") || row.hasAttribute("data-changed"));
 
   // Cards and sections with nothing visible are hidden too; a search opens the sections it matches in
   function apply() {
     const q = (search ? search.value : "").trim().toLowerCase();
     root.toggleAttribute("data-show-empty", showEmpty);
-    let matches = 0;
+    let matches = 0, anyShown = false;
     rows.forEach((row) => {
       const hit = !!q && row.dataset.search.includes(q);
       row.toggleAttribute("data-match", hit);
       row.toggleAttribute("data-hidden", !!q && !hit);
       if (hit) matches += 1;
     });
-    root.querySelectorAll("[data-cf-card]").forEach((card) => {
-      card.style.display = Array.from(card.querySelectorAll("[data-cf-row]")).some(shown) ? "" : "none";
-    });
-    root.querySelectorAll("[data-cf-section]").forEach((sec) => {
-      const any = Array.from(sec.querySelectorAll("[data-cf-row]")).some(shown);
-      sec.style.display = any ? "" : "none";
-      if (q && any) sec.open = true;
+    sections.forEach((sec) => {
+      let secAny = false;
+      sec.cards.forEach((card) => {
+        const any = card.rows.some(shown);
+        card.el.style.display = any ? "block" : "none";
+        secAny = secAny || any;
+      });
+      sec.el.style.display = secAny ? "block" : "none";
+      if (q && secAny) sec.el.open = true;
+      anyShown = anyShown || secAny;
     });
     if (noMatch) {
       noMatch.classList.toggle("hidden", !q || matches > 0);
       noMatch.textContent = `No field matches "${search.value.trim()}"`;
     }
-    if (nothing) nothing.classList.toggle("hidden", rows.some(shown) || !!q);
+    if (nothing) nothing.classList.toggle("hidden", anyShown || !!q);
     if (toggle) {
       toggle.textContent = showEmpty ? "Hide empty fields" : "Show empty fields";
       toggle.setAttribute("aria-pressed", showEmpty ? "true" : "false");
@@ -156,7 +178,7 @@ until asked for. Context: field_layout
       // show what was typed (the saved page shows it formatted again)
       const text = row.querySelector(".cf-text");
       text.textContent = input.value.trim() || "—";
-      text.classList.toggle("text-gray-300", !input.value.trim());
+      text.classList.toggle("cf-dash", !input.value.trim());
     } else if (row.dataset.original !== undefined) {
       row.querySelector(".cf-text").innerHTML = row.dataset.original;
     }
