@@ -14,6 +14,7 @@ from django.views.decorators.http import require_POST
 from core.models import Organization
 from core.permissions import manager_required
 
+from .field_layout import build_field_layout
 from .lead_dossier import extract_contact_lead_details, label_for
 from .lead_editor import apply_lead_edits, contact_lead_editor
 from .models import Contact, ContactField, ContactList
@@ -32,6 +33,7 @@ from .services import (
 )
 
 logger = logging.getLogger(__name__)
+MAX_NOTES_LENGTH = 10_000      # a lead's notes
 
 
 def _is_ajax(request) -> bool:
@@ -492,9 +494,13 @@ def contact_detail(request, contact_id):
     current_values = contact.custom_fields if isinstance(contact.custom_fields, dict) else {}
     for f in all_fields:
         # "current_insurer" -> "Current Insurer" when the label is just the raw key
-        f.display_label = label_for(f.key) if f.label.strip() == f.key else f.label
+        # ("Age_licensed" too: a label typed like a key)
+        raw_label = f.label.strip()
+        f.display_label = label_for(f.key) if raw_label == f.key or ("_" in raw_label and " " not in raw_label) \
+            else f.label
         value = current_values.get(f.key)
         f.current_value = "" if value is None else value
+    field_layout = build_field_layout(all_fields, contact)
 
     lead_dossier = extract_contact_lead_details(contact)
     lead_editor = contact_lead_editor(contact)
@@ -597,6 +603,7 @@ def contact_detail(request, contact_id):
         "all_lists": all_lists,
         "contact_list_ids": contact_list_ids,
         "all_fields": all_fields,
+        "field_layout": field_layout,
         "conversations": conversations,
         "active_conv": active_conv,
         "chat_messages": chat_messages,
@@ -967,6 +974,11 @@ def edit_contact(request, contact_id):
         if kept:
             updated.custom_fields = {**kept, **(updated.custom_fields or {})}
             updated.save(update_fields=["custom_fields"])
+        if "notes" in request.POST:
+            notes = request.POST.get("notes", "").strip()[:MAX_NOTES_LENGTH]
+            if notes != updated.notes:
+                updated.notes = notes
+                updated.save(update_fields=["notes", "updated_at"])
         # Edited lead-form values: only the ones that changed are written back into the lead JSON
         lead_edits = [(k, v) for k, v in request.POST.items() if k.startswith("lead::")]
         if lead_edits:

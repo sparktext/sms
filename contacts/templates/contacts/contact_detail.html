@@ -234,55 +234,96 @@
         <!-- Contact Lists Assignment -->
         <div class="pt-3 border-t border-gray-100">
           <input type="hidden" name="lists_submitted" value="1">
-          <label class="block text-[11px] font-semibold text-gray-600 mb-1.5">Lead lists</label>
-          <div id="detailListChips" class="flex flex-wrap gap-2">
-            {% for cl in all_lists %}
-            <label class="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl border text-xs font-medium cursor-pointer transition {% if cl.id in contact_list_ids %}bg-brand-50 border-brand-200 text-brand-900{% else %}bg-gray-50 border-gray-200 text-gray-700 hover:bg-gray-100{% endif %}">
-              <input
-                type="checkbox"
-                name="lists"
-                value="{{ cl.id }}"
-                {% if cl.id in contact_list_ids %}checked{% endif %}
-                class="rounded text-brand-600 focus:ring-brand-500"
-              />
-              <span>{{ cl.name }}</span>
-            </label>
-            {% empty %}
-            <span data-ql-empty class="text-xs text-gray-400 italic">No lead lists created yet. Create your first one below.</span>
-            {% endfor %}
+          <label for="detailListAdd" class="block text-[11px] font-semibold text-gray-600 mb-1.5">Lead lists</label>
+          {# Only the lists this lead is in show, as chips (× removes). Every list keeps its checkbox, so saving is unchanged. #}
+          <style>
+            #detailListChips > label { display: inline-flex; align-items: center; gap: .375rem; padding: .3rem .4rem .3rem .75rem;
+              border-radius: .75rem; border: 1px solid #c7d2fe; background: #eef2ff; color: #312e81; font-size: .75rem;
+              font-weight: 500; cursor: pointer; transition: background .15s; }
+            #detailListChips > label:hover { background: #e0e7ff; }
+            #detailListChips > label input { position: absolute; opacity: 0; pointer-events: none; width: 1px; height: 1px; }
+            #detailListChips > label::after { content: "×"; display: inline-flex; align-items: center; justify-content: center;
+              width: 1.1rem; height: 1.1rem; border-radius: 999px; color: #6366f1; font-size: .9rem; line-height: 1; }
+            #detailListChips > label:hover::after { background: #c7d2fe; color: #312e81; }
+            #detailListChips > label:has(input:not(:checked)) { display: none; }
+          </style>
+          <div class="flex flex-wrap items-center gap-2">
+            <div id="detailListChips" class="contents">
+              {% for cl in all_lists %}
+              <label title="Remove from {{ cl.name }}">
+                <input type="checkbox" name="lists" value="{{ cl.id }}" {% if cl.id in contact_list_ids %}checked{% endif %} />
+                <span>{{ cl.name }}</span>
+              </label>
+              {% endfor %}
+            </div>
+            <span id="detailListNone" class="hidden text-xs text-gray-400">Not in any list</span>
+            {% if all_lists %}
+            <select id="detailListAdd" aria-label="Add this lead to a list"
+                    class="px-2.5 py-1.5 text-xs text-gray-600 bg-white border border-dashed border-gray-300 rounded-xl cursor-pointer hover:border-gray-400 focus:outline-none focus:ring-2 focus:ring-brand-500/20 focus:border-brand-500">
+              <option value="">+ Add to list…</option>
+            </select>
+            {% endif %}
           </div>
           {% include "contacts/partials/list_quick_create.html" with chips_id="detailListChips" %}
+          <script>
+            (function () {
+              const chips = document.getElementById("detailListChips");
+              const add = document.getElementById("detailListAdd");
+              const none = document.getElementById("detailListNone");
+              if (!chips) return;
+              const boxes = () => Array.from(chips.querySelectorAll('input[name="lists"]'));
+              // The "Add to list" menu offers the lists the lead isn't in; the chips show the ones it is
+              function refresh() {
+                const all = boxes();
+                if (none) none.classList.toggle("hidden", all.some((b) => b.checked));
+                if (!add) return;
+                const out = all.filter((b) => !b.checked);
+                const want = out.map((b) => b.value).join(",");
+                if (add.dataset.lists === want && add.value === "") return;   // unchanged: don't disturb an open menu
+                add.dataset.lists = want;
+                add.replaceChildren(new Option(out.length ? "+ Add to list…" : "In every list", ""),
+                  ...out.map((b) => new Option(b.parentElement.textContent.trim(), b.value)));
+                add.disabled = !out.length;
+              }
+              if (add) add.addEventListener("change", () => {
+                const box = boxes().find((b) => b.value === add.value);
+                if (box) { box.checked = true; box.dispatchEvent(new Event("change", { bubbles: true })); }
+                refresh();
+              });
+              chips.addEventListener("change", refresh);
+              if (add) ["focus", "mousedown"].forEach((ev) => add.addEventListener(ev, refresh));   // always current when opened
+              new MutationObserver(refresh).observe(chips, { childList: true });   // a list created right here
+              const form = chips.closest("form");
+              if (form) form.addEventListener("reset", () => setTimeout(refresh, 0));
+              refresh();
+            })();
+          </script>
         </div>
 
         <!-- Custom Fields Section -->
-        {% if all_fields %}
+        <!-- Notes: the team's own free text on this lead (lead vendors never overwrite it) -->
         <div class="pt-5 border-t border-gray-100">
-          <div class="flex items-start justify-between gap-3 mb-3">
-            <div>
-              <h4 class="text-sm font-bold text-gray-900 leading-tight">Custom fields</h4>
-              <p class="text-[11px] text-gray-500 mt-0.5">Usable as merge tags in campaigns, e.g. <span class="font-mono">{{ "{{" }} city }}</span></p>
-            </div>
-            <a href="{% url 'contacts:fields' %}" class="shrink-0 text-xs font-medium text-brand-600 hover:underline">Manage fields →</a>
+          <div class="flex items-baseline justify-between gap-3 mb-1.5">
+            <label for="contactNotes" class="text-sm font-bold text-gray-900">Notes</label>
           </div>
-          <div class="grid grid-cols-1 @md:grid-cols-2 @2xl:grid-cols-3 gap-x-4 gap-y-3">
-            {% for cf in all_fields %}
-            <div>
-              <label for="cf_{{ cf.key }}" class="flex items-baseline justify-between gap-2 text-[11px] font-semibold text-gray-600 mb-1">
-                <span>{{ cf.display_label }}</span>
-                <span class="text-[10px] font-mono font-normal text-gray-400 truncate" title="Merge tag">{{ cf.key }}</span>
-              </label>
-              <input
-                type="text"
-                id="cf_{{ cf.key }}"
-                name="custom_field_{{ cf.key }}"
-                value="{{ cf.current_value }}"
-                placeholder="—"
-                class="w-full px-3 py-1.5 text-sm bg-gray-50 border border-gray-200 rounded-lg focus:bg-white focus:outline-none focus:ring-2 focus:ring-brand-500/30 focus:border-brand-300 placeholder:text-gray-300"
-              />
-            </div>
-            {% endfor %}
-          </div>
+          <textarea id="contactNotes" name="notes" rows="3" maxlength="10000"
+                    placeholder="Anything worth remembering: best time to call, who else is on the policy, what they care about…"
+                    class="w-full px-3 py-2.5 text-sm leading-relaxed text-gray-900 bg-amber-50/40 border border-amber-200/70 rounded-xl resize-y focus:bg-white focus:outline-none focus:ring-2 focus:ring-brand-500/30 focus:border-brand-300 placeholder:text-gray-400">{{ contact.notes }}</textarea>
         </div>
+        <script>
+          // The notes box grows with what's written (up to about 16 lines, then it scrolls)
+          (function () {
+            const box = document.getElementById("contactNotes");
+            if (!box) return;
+            const fit = () => { box.style.height = "auto"; box.style.height = Math.min(box.scrollHeight + 2, 400) + "px"; };
+            box.addEventListener("input", fit);
+            box.form && box.form.addEventListener("reset", () => setTimeout(fit, 0));
+            fit();
+          })();
+        </script>
+
+        {% if all_fields %}
+        {% include "contacts/partials/custom_fields_layout.html" %}
         {% endif %}
 
         {% if lead_editor %}

@@ -1,0 +1,218 @@
+{% comment %}
+The lead's custom fields, grouped and readable (contacts.field_layout). Click a value to change just that one:
+it turns into its input (the same custom_field_<key> inputs the form always posted), Enter/click away keeps it,
+Esc undoes it; Save Changes saves. Name/phone/email/source jump to their boxes above. Empty fields stay hidden
+until asked for. Context: field_layout
+{% endcomment %}
+<style>
+  #cfLayout .cf-input { display: none; }
+  #cfLayout [data-cf-row][data-editing] .cf-input { display: block; }
+  #cfLayout [data-cf-row][data-editing] .cf-display { display: none; }
+  #cfLayout:not([data-show-empty]) [data-cf-row][data-empty]:not([data-match]):not([data-editing]):not([data-changed]) { display: none; }
+  #cfLayout [data-cf-row][data-hidden] { display: none !important; }
+  #cfLayout details > summary::-webkit-details-marker { display: none; }
+  #cfLayout .cf-display .cf-pencil { opacity: 0; }
+  #cfLayout .cf-display:hover .cf-pencil, #cfLayout .cf-display:focus-visible .cf-pencil { opacity: 1; }
+  #cfLayout .cf-row { display: grid; grid-template-columns: minmax(0, 9.5rem) minmax(0, 1fr); column-gap: .75rem; align-items: baseline; }
+</style>
+
+<div id="cfLayout" class="pt-5 border-t border-gray-100">
+  <!-- Header -->
+  <div class="flex items-center justify-between gap-3 flex-wrap mb-4">
+    <h4 class="text-sm font-semibold text-gray-900" title="Click any value to change it, then Save Changes">Lead information</h4>
+    <div class="flex items-center gap-3 flex-wrap">
+      <div class="relative">
+        <svg class="absolute left-0 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-gray-400 pointer-events-none" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-4.35-4.35M17 11A6 6 0 115 11a6 6 0 0112 0z"/></svg>
+        <input id="cfSearch" type="search" autocomplete="off" placeholder="Find a field" aria-label="Find a lead field"
+               class="w-32 pl-5 pr-1 py-1 text-xs bg-transparent border-0 border-b border-transparent hover:border-gray-200 focus:border-brand-400 focus:outline-none placeholder:text-gray-400">
+      </div>
+      {% if field_layout.empty %}
+      <button type="button" id="cfToggleEmpty" aria-pressed="false"
+              class="text-xs text-gray-500 hover:text-gray-900 aria-pressed:text-brand-600 cursor-pointer">Show empty fields</button>
+      {% endif %}
+      <a href="{% url 'contacts:fields' %}" class="text-xs text-gray-400 hover:text-brand-600" title="Add, rename or remove fields">Manage fields</a>
+    </div>
+  </div>
+
+  <p id="cfNothing" class="{% if field_layout.filled %}hidden{% endif %} text-xs text-gray-400 italic mb-2">No lead information yet. Use "Show empty fields" to fill some in.</p>
+  <p id="cfNoMatch" class="hidden text-xs text-gray-400 italic mb-2"></p>
+
+  <!-- Sections -->
+  <div class="space-y-5">
+    {% for section in field_layout.sections %}
+    <details data-cf-section class="group/cfs" {% if not section.collapsed %}open{% endif %}>
+      <summary class="flex items-center gap-3 mb-2 cursor-pointer select-none list-none">
+        <span class="text-[11px] font-semibold uppercase tracking-wider text-gray-500 group-hover/cfs:text-gray-800 shrink-0">{{ section.title }}</span>
+        <span class="flex-1 h-px bg-gray-100"></span>
+        <svg class="w-3.5 h-3.5 text-gray-300 group-hover/cfs:text-gray-500 transition-transform -rotate-90 group-open/cfs:rotate-0 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"/></svg>
+      </summary>
+
+      <div class="{% if section.cards|length > 1 %}grid grid-cols-1 @2xl:grid-cols-2 gap-x-10 gap-y-4{% endif %}">
+        {% for card in section.cards %}
+        <div data-cf-card>
+          {% if card.title %}<div class="text-[13px] font-semibold text-gray-900 mb-1">{{ card.title }}</div>{% endif %}
+          <div class="grid grid-cols-1 {% if not card.title %}@2xl:grid-cols-2 gap-x-10{% endif %}">
+            {% for f in card.fields %}
+            <div data-cf-row data-search="{{ f.label|lower }} {{ f.key|lower }} {{ f.display|lower }}"{% if f.empty %} data-empty data-init-empty="1"{% endif %}
+                 class="cf-row min-w-0 py-1 rounded -mx-1.5 px-1.5 data-[match]:bg-brand-50 data-[changed]:bg-amber-50">
+              {% if f.readonly and not f.goto %}
+              {# Driver 1 showing the applicant's details: plain text (they're changed under Applicant) #}
+              <span class="text-[13px] text-gray-400 leading-snug truncate" title="{{ f.label }}">{{ f.label }}</span>
+              <div class="text-[13px] text-gray-900 leading-snug break-words" title="From the Applicant section">{{ f.display }}</div>
+              {% elif f.readonly %}
+              <span class="text-[13px] text-gray-400 leading-snug truncate" title="{{ f.label }}">{{ f.label }}</span>
+              <button type="button" data-cf-goto="{{ f.key }}" title="Change it in the box above"
+                      class="cf-display flex items-start gap-1.5 w-full text-left text-[13px] text-gray-900 leading-snug break-words cursor-pointer rounded hover:text-brand-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-500/30">
+                <span class="min-w-0">{% if f.empty %}<span class="text-gray-300">—</span>{% else %}{{ f.display }}{% endif %}</span>
+                <svg class="cf-pencil w-3 h-3 mt-0.5 shrink-0 text-gray-400 transition-opacity" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 10l7-7m0 0l7 7m-7-7v18"/></svg>
+              </button>
+              {% else %}
+              <label for="cf_{{ f.key }}" class="text-[13px] text-gray-400 leading-snug truncate cursor-text" title="{{ f.label }} · merge tag: {{ '{{' }} {{ f.key }} }}">{{ f.label }}</label>
+              <div class="min-w-0">
+                <button type="button" data-cf-edit aria-label="Change {{ f.label }}"
+                        class="cf-display flex items-start gap-1.5 w-full text-left text-[13px] text-gray-900 leading-snug break-words cursor-text rounded hover:text-brand-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-500/30">
+                  <span class="cf-text min-w-0">{% if f.empty %}<span class="text-gray-300">—</span>{% else %}{{ f.display }}{% endif %}</span>
+                  <svg class="cf-pencil w-3 h-3 mt-0.5 shrink-0 text-gray-400 transition-opacity" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15.232 5.232l3.536 3.536M9 13l6.232-6.232a2.5 2.5 0 113.536 3.536L12.536 16.536 9 17l.464-3.536z"/></svg>
+                </button>
+                <input type="text" id="cf_{{ f.key }}" name="custom_field_{{ f.key }}" value="{{ f.value }}" placeholder="—"
+                       class="cf-input w-full -my-0.5 px-1.5 py-0.5 text-[13px] bg-white border border-brand-300 rounded focus:outline-none focus:ring-2 focus:ring-brand-500/30 placeholder:text-gray-300">
+              </div>
+              {% endif %}
+            </div>
+            {% endfor %}
+          </div>
+        </div>
+        {% endfor %}
+      </div>
+    </details>
+    {% endfor %}
+  </div>
+</div>
+
+<script>
+(function () {
+  const root = document.getElementById("cfLayout");
+  if (!root) return;
+  const rows = Array.from(root.querySelectorAll("[data-cf-row]"));
+  const search = document.getElementById("cfSearch");
+  const toggle = document.getElementById("cfToggleEmpty");
+  const noMatch = document.getElementById("cfNoMatch");
+  const nothing = document.getElementById("cfNothing");
+  const form = root.closest("form");
+  let showEmpty = false;
+  try { showEmpty = localStorage.getItem("cfShowEmpty") === "yes"; } catch (_) {}
+
+  const shown = (el) => getComputedStyle(el).display !== "none";
+
+  // Cards and sections with nothing visible are hidden too; a search opens the sections it matches in
+  function apply() {
+    const q = (search ? search.value : "").trim().toLowerCase();
+    root.toggleAttribute("data-show-empty", showEmpty);
+    let matches = 0;
+    rows.forEach((row) => {
+      const hit = !!q && row.dataset.search.includes(q);
+      row.toggleAttribute("data-match", hit);
+      row.toggleAttribute("data-hidden", !!q && !hit);
+      if (hit) matches += 1;
+    });
+    root.querySelectorAll("[data-cf-card]").forEach((card) => {
+      card.style.display = Array.from(card.querySelectorAll("[data-cf-row]")).some(shown) ? "" : "none";
+    });
+    root.querySelectorAll("[data-cf-section]").forEach((sec) => {
+      const any = Array.from(sec.querySelectorAll("[data-cf-row]")).some(shown);
+      sec.style.display = any ? "" : "none";
+      if (q && any) sec.open = true;
+    });
+    if (noMatch) {
+      noMatch.classList.toggle("hidden", !q || matches > 0);
+      noMatch.textContent = `No field matches "${search.value.trim()}"`;
+    }
+    if (nothing) nothing.classList.toggle("hidden", rows.some(shown) || !!q);
+    if (toggle) {
+      toggle.textContent = showEmpty ? "Hide empty fields" : "Show empty fields";
+      toggle.setAttribute("aria-pressed", showEmpty ? "true" : "false");
+    }
+  }
+
+  // ---- click a value to change it --------------------------------------------------------------
+  const inputOf = (row) => row.querySelector(".cf-input");
+
+  function open(row) {
+    const input = inputOf(row);
+    if (!input) return;
+    row.setAttribute("data-editing", "");
+    input.focus();
+    input.select();
+  }
+
+  function close(row, undo) {
+    const input = inputOf(row);
+    if (undo) input.value = input.defaultValue;
+    row.removeAttribute("data-editing");
+    const changed = input.value.trim() !== input.defaultValue.trim();
+    row.toggleAttribute("data-changed", changed);
+    row.toggleAttribute("data-empty", !input.value.trim());
+    if (changed) {
+      // show what was typed (the saved page shows it formatted again)
+      const text = row.querySelector(".cf-text");
+      text.textContent = input.value.trim() || "—";
+      text.classList.toggle("text-gray-300", !input.value.trim());
+    } else if (row.dataset.original !== undefined) {
+      row.querySelector(".cf-text").innerHTML = row.dataset.original;
+    }
+    input.dispatchEvent(new Event("input", { bubbles: true }));   // the save bar recounts
+    apply();
+  }
+
+  rows.forEach((row) => {
+    const text = row.querySelector(".cf-text");
+    if (text) row.dataset.original = text.innerHTML;
+  });
+
+  root.addEventListener("click", (e) => {
+    const edit = e.target.closest("[data-cf-edit], label[for^='cf_']");
+    if (edit) { e.preventDefault(); open(edit.closest("[data-cf-row]")); return; }
+    const go = e.target.closest("[data-cf-goto]");
+    if (go && form) {
+      const name = go.dataset.cfGoto === "name" ? "first_name" : go.dataset.cfGoto;
+      const target = form.elements[name];
+      if (target) { target.scrollIntoView({ behavior: "smooth", block: "center" }); target.focus({ preventScroll: true }); }
+    }
+  });
+  root.addEventListener("keydown", (e) => {
+    const input = e.target.closest(".cf-input");
+    if (!input) return;
+    if (e.key === "Enter") { e.preventDefault(); close(input.closest("[data-cf-row]"), false); }
+    if (e.key === "Escape") { e.preventDefault(); close(input.closest("[data-cf-row]"), true); }
+  });
+  root.addEventListener("focusout", (e) => {
+    const input = e.target.closest(".cf-input");
+    if (input && input.closest("[data-cf-row]").hasAttribute("data-editing")) close(input.closest("[data-cf-row]"), false);
+  });
+
+  if (toggle) toggle.addEventListener("click", () => {
+    showEmpty = !showEmpty;
+    try { localStorage.setItem("cfShowEmpty", showEmpty ? "yes" : "no"); } catch (_) {}
+    apply();
+  });
+  if (search) {
+    search.addEventListener("input", apply);
+    search.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") { search.value = ""; apply(); }
+      if (e.key === "Enter") e.preventDefault();          // never submit the contact form from here
+    });
+  }
+  // Discard in the save bar resets the form: put every value back as it was
+  if (form) form.addEventListener("reset", () => setTimeout(() => {
+    rows.forEach((row) => {
+      row.removeAttribute("data-editing");
+      row.removeAttribute("data-changed");
+      row.toggleAttribute("data-empty", row.dataset.initEmpty === "1");
+      const text = row.querySelector(".cf-text");
+      if (text && row.dataset.original !== undefined) text.innerHTML = row.dataset.original;
+    });
+    apply();
+  }, 0));
+  apply();
+})();
+</script>
