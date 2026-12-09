@@ -269,7 +269,12 @@ class ContinuousRelaunchTests(AgedBase):
                                          sms_status=Contact.SMSStatus.OPTED_IN)
         other = Contact.objects.create(organization=self.org, phone="+14155550124", first_name="Bo",
                                        sms_status=Contact.SMSStatus.OPTED_IN)
-        now = timezone.now()
+        # Midday in the US, so "an hour ago" is still today wherever the lead is (a real clock just after
+        # midnight there made the second lead look a day old)
+        la_now = timezone.localtime(timezone.now(), LA)
+        now = la_now.replace(hour=12, minute=0, second=0, microsecond=0)
+        if now > la_now:
+            now -= timedelta(days=1)
         CampaignRecipient.objects.create(campaign=root, contact=contact, status=CampaignRecipient.Status.SENT,
                                          sent_at=now - timedelta(days=1, hours=1))
         CampaignRecipient.objects.create(campaign=root, contact=other, status=CampaignRecipient.Status.SENT,
