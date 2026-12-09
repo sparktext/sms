@@ -1,9 +1,9 @@
 {# Owner only: what leads did after this campaign's texts (campaigns.analytics.campaign_report). Context: results #}
 {% if results %}
 <div class="pt-4 border-t border-gray-100 space-y-3">
-  <div class="flex items-center justify-between gap-2">
+  <div>
     <h4 class="text-xs font-bold uppercase tracking-wide text-gray-500">Results</h4>
-    <a href="{% url 'campaigns:analytics' %}" class="text-[11px] font-semibold text-brand-600 hover:text-brand-800">Compare campaigns →</a>
+    <p class="text-[11px] text-gray-400 mt-0.5">Positive = the lead replied with anything other than STOP within {{ window_days }} days of a text{% if results.days %}; each follow-up day gets credit for its own replies{% endif %}.</p>
   </div>
   {% with t=results.total %}
   <div class="grid grid-cols-2 sm:grid-cols-4 gap-3">

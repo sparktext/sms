@@ -1,4 +1,4 @@
-"""Campaign analytics: replies credited to the right text, positive = anything but STOP, owner only."""
+"""Campaign results: replies credited to the right text, positive = anything but STOP, owner only."""
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
@@ -6,7 +6,7 @@ from django.test import TestCase
 from django.urls import reverse
 
 from campaigns import analytics as an
-from campaigns.models import Campaign, CampaignRecipient, CampaignTemplate
+from campaigns.models import Campaign, CampaignRecipient
 from compliance.models import ConsentEvent, OptOut
 from contacts.models import Contact
 from core.models import Organization, User
@@ -24,7 +24,6 @@ class AnalyticsBase(TestCase):
         self.admin = User.objects.create_user(email="admin@an.test", password="pw-123456789", organization=self.org,
                                               role=User.Role.ADMIN)
         self.phone = PhoneNumber.objects.create(organization=self.org, e164="+14153796901", is_active=True)
-        CampaignTemplate.objects.create(organization=self.org, name="Quote 1", body=TEXT)
         self.root = Campaign.objects.create(organization=self.org, created_by=self.owner, name="Auto Nov",
                                             phone_number=self.phone, message_template=TEXT,
                                             status=Campaign.Status.COMPLETED, started_at=T0, completed_at=T0)
@@ -75,7 +74,7 @@ class CreditingTests(AnalyticsBase):
         self.reply(helps, T0 + timedelta(minutes=5), "HELP")                         # carrier keyword: not positive
         self.lead("Gus", status=CampaignRecipient.Status.FAILED)                     # never reached them: not counted
 
-        items = an.outcomes(self.org)
+        items = an.outcomes(self.org, [self.root.id, self.day1.id])
         first = an.summarize([o for o in items if o.day == 0])
         self.assertEqual((first["sent"], first["replied"], first["positive"], first["opted_out"]), (6, 3, 1, 2))
         self.assertEqual(first["positive_rate"], 16.7)
@@ -85,25 +84,6 @@ class CreditingTests(AnalyticsBase):
         day1 = an.summarize([o for o in items if o.day == 1])
         self.assertEqual((day1["sent"], day1["positive"]), (1, 1))
         self.assertEqual([r["label"] for r in an.by_day(items)], ["First send", "Day 1"])
-
-    def test_texts_are_compared_by_what_they_said_and_named_after_their_template(self):
-        a = self.lead("Ann")
-        self.reply(a, T0 + timedelta(hours=1), "sure")
-        self.lead("Bo")
-        rows = an.by_text(an.outcomes(self.org), self.org)
-        self.assertEqual(rows[0]["template_name"], "Quote 1")
-        self.assertEqual((rows[0]["sent"], rows[0]["positive"], rows[0]["campaign_count"]), (2, 1, 1))
-        self.assertTrue(rows[0]["few"])
-
-    def test_send_time_is_in_the_leads_own_time(self):
-        for i in range(an.HEATMAP_MIN_TEXTS):
-            lead = self.lead(f"L{i}")
-            if i < 5:
-                self.reply(lead, T0 + timedelta(hours=1), "ok")
-        heat = an.send_time_heatmap(an.outcomes(self.org))
-        tuesday = next(r for r in heat["rows"] if r["day"] == "Tue")
-        cell = next(c for c in tuesday["cells"] if c["hour"] == 10)                 # 18:00 UTC = 10 AM in CA
-        self.assertEqual((cell["sent"], cell["rate"], cell["enough"]), (20, 25.0, True))
 
     def test_wait_labels(self):
         self.assertEqual([an.wait_label(m) for m in (None, 12, 90, 60 * 30, 60 * 72)],
@@ -116,28 +96,25 @@ class PageTests(AnalyticsBase):
         lead = self.lead("Ann")
         self.reply(lead, T0 + timedelta(hours=1), "how much?")
 
-    def test_owner_sees_the_analytics_page(self):
-        self.client.force_login(self.owner)
-        html = self.client.get(reverse("campaigns:analytics") + "?range=all").content.decode()
-        for part in ("Campaign analytics", "Auto Nov", "Quote 1", "Best time to send", "Follow-up days", "100.0%"):
-            self.assertIn(part, html)
-        self.assertIn(reverse("campaigns:analytics"), self.client.get(reverse("campaigns:list")).content.decode())
-
-    def test_an_empty_range_says_so(self):
-        CampaignRecipient.objects.all().delete()
-        self.client.force_login(self.owner)
-        html = self.client.get(reverse("campaigns:analytics") + "?range=30").content.decode()
-        self.assertIn("No campaign texts sent in this period", html)
-
-    def test_admins_and_agents_cant(self):
+    def test_admins_dont_see_results(self):
         self.client.force_login(self.admin)
-        self.assertEqual(self.client.get(reverse("campaigns:analytics")).status_code, 403)
-        self.assertNotIn(reverse("campaigns:analytics"), self.client.get(reverse("campaigns:list")).content.decode())
         html = self.client.get(reverse("campaigns:detail", args=[self.root.id])).content.decode()
-        self.assertNotIn("Compare campaigns", html)
+        self.assertNotIn("replied with anything other than STOP", html)
 
     def test_the_campaign_page_shows_its_results_to_the_owner(self):
         self.client.force_login(self.owner)
         html = self.client.get(reverse("campaigns:detail", args=[self.root.id])).content.decode()
-        self.assertIn("Compare campaigns", html)
+        self.assertIn("replied with anything other than STOP", html)
         self.assertIn("1 of 1 lead", html)
+        self.assertIn("100.0%", html)
+
+    def test_the_report_covers_the_follow_up_days(self):
+        lead = self.lead("Bo")
+        self.text(lead, self.day1, T0 + timedelta(days=1))
+        self.reply(lead, T0 + timedelta(days=1, hours=2), "call me")
+        report = an.campaign_report(self.root)
+        self.assertEqual([(d["label"], d["sent"], d["positive"]) for d in report["days"]],
+                         [("First send", 2, 1), ("Day 1", 1, 1)])
+        self.assertEqual(an.campaign_report(self.day1)["total"]["sent"], 1)     # a follow-up day's own page
+        draft = Campaign.objects.create(organization=self.org, name="Draft", message_template="x", phone_number=self.phone)
+        self.assertIsNone(an.campaign_report(draft))
