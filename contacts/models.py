@@ -106,6 +106,8 @@ class Contact(models.Model):
         help_text=_("Lead source or provider (compulsory)"),
     )
     custom_fields = models.JSONField(default=dict, blank=True)
+    # The team's own free-text notes on the lead (never touched by imports or lead vendors)
+    notes = models.TextField(blank=True, default="")
     external_ids = models.JSONField(
         default=dict,
         blank=True,
