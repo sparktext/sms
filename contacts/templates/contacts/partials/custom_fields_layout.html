@@ -14,6 +14,8 @@ until asked for. Context: field_layout
   #cfLayout [data-cf-row][data-editing] .cf-display { display: none; }
   #cfLayout:not([data-show-empty]) [data-cf-row][data-empty]:not([data-match]):not([data-editing]):not([data-changed]) { display: none; }
   #cfLayout [data-cf-row][data-hidden] { display: none !important; }
+  /* Cards / sections with nothing filled in are hidden from the first paint (not after the script runs) */
+  #cfLayout:not([data-show-empty]) [data-blank] { display: none; }
   #cfLayout details > summary::-webkit-details-marker { display: none; }
   #cfLayout details { content-visibility: auto; contain-intrinsic-size: auto 160px; }
   #cfLayout .cf-row { display: grid; grid-template-columns: minmax(0, 9.5rem) minmax(0, 1fr); column-gap: .75rem;
@@ -38,6 +40,7 @@ until asked for. Context: field_layout
 </svg>
 
 <div id="cfLayout" class="pt-5 border-t border-gray-100">
+  <script>try { if (localStorage.getItem("cfShowEmpty") === "yes") document.getElementById("cfLayout").setAttribute("data-show-empty", ""); } catch (_) {}</script>
   <!-- Header -->
   <div class="flex items-center justify-between gap-3 flex-wrap mb-4">
     <h4 class="text-sm font-semibold text-gray-900" title="Click any value to change it, then Save Changes">Lead information</h4>
@@ -61,7 +64,7 @@ until asked for. Context: field_layout
   <!-- Sections -->
   <div class="space-y-5">
     {% for section in field_layout.sections %}
-    <details data-cf-section class="group/cfs" {% if not section.collapsed %}open{% endif %}>
+    <details data-cf-section{% if not section.filled %} data-blank{% endif %} class="group/cfs" {% if not section.collapsed %}open{% endif %}>
       <summary class="flex items-center gap-3 mb-2 cursor-pointer select-none list-none">
         <span class="text-[11px] font-semibold uppercase tracking-wider text-gray-500 group-hover/cfs:text-gray-800 shrink-0">{{ section.title }}</span>
         <span class="flex-1 h-px bg-gray-100"></span>
@@ -70,7 +73,7 @@ until asked for. Context: field_layout
 
       <div class="{% if section.cards|length > 1 %}grid grid-cols-1 @2xl:grid-cols-2 gap-x-10 gap-y-4{% endif %}">
         {% for card in section.cards %}
-        <div data-cf-card>
+        <div data-cf-card{% if not card.filled %} data-blank{% endif %}>
           {% if card.title %}<div class="text-[13px] font-semibold text-gray-900 mb-1">{{ card.title }}</div>{% endif %}
           <div class="grid grid-cols-1 {% if not card.title %}@2xl:grid-cols-2 gap-x-10{% endif %}">
             {% for f in card.fields %}
@@ -136,10 +139,10 @@ until asked for. Context: field_layout
       let secAny = false;
       sec.cards.forEach((card) => {
         const any = card.rows.some(shown);
-        card.el.style.display = any ? "" : "none";
+        card.el.style.display = any ? "block" : "none";
         secAny = secAny || any;
       });
-      sec.el.style.display = secAny ? "" : "none";
+      sec.el.style.display = secAny ? "block" : "none";
       if (q && secAny) sec.el.open = true;
       anyShown = anyShown || secAny;
     });

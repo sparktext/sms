@@ -363,9 +363,10 @@ def build_field_layout(fields, contact=None) -> dict[str, Any]:
                 lead_name = f"{contact.first_name} {contact.last_name}".strip() if contact is not None else ""
                 if kind == "driver" and number == 1 and " · " not in title and lead_name:
                     title = f"{title} · {lead_name}"
-                cards.append({"title": title, "fields": items})
+                cards.append({"title": title, "fields": items, "filled": sum(1 for i in items if not i["empty"])})
         elif plain.get(spec["id"]):
-            cards.append({"title": "", "fields": plain[spec["id"]]})
+            items = plain[spec["id"]]
+            cards.append({"title": "", "fields": items, "filled": sum(1 for i in items if not i["empty"])})
         if not cards:
             continue
         all_items = [i for c in cards for i in c["fields"]]
