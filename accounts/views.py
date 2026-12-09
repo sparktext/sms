@@ -334,7 +334,8 @@ def account_settings(request):
             new_pw1 = request.POST.get("new_password1", "")
             new_pw2 = request.POST.get("new_password2", "")
 
-            if not user.check_password(old_pw):
+            # Google sign-ups have no password yet: they set one without a "current password"
+            if user.has_usable_password() and not user.check_password(old_pw):
                 messages.error(request, "Current password is incorrect.")
             elif new_pw1 != new_pw2:
                 messages.error(request, "New passwords do not match.")
@@ -370,6 +371,23 @@ def account_settings(request):
 # Account Delete (soft delete with 30-day recovery window)
 # ---------------------------------------------------------------------------
 
+def deleted_email_for(user) -> str:
+    return f"deleted-{user.pk}-{int(user.deleted_at.timestamp()) if user.deleted_at else 0}@deleted.invalid"
+
+
+def free_deleted_users_email(user) -> None:
+    """A deleted account gives its email back right away, so the person can sign up again (or be invited).
+    The old row keeps its data under a placeholder address; the real address is in the ACCOUNT_DELETED event."""
+    from allauth.account.models import EmailAddress
+    from allauth.socialaccount.models import SocialAccount
+
+    EmailAddress.objects.filter(user=user).delete()
+    SocialAccount.objects.filter(user=user).delete()     # "Continue with Google" makes a fresh account
+    user.email = deleted_email_for(user)
+    user.set_unusable_password()
+    user.save(update_fields=["email", "password"])
+
+
 @login_required
 @require_http_methods(["GET", "POST"])
 def account_delete(request):
@@ -387,12 +405,14 @@ def account_delete(request):
             from accounts.signals import log_event
             from core.models import AccountEvent
 
+            original_email = user.email
             user.status = "deleted"
             user.deleted_at = timezone.now()
             user.is_active = False
             user.save(update_fields=["status", "deleted_at", "is_active"])
+            free_deleted_users_email(user)
 
-            log_event(user, AccountEvent.EventType.ACCOUNT_DELETED, request=request)
+            log_event(user, AccountEvent.EventType.ACCOUNT_DELETED, request=request, original_email=original_email)
             auth_logout(request)
             messages.info(request, "Your account has been scheduled for deletion.")
             return redirect("/")

@@ -25,6 +25,12 @@
   .cc-num { width: 22px; height: 22px; }
   .cc-title { field-sizing: content; max-width: 100%; }
   .cc-step[data-done="1"] .cc-num { background: #10b981; color: #fff; border-color: #10b981; }
+  .cc-mode:has(input:checked) { border-color: var(--color-brand-500, #6366f1); background: var(--color-brand-50, #eef2ff); box-shadow: 0 0 0 1px var(--color-brand-500, #6366f1); }
+  .cc-age { width: 4.5rem; }
+  #rl-box[data-off="1"] { opacity: .45; filter: grayscale(.6); }
+  .rl-row[data-off="1"] .rl-body { opacity: .5; }
+  .cc-day:has(input:checked) { border-color: var(--color-brand-600, #4f46e5); background: var(--color-brand-600, #4f46e5); color: #fff; }
+  .cc-send:has(input:checked) { border-color: var(--color-brand-500, #6366f1); background: var(--color-brand-50, #eef2ff); box-shadow: 0 0 0 1px var(--color-brand-500, #6366f1); }
   .cc-spin { width: 14px; height: 14px; border: 2px solid currentColor; border-right-color: transparent; border-radius: 9999px; animation: ccspin .7s linear infinite; display: inline-block; }
   @keyframes ccspin { to { transform: rotate(360deg); } }
   @media (prefers-reduced-motion: reduce) { .cc-spin { animation-duration: 2s; } }
@@ -73,11 +79,34 @@
       <span class="cc-num rounded-full border border-gray-300 text-[11px] font-bold text-gray-600 flex items-center justify-center">2</span>
       <div class="flex-1 min-w-0">
         <h2 class="text-sm font-bold text-gray-900">Which leads should it text?</h2>
-        <p class="text-xs text-gray-500">Categories of leads currently in a “new” status in your CRM.</p>
+        <p class="text-xs text-gray-500">New leads as they come in, or older leads on the day they reach an age.</p>
       </div>
     </header>
     <div class="p-5 space-y-3">
-      <label for="category" class="block text-xs font-bold text-gray-700">Lead category</label>
+      <div class="grid sm:grid-cols-2 gap-2" role="radiogroup" aria-label="Which leads">
+        <label class="cc-mode flex gap-2.5 p-3 rounded-xl border border-gray-200 cursor-pointer">
+          <input type="radio" name="lead-mode" value="new" checked onchange="onLeadMode()" class="mt-0.5 text-brand-600 focus:ring-brand-500">
+          <span class="min-w-0">
+            <span class="block text-xs font-bold text-gray-900">New leads</span>
+            <span class="block text-[11px] text-gray-500 leading-snug">Texted as they arrive, while still in a “new” status.</span>
+          </span>
+        </label>
+        <label class="cc-mode flex gap-2.5 p-3 rounded-xl border border-gray-200 cursor-pointer">
+          <input type="radio" name="lead-mode" value="age" onchange="onLeadMode()" class="mt-0.5 text-brand-600 focus:ring-brand-500">
+          <span class="min-w-0">
+            <span class="block text-xs font-bold text-gray-900">Older leads</span>
+            <span class="block text-[11px] text-gray-500 leading-snug">
+              Every lead (any status) on the day it is exactly
+              <input id="age-days" type="number" min="1" max="{{ max_lead_age }}" value="30" inputmode="numeric" aria-label="Days since the lead entered the CRM"
+                     oninput="onAgeInput()" onfocus="pickAgeMode()"
+                     class="cc-age mx-0.5 px-2 py-0.5 text-xs font-bold border border-gray-300 rounded-lg focus:border-brand-500 focus:ring-brand-500">
+              days old in your CRM.
+            </span>
+          </span>
+        </label>
+      </div>
+      <p id="age-note" class="hidden text-[11px] text-gray-500">Do-not-text, do-not-call / DNC and leads without a phone number are skipped. Leads can't be texted more than {{ max_lead_age }} days after they ask (their consent expires).</p>
+      <label for="category" class="block text-xs font-bold text-gray-700 pt-1">Lead category</label>
       <select id="category" class="w-full px-3 py-2 text-sm bg-white border border-gray-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-brand-500/20 focus:border-brand-500" onchange="onCategory()">
         <option value="">Connect a CRM first</option>
       </select>
@@ -127,19 +156,44 @@
     </div>
   </section>
 
+  <!-- STEP 4: Relaunch (follow-ups) -->
+  <section id="step-4" class="cc-step bg-white rounded-2xl border border-gray-200 shadow-2xs" data-locked="1">
+    <header class="px-5 py-4 border-b border-gray-100 flex items-center gap-3">
+      <span class="cc-num rounded-full border border-gray-300 text-[11px] font-bold text-gray-600 flex items-center justify-center">4</span>
+      <div class="flex-1 min-w-0">
+        <h2 class="text-sm font-bold text-gray-900">Relaunch: follow-ups <span class="text-[11px] font-medium text-gray-400">(optional)</span></h2>
+        <p class="text-xs text-gray-500">Day 0 is the day each lead gets the first text. Leads that reply, opt out or get a stage like Talked / Sold stop getting texts.</p>
+      </div>
+    </header>
+    <div class="p-5 space-y-3">
+      <label class="flex items-center gap-2 text-sm font-semibold text-gray-900 cursor-pointer">
+        <input type="checkbox" id="relaunch" onchange="onRelaunch()" class="w-4 h-4 rounded border-gray-300 text-brand-600 focus:ring-brand-500">
+        Send follow-ups to leads who don't reply
+      </label>
+      <div id="rl-box" data-off="1" class="space-y-3">
+        <div id="rl-rows" class="rounded-xl border border-gray-200 divide-y divide-gray-100"></div>
+        <p id="rl-limit" class="text-[11px] text-gray-500"></p>
+        <div class="grid sm:grid-cols-2 gap-3">
+          <label class="block">
+            <span class="text-xs font-bold text-gray-700">Follow-ups go out at</span>
+            <select id="rl-hour" class="rl-input mt-1 w-full px-3 py-2 text-sm bg-white border border-gray-300 rounded-xl">
+              {% for h in followup_hours %}<option value="{{ h.hour }}" {% if h.hour == followup_default_hour %}selected{% endif %}>{{ h.label }}{% if h.best %} ★ {{ h.best }}{% endif %}</option>{% endfor %}
+            </select>
+          </label>
+          <label class="block">
+            <span class="text-xs font-bold text-gray-700">Time zone</span>
+            <select id="rl-zone" class="rl-input mt-1 w-full px-3 py-2 text-sm bg-white border border-gray-300 rounded-xl">
+              {% for value, label in followup_zones %}<option value="{{ value }}">{{ label }}</option>{% endfor %}
+            </select>
+          </label>
+        </div>
+      </div>
+    </div>
+  </section>
+
   <!-- Actions -->
   <div id="actions" class="cc-step space-y-2" data-locked="1">
     <div id="save-error" class="hidden text-xs p-2.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-800" role="alert"></div>
-    <div id="schedule-box" class="hidden flex flex-wrap items-end justify-end gap-2">
-      <div>
-        <label for="scheduled-at" class="block text-[11px] font-medium text-gray-500 mb-1">Start on</label>
-        <input type="datetime-local" id="scheduled-at" min="{{ schedule_min_local }}"
-               class="px-3 py-2 text-sm border border-gray-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-brand-500/20 focus:border-brand-500 bg-white">
-      </div>
-      <button type="button" onclick="saveCampaign('schedule')" data-act="schedule-confirm"
-              class="px-4 py-2 text-xs font-semibold text-white bg-gray-900 hover:bg-gray-800 rounded-xl transition cursor-pointer">Schedule</button>
-      <p class="basis-full text-right text-[10px] text-gray-400">{{ workspace_tz_label }}</p>
-    </div>
     <div class="flex items-center gap-2">
       <button type="button" onclick="discardCampaign()" data-act="delete"
               class="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-rose-600 hover:bg-rose-50 rounded-xl transition cursor-pointer">
@@ -149,12 +203,7 @@
       <div class="flex-1"></div>
       <button type="button" onclick="saveCampaign('save')" data-act="save" title="Save it paused: leads queue, nothing is sent until you press Start"
               class="px-4 py-2 text-xs font-semibold text-gray-700 bg-white hover:bg-gray-50 border border-gray-200 rounded-xl transition cursor-pointer">Save</button>
-      <button type="button" onclick="toggleSchedule()" data-act="schedule"
-              class="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-gray-700 bg-white hover:bg-gray-50 border border-gray-200 rounded-xl transition cursor-pointer">
-        <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z"/></svg>
-        Schedule
-      </button>
-      <button type="button" onclick="saveCampaign('launch')" data-act="launch"
+      <button type="button" onclick="openLaunch()" data-act="launch"
               class="px-5 py-2 text-xs font-semibold text-white bg-brand-600 hover:bg-brand-700 rounded-xl transition shadow-xs cursor-pointer">Launch →</button>
     </div>
   </div>
@@ -203,19 +252,82 @@
   </div>
 </div>
 
+<!-- Launch: send now or on a weekly schedule -->
+<div id="launchModal" class="fixed inset-0 z-50 hidden" role="dialog" aria-modal="true" aria-labelledby="launchTitle">
+  <div class="fixed inset-0 bg-slate-900/50 backdrop-blur-xs" onclick="closeLaunch()"></div>
+  <div class="relative min-h-full flex items-center justify-center p-4">
+    <div class="relative bg-white rounded-2xl shadow-2xl border border-gray-100 w-full max-w-lg p-5 space-y-4">
+      <div class="flex items-start gap-3">
+        <div class="flex-1">
+          <h3 id="launchTitle" class="text-base font-bold text-gray-900">Launch campaign</h3>
+          <p id="launch-summary" class="text-xs text-gray-500 mt-1"></p>
+        </div>
+        <button type="button" onclick="closeLaunch()" class="text-gray-400 hover:text-gray-700 cursor-pointer" aria-label="Close">✕</button>
+      </div>
+      <div class="grid grid-cols-2 gap-2" role="radiogroup" aria-label="When to send">
+        <label class="cc-send p-3 rounded-xl border border-gray-200 cursor-pointer">
+          <input type="radio" name="send-mode" value="now" checked onchange="onSendMode()" class="sr-only">
+          <span class="block text-xs font-bold text-gray-900">Send immediately</span>
+          <span class="block text-[11px] text-gray-500 leading-snug">Queued leads now, then each lead as soon as it's due (within legal texting hours).</span>
+        </label>
+        <label class="cc-send p-3 rounded-xl border border-gray-200 cursor-pointer">
+          <input type="radio" name="send-mode" value="schedule" onchange="onSendMode()" class="sr-only">
+          <span class="block text-xs font-bold text-gray-900">Schedule</span>
+          <span class="block text-[11px] text-gray-500 leading-snug">Only on the days and time you pick. Leads due in between wait for the next slot.</span>
+        </label>
+      </div>
+      <div id="schedule-fields" class="hidden space-y-3">
+        <div class="grid grid-cols-2 gap-3">
+          <label class="block">
+            <span class="text-xs font-bold text-gray-700">Time zone</span>
+            <select id="send-zone" class="mt-1 w-full px-3 py-2 text-sm bg-white border border-gray-300 rounded-xl">
+              {% for value, label in send_zones %}<option value="{{ value }}" {% if value == default_send_zone %}selected{% endif %}>{{ label }}</option>{% endfor %}
+            </select>
+          </label>
+          <label class="block">
+            <span class="text-xs font-bold text-gray-700">Time</span>
+            <input id="send-time" type="time" value="10:00" step="900" class="mt-1 w-full px-3 py-2 text-sm bg-white border border-gray-300 rounded-xl">
+          </label>
+        </div>
+        <fieldset>
+          <legend class="text-xs font-bold text-gray-700 mb-1.5">Days of the week</legend>
+          <div class="flex flex-wrap gap-1.5">
+            {% for i, d in weekdays %}
+            <label class="cc-day px-3 py-1.5 text-xs font-semibold rounded-lg border border-gray-200 text-gray-700 cursor-pointer select-none">
+              <input type="checkbox" class="sr-only" name="send-day" value="{{ i }}" {% if i < 5 %}checked{% endif %}>{{ d }}
+            </label>
+            {% endfor %}
+          </div>
+        </fieldset>
+        <p class="text-[11px] text-gray-500">Texts go out during the hour that starts at this time. Each lead's own texting hours still apply.</p>
+      </div>
+      <div id="launch-error" class="hidden text-xs p-2.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-800" role="alert"></div>
+      <div class="flex justify-end gap-2">
+        <button type="button" onclick="closeLaunch()" class="px-4 py-2 text-xs font-semibold text-gray-700 bg-white hover:bg-gray-50 border border-gray-200 rounded-xl cursor-pointer">Cancel</button>
+        <button type="button" id="launch-go" onclick="confirmLaunch()" class="px-5 py-2 text-xs font-semibold text-white bg-brand-600 hover:bg-brand-700 rounded-xl shadow-xs cursor-pointer">Launch</button>
+      </div>
+    </div>
+  </div>
+</div>
+
 {{ sources_json|json_script:"cc-sources" }}
+{{ followup_steps_json|json_script:"cc-steps" }}
 {{ templates_json|json_script:"cc-templates" }}
 <script>
 (function () {
   const SOURCES = JSON.parse(JSON.parse(document.getElementById("cc-sources").textContent));
   const TEMPLATES = JSON.parse(JSON.parse(document.getElementById("cc-templates").textContent));
+  const STEPS = JSON.parse(JSON.parse(document.getElementById("cc-steps").textContent));
+  const MAX_AGE = {{ max_lead_age }};
   const CSRF = document.querySelector("[name=csrfmiddlewaretoken]").value;
   const URLS = {
     connect: "{% url 'campaigns:source_connect' %}",
     status: id => `/campaigns/sources/${id}/status/`,
+    age: (id, days) => `/campaigns/sources/${id}/age/?days=${encodeURIComponent(days)}`,
     save: "{% url 'campaigns:continuous_save' %}",
   };
-  const state = { source: null, categories: [], pollTimer: null, userEditedMessage: false, userEditedName: false };
+  const state = { source: null, categories: [], pollTimer: null, userEditedMessage: false, userEditedName: false,
+                  newSummary: null, ageTimer: null, ageSeq: 0 };
   const $ = id => document.getElementById(id);
   const toast = (m, t) => window.showAppToast ? window.showAppToast(m, t || "info") : alert(m);
 
@@ -237,7 +349,7 @@
     (existing ? $("c-key") : $("c-url")).focus();
   };
   window.closeConnect = () => $("connectModal").classList.add("hidden");
-  document.addEventListener("keydown", e => { if (e.key === "Escape") closeConnect(); });
+  document.addEventListener("keydown", e => { if (e.key === "Escape") closeConnect(); });  // (and the launch dialog, below)
 
   window.submitConnect = async function (e) {
     e.preventDefault();
@@ -301,30 +413,45 @@
     setStep(2, { locked: source.auth_failed });
     if (summary) applySummary(summary);
     if (!source.auth_failed) poll();
+    if (isAge()) onAgeInput(true);
   }
 
-  // ---------- Step 2: categories ----------
-  function applySummary(data) {
+  // ---------- Step 2: which leads + categories ----------
+  // New leads: the source's scan (polled). Older leads: the CRM read back N days, then that day's leads (polled).
+  function isAge() { return document.querySelector('input[name="lead-mode"]:checked').value === "age"; }
+  function ageDays() {
+    const n = parseInt($("age-days").value, 10);
+    return Number.isInteger(n) && n >= 1 && n <= MAX_AGE ? n : 0;
+  }
+  const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
+
+  function renderCategories(data, age) {
     state.categories = data.categories || [];
     const sel = $("category");
     const prev = sel.value;
     sel.innerHTML = "";
     const first = document.createElement("option");
     first.value = "";
-    first.textContent = state.categories.length ? "Choose a category…" : (data.pending ? "Looking for new leads…" : "No new leads found yet");
+    first.textContent = state.categories.length ? "Choose a category…"
+      : (age ? "Reading your CRM…" : (data.pending ? "Looking for new leads…" : "No new leads found yet"));
     sel.appendChild(first);
     state.categories.forEach(c => {
       const o = document.createElement("option");
       o.value = c.name;
-      o.textContent = `${c.name} · ` + (c.count ? `${c.count} new lead${c.count === 1 ? "" : "s"}` : "no new leads yet")
-        + (c.campaign_id ? " · already has a campaign" : "");
+      const what = age ? "" : " · " + (c.count ? `${c.count} new lead${c.count === 1 ? "" : "s"}` : "no new leads yet");
+      o.textContent = c.name + what + (c.campaign_id ? " · already has a campaign" : "");
       sel.appendChild(o);
     });
     if (prev && state.categories.some(c => c.name === prev)) sel.value = prev;
+  }
+
+  function applySummary(data) {
+    state.newSummary = data;
+    if (isAge()) return;
+    renderCategories(data, 0);
     const scan = $("scan-state");
     scan.innerHTML = "";
     state.since = data.collect_since ? new Date(data.collect_since).toLocaleDateString(undefined, { month: "short", day: "numeric" }) : "";
-    const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
     if (data.auth_failed) {
       scan.innerHTML = '<span class="text-rose-700">The CRM rejected the key. Reconnect to continue.</span>';
     } else if (data.pending) {
@@ -345,8 +472,65 @@
     } else {
       warn.classList.add("hidden");
     }
-    if (sel.value) onCategory(true);
+    onCategory(true);
   }
+
+  function applyAgeSummary(data) {
+    if (!isAge() || data.days !== ageDays()) return;          // the number changed meanwhile
+    renderCategories(data, data.days);
+    $("scan-warning").classList.add("hidden");
+    const day = new Date(data.day + "T12:00:00").toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
+    const scan = $("scan-state");
+    if (data.auth_failed) {
+      scan.innerHTML = '<span class="text-rose-700">The CRM rejected the key. Reconnect to continue.</span>';
+    } else {
+      scan.textContent = `${data.categories.length} lead categor${data.categories.length === 1 ? "y" : "ies"} in your CRM. `
+        + `After you save or launch, the leads of the category you pick that came in on ${day} are found and queued, `
+        + `then every lead on the day it turns ${data.days} days old.`;
+    }
+    onCategory(true);
+  }
+
+  async function fetchAge() {
+    clearTimeout(state.ageTimer);
+    const days = ageDays();
+    if (!state.source || !isAge() || !days) return;
+    const seq = ++state.ageSeq;
+    try {
+      const resp = await fetch(URLS.age(state.source.id, days), { headers: { "X-Requested-With": "XMLHttpRequest" } });
+      const data = await resp.json();
+      if (seq !== state.ageSeq) return;
+      if (data.status === "success") applyAgeSummary(data);
+      else { $("scan-state").textContent = data.message || "Couldn't read the CRM."; }
+    } catch (err) {
+      if (seq === state.ageSeq) state.ageTimer = setTimeout(fetchAge, 4000);
+    }
+  }
+
+  window.onLeadMode = function () {
+    const age = isAge();
+    $("age-note").classList.toggle("hidden", !age);
+    clearTimeout(state.ageTimer);
+    state.ageSeq++;
+    if (age) { $("category").innerHTML = '<option value="">Reading your CRM…</option>'; state.categories = []; onCategory(); onAgeInput(true); }
+    else if (state.newSummary) applySummary(state.newSummary);
+    updateRelaunchLimit();
+  };
+  window.pickAgeMode = function () {
+    const radio = document.querySelector('input[name="lead-mode"][value="age"]');
+    if (!radio.checked) { radio.checked = true; onLeadMode(); }
+  };
+  window.onAgeInput = function (now) {
+    pickAgeMode();
+    clearTimeout(state.ageTimer);
+    state.ageSeq++;
+    updateRelaunchLimit();
+    const days = ageDays();
+    $("age-days").classList.toggle("border-rose-400", !days);
+    if (!days) { $("scan-state").textContent = `Enter a number of days from 1 to ${MAX_AGE}.`; state.categories = []; renderCategories({ categories: [] }, 1); onCategory(); return; }
+    $("scan-state").innerHTML = '<span class="cc-spin text-brand-500"></span><span>Reading your CRM…</span>';
+    state.ageTimer = setTimeout(fetchAge, now === true ? 0 : 600);
+  };
 
   async function poll() {
     clearTimeout(state.pollTimer);
@@ -369,23 +553,25 @@
     const name = $("category").value;
     const cat = state.categories.find(c => c.name === name);
     const note = $("category-note");
+    const age = isAge() ? ageDays() : 0;
     note.classList.add("hidden");
     setStep(2, { done: !!cat && !cat.campaign_id });
-    if (!cat) { setStep(3, { locked: true }); setActions(false); return; }
+    if (!cat) { setStep(3, { locked: true }); setStep(4, { locked: true }); setActions(false); return; }
     if (cat.campaign_id) {
       note.innerHTML = "";
-      note.append(`“${cat.campaign_name}” already texts new ${cat.name} leads. `);
+      note.append(`“${cat.campaign_name}” already texts ` + (age ? `${cat.name} leads that are ${age} days old. ` : `new ${cat.name} leads. `));
       const a = document.createElement("a");
       a.href = `/campaigns/${cat.campaign_id}/`;
       a.className = "font-semibold underline";
       a.textContent = "Open it";
       note.append(a);
       note.classList.remove("hidden");
-      setStep(3, { locked: true }); setActions(false);
+      setStep(3, { locked: true }); setStep(4, { locked: true }); setActions(false);
       return;
     }
     setStep(3, { locked: false });
-    if (!state.userEditedName) $("name").value = `${cat.name} Leads · Continuous`;
+    setStep(4, { locked: false });
+    if (!state.userEditedName) $("name").value = age ? `${cat.name} Leads · ${age} Days Old` : `${cat.name} Leads · Continuous`;
     fillTemplates(cat, keepTemplate === true);
     setActions(true);
   };
@@ -407,7 +593,7 @@
       sel.appendChild(o);
     });
     const chip = $("match-chip");
-    if (keep && prev) {
+    if (keep && (prev || state.userEditedMessage)) {
       sel.value = prev;
     } else if (cat.template_id) {
       sel.value = String(cat.template_id);
@@ -438,65 +624,179 @@
   $("name").addEventListener("input", () => { state.userEditedName = true; });
   $("name").addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); e.target.blur(); } });
 
-  // ---------- Save / Launch / Schedule / Delete ----------
-  window.toggleSchedule = function () {
-    const box = $("schedule-box");
-    box.classList.toggle("hidden");
-    if (!box.classList.contains("hidden")) $("scheduled-at").focus();
+  // ---------- Step 4: Relaunch (off by default; greyed out until ticked) ----------
+  function buildRelaunch() {
+    const box = $("rl-rows");
+    STEPS.forEach(st => {
+      const row = document.createElement("div");
+      row.className = "rl-row p-3 flex flex-col sm:flex-row gap-3";
+      row.dataset.pos = st.position;
+      row.dataset.off = "0";
+      row.innerHTML = `
+        <div class="sm:w-36 shrink-0 space-y-1">
+          <label class="flex items-center gap-2 text-sm font-bold text-gray-900 cursor-pointer">
+            <input type="checkbox" class="rl-input rl-enabled w-4 h-4 rounded border-gray-300 text-brand-600 focus:ring-brand-500" checked>
+            Day <input type="number" class="rl-input rl-day w-16 px-2 py-1 text-sm font-bold border border-gray-200 rounded-lg focus:border-brand-500 focus:ring-brand-500" min="1" inputmode="numeric" aria-label="Day number">
+          </label>
+          <div class="rl-job text-[11px] text-gray-500"></div>
+        </div>
+        <div class="rl-body flex-1 min-w-0 space-y-1">
+          <textarea rows="2" maxlength="1600" class="rl-input rl-text w-full px-3 py-2 text-sm border border-gray-200 rounded-xl focus:border-brand-500 focus:ring-brand-500"></textarea>
+          <div class="rl-error hidden text-[11px] font-semibold text-rose-700"></div>
+        </div>`;
+      row.querySelector(".rl-day").value = st.day;
+      row.querySelector(".rl-job").textContent = st.job;
+      row.querySelector(".rl-text").value = st.text;
+      row.querySelector(".rl-text").setAttribute("aria-label", `Day ${st.day} text`);
+      const on = row.querySelector(".rl-enabled");
+      on.addEventListener("change", () => { row.dataset.off = on.checked ? "0" : "1"; });
+      row.querySelector(".rl-day").addEventListener("input", () => showRelaunchErrors(checkRelaunch()));
+      box.appendChild(row);
+    });
+    onRelaunch();
+  }
+  window.onRelaunch = function () {
+    const on = $("relaunch").checked;
+    $("rl-box").dataset.off = on ? "0" : "1";
+    document.querySelectorAll("#rl-box .rl-input").forEach(el => { el.disabled = !on; });
+    if (!on) showRelaunchErrors({});
+    updateRelaunchLimit();
   };
+  function maxFollowupDay() { return MAX_AGE - (isAge() ? ageDays() : 0); }
+  function updateRelaunchLimit() {
+    const age = isAge() ? ageDays() : 0;
+    $("rl-limit").textContent = age
+      ? `These leads are ${age} days old when they get the first text, so the latest follow-up day is Day ${maxFollowupDay()} (consent lasts ${MAX_AGE} days).`
+      : `The latest follow-up day is Day ${maxFollowupDay()} (consent lasts ${MAX_AGE} days after a lead asks).`;
+  }
+  function checkRelaunch() {
+    const errors = {};
+    if (!$("relaunch").checked) return errors;
+    let last = 0;
+    document.querySelectorAll("#rl-rows .rl-row").forEach(row => {
+      if (!row.querySelector(".rl-enabled").checked) return;
+      const day = parseInt(row.querySelector(".rl-day").value, 10);
+      const pos = row.dataset.pos;
+      if (!Number.isInteger(day) || day < 1) errors[pos] = "Follow-ups start on Day 1 (Day 0 is the first text).";
+      else if (day > maxFollowupDay()) errors[pos] = `The latest day you can use is Day ${Math.max(0, maxFollowupDay())}: consent expires.`;
+      else if (day <= last) errors[pos] = `Pick a day after Day ${last}: leads get at most one text a day.`;
+      else if (!row.querySelector(".rl-text").value.trim()) errors[pos] = "Write the text for this day.";
+      if (!errors[pos]) last = day;
+    });
+    return errors;
+  }
+  function showRelaunchErrors(errors) {
+    document.querySelectorAll("#rl-rows .rl-row").forEach(row => {
+      const el = row.querySelector(".rl-error"), msg = (errors || {})[row.dataset.pos];
+      el.textContent = msg || ""; el.classList.toggle("hidden", !msg);
+      row.querySelector(".rl-day").classList.toggle("border-rose-400", !!msg);
+    });
+  }
+
+  // ---------- Save / Launch (now or on a schedule) / Delete ----------
   window.discardCampaign = async function () {
     const ok = await window.showAppConfirm({ title: "Delete campaign", message: "Discard this campaign? Nothing has been saved or sent.", confirmText: "Delete" });
     if (ok) window.location.href = "{% url 'campaigns:list' %}";
   };
-  window.saveCampaign = async function (mode) {
+  function readyToSave() {
     const cat = state.categories.find(c => c.name === $("category").value);
-    if (!state.source || !cat) return;
-    const message = $("message").value.trim();
-    if (!message) { toast("Write the message first.", "error"); $("message").focus(); return; }
-    const when = $("scheduled-at").value;
-    if (mode === "schedule" && !when) { toast("Pick when it should start.", "error"); $("scheduled-at").focus(); return; }
-    if (mode === "launch") {
-      const ok = await window.showAppConfirm({
-        title: "Launch campaign",
-        message: (cat.count ? `This texts ${cat.count} ${cat.name} lead${cat.count === 1 ? "" : "s"} now (within legal hours), then` : "This texts")
-          + ` every new ${cat.name} lead as it arrives, until you pause it.`,
-        confirmText: "Launch", variant: "primary",
-      });
-      if (!ok) return;
+    if (!state.source || !cat) return null;
+    if (isAge() && !ageDays()) { toast(`Enter a lead age from 1 to ${MAX_AGE} days.`, "error"); $("age-days").focus(); return null; }
+    if (!$("message").value.trim()) { toast("Write the message first.", "error"); $("message").focus(); return null; }
+    const errors = checkRelaunch();
+    showRelaunchErrors(errors);
+    if (Object.keys(errors).length) { toast("Fix the highlighted follow-up days first.", "error"); return null; }
+    if ($("relaunch").checked && ![...document.querySelectorAll("#rl-rows .rl-enabled")].some(c => c.checked)) {
+      toast("Tick at least one follow-up day, or untick Relaunch.", "error"); return null;
     }
-    const buttons = [...document.querySelectorAll("#actions button")];
+    return cat;
+  }
+  window.openLaunch = function () {
+    const cat = readyToSave();
+    if (!cat) return;
+    const age = isAge() ? ageDays() : 0;
+    const first = age ? `${cat.name} leads that are ${age} days old today are found in your CRM and get the first text, then `
+      : (cat.count ? `${cat.count} ${cat.name} lead${cat.count === 1 ? "" : "s"} get the first text, then ` : "");
+    $("launch-summary").textContent = first + (age ? `every ${cat.name} lead on the day it turns ${age} days old` : `every new ${cat.name} lead as it arrives`)
+      + ($("relaunch").checked ? ", with follow-ups to leads who don't reply" : "") + ", until you pause it.";
+    $("launch-error").classList.add("hidden");
+    $("launchModal").classList.remove("hidden");
+    onSendMode();
+  };
+  window.closeLaunch = () => $("launchModal").classList.add("hidden");
+  window.onSendMode = function () {
+    const sched = document.querySelector('input[name="send-mode"]:checked').value === "schedule";
+    $("schedule-fields").classList.toggle("hidden", !sched);
+    $("launch-go").textContent = sched ? "Launch on schedule" : "Launch now";
+  };
+  window.confirmLaunch = function () {
+    const sched = document.querySelector('input[name="send-mode"]:checked').value === "schedule";
+    if (sched) {
+      const days = [...document.querySelectorAll('input[name="send-day"]:checked')].map(c => c.value);
+      const err = !days.length ? "Pick at least one day of the week." : (!$("send-time").value ? "Pick the time of day to send." : "");
+      if (err) { $("launch-error").textContent = err; $("launch-error").classList.remove("hidden"); return; }
+    }
+    saveCampaign(sched ? "schedule" : "launch");
+  };
+  document.addEventListener("keydown", e => { if (e.key === "Escape") closeLaunch(); });
+
+  window.saveCampaign = async function (mode) {
+    const cat = readyToSave();
+    if (!cat) return;
+    const inModal = mode !== "save";
+    const buttons = [...document.querySelectorAll("#actions button"), $("launch-go")];
     buttons.forEach(b => b.disabled = true);
-    const active = document.querySelector(`#actions [data-act="${mode === "schedule" ? "schedule-confirm" : mode}"]`);
+    const active = inModal ? $("launch-go") : document.querySelector('#actions [data-act="save"]');
     const label = active.innerHTML;
     active.innerHTML = '<span class="cc-spin"></span>';
-    $("save-error").classList.add("hidden");
+    const errBox = inModal ? $("launch-error") : $("save-error");
+    errBox.classList.add("hidden");
     const fd = new FormData();
     fd.append("source_id", state.source.id);
     fd.append("category", cat.name);
+    fd.append("lead_age_days", isAge() ? ageDays() : 0);
     fd.append("template_id", $("template").value);
-    fd.append("message", message);
+    fd.append("message", $("message").value.trim());
     fd.append("phone_number_id", $("phone").value);
     const name = $("name").value.trim();
     fd.append("name", name === "New continuous campaign" ? "" : name);
     fd.append("mode", mode);
-    if (mode === "schedule") fd.append("scheduled_at", when);
+    if (mode === "schedule") {
+      fd.append("send_weekdays", [...document.querySelectorAll('input[name="send-day"]:checked')].map(c => c.value).join(","));
+      fd.append("send_time", $("send-time").value);
+      fd.append("send_zone", $("send-zone").value);
+    }
+    if ($("relaunch").checked) {
+      fd.append("relaunch", "1");
+      fd.append("followup_hour", $("rl-hour").value);
+      fd.append("followup_zone", $("rl-zone").value);
+      document.querySelectorAll("#rl-rows .rl-row").forEach(row => {
+        const p = row.dataset.pos;
+        if (row.querySelector(".rl-enabled").checked) fd.append(`enabled_${p}`, "1");
+        fd.append(`day_${p}`, row.querySelector(".rl-day").value);
+        fd.append(`text_${p}`, row.querySelector(".rl-text").value);
+      });
+    }
     try {
       const resp = await fetch(URLS.save, { method: "POST", headers: { "X-CSRFToken": CSRF, "X-Requested-With": "XMLHttpRequest" }, body: fd });
       const data = await resp.json().catch(() => ({ message: "Unexpected response from the server." }));
       if (!resp.ok || data.status !== "success") {
         if (data.campaign_url) { window.location.href = data.campaign_url; return; }
+        if (data.followup_errors) { showRelaunchErrors(data.followup_errors); closeLaunch(); }
         throw new Error(data.message || "Couldn't save the campaign.");
       }
       window.location.href = data.url;
     } catch (err) {
-      $("save-error").textContent = err.message;
-      $("save-error").classList.remove("hidden");
+      errBox.textContent = err.message;
+      errBox.classList.remove("hidden");
+      if (inModal && $("launchModal").classList.contains("hidden")) { $("save-error").textContent = err.message; $("save-error").classList.remove("hidden"); }
       buttons.forEach(b => b.disabled = false);
       active.innerHTML = label;
     }
   };
 
   // ---------- Boot ----------
+  buildRelaunch();
   const existing = SOURCES[0];
   if (existing) useSource(existing, null);
 })();

@@ -158,23 +158,37 @@ class SocialAccountAdapter(DefaultSocialAccountAdapter):
     def pre_social_login(self, request, sociallogin) -> None:
         """
         Auto-connect a new Google login to an existing account with the same
-        verified email address, so users don't end up with duplicate accounts.
+        email (verified by Google), so users don't end up with duplicate accounts.
         """
         from django.contrib.auth import get_user_model
 
         if sociallogin.is_existing:
             return
 
-        email = sociallogin.account.extra_data.get("email", "").lower()
-        if not email:
+        from allauth.account.models import EmailAddress
+        from django.utils import timezone
+
+        extra = sociallogin.account.extra_data
+        email = (extra.get("email") or "").lower()
+        # Only an address Google itself verified can be matched to an existing account
+        if not email or extra.get("email_verified", extra.get("verified_email")) not in (True, "true", "True"):
             return
 
         User = get_user_model()
-        try:
-            existing = User.objects.get(email__iexact=email)
-            sociallogin.connect(request, existing)
-        except User.DoesNotExist:
-            pass
+        # Inactive accounts are matched too: allauth then shows the "switched off" page instead of a signup form
+        existing = User.objects.filter(email__iexact=email).first()
+        if existing is None:
+            return
+        if not EmailAddress.objects.filter(user=existing, email__iexact=email, verified=True).exists():
+            # Never confirmed: whoever chose that password may not own the address (someone can sign up with
+            # another person's email). Google just proved the owner, so the unproven password is dropped.
+            existing.set_unusable_password()
+            if not existing.email_verified_at:
+                existing.email_verified_at = timezone.now()
+            existing.save(update_fields=["password", "email_verified_at"])
+            EmailAddress.objects.update_or_create(user=existing, email=existing.email,
+                                                  defaults={"verified": True, "primary": True})
+        sociallogin.connect(request, existing)
 
     def save_user(self, request, sociallogin, form=None):
         """

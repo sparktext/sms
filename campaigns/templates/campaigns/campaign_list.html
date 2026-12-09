@@ -172,7 +172,7 @@
               <div class="flex flex-wrap items-center gap-1 max-w-xs">
                 {% if c.is_continuous %}
                   <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-semibold bg-violet-50 text-violet-700 border border-violet-200">
-                    New {{ c.lead_category }} leads · {{ c.lead_source.get_provider_display }}
+                    {% if c.lead_age_days %}{{ c.lead_category }} leads {{ c.lead_age_days }} days old{% else %}New {{ c.lead_category }} leads{% endif %} · {{ c.lead_source.get_provider_display }}
                   </span>
                 {% else %}
                 {% for l in c.lists.all %}

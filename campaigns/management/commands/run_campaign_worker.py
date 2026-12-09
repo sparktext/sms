@@ -88,6 +88,11 @@ class Command(BaseCommand):
                 built = run_due_followups(now)
                 if built:
                     self.stdout.write(f"Follow-ups: {built} follow-up day(s) lined up")
+                # Continuous campaigns: each lead's follow-up days come on its own calendar
+                from campaigns.followups import run_continuous_followups
+                lined_up = run_continuous_followups(now)
+                if lined_up:
+                    self.stdout.write(f"Follow-ups: {lined_up} continuous follow-up text(s) lined up")
             except Exception as exc:
                 logger.exception("Follow-ups failed: %s", exc)
 

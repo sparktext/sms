@@ -56,9 +56,16 @@
     var input = document.getElementById(btn.getAttribute("data-pw-toggle"));
     if (!input) return;
     var show = input.type === "password";
-    input.type = show ? "text" : "password";
-    btn.setAttribute("aria-pressed", show ? "true" : "false");
-    btn.setAttribute("aria-label", show ? "Hide password" : "Show password");
+    // A new password and its confirmation show / hide together (you compare them)
+    var inputs = (input.form && input.autocomplete === "new-password")
+      ? Array.prototype.slice.call(input.form.querySelectorAll('input[autocomplete="new-password"]')) : [input];
+    inputs.forEach(function (el) {
+      el.type = show ? "text" : "password";
+      var b = el.parentNode.querySelector("[data-pw-toggle]");
+      if (!b) return;
+      b.setAttribute("aria-pressed", show ? "true" : "false");
+      b.setAttribute("aria-label", show ? "Hide password" : "Show password");
+    });
   });
 </script>
 </body>
