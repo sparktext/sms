@@ -8,6 +8,7 @@ from django.core.paginator import Paginator
 from django.db.models import Count, Exists, OuterRef, ProtectedError, Q
 from django.http import HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
+from django.urls import reverse
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_POST
 
@@ -621,6 +622,18 @@ def contact_detail(request, contact_id):
         "lead_editor": lead_editor,
         "can_send": can_send,
         "block_reason": block_reason,
+        # read by static/js/contact_detail.js
+        "contact_page_config": {
+            "conversationId": active_conv.id if active_conv else None,
+            "messageCount": total_msg_count or 0,
+            "oldestMessageId": oldest_msg_id or 0,
+            "hasOlderMessages": bool(has_older_messages),
+            "urls": {
+                "summarize": reverse("contacts:summarize_conversation", args=[contact.id]),
+                "assignRep": reverse("contacts:assign_rep", args=[contact.id]),
+                "updateStage": reverse("messaging:update_contact_stage", args=[contact.id]),
+            },
+        },
     }
     return render(request, "contacts/contact_detail.html", context)
 

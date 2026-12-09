@@ -22,6 +22,7 @@ from contacts.services import (
 )
 from contacts.utils import normalize_phone
 from core.models import Organization
+from core.page_scripts import with_scripts
 
 
 class PhoneNormalizationTests(TestCase):
@@ -1128,7 +1129,7 @@ class ContactsViewAndTemplateTests(TestCase):
         # 1. GET renders interactive stage, conv status, assignee controls, and fixed draft-action URL
         resp = self.client.get(f"/contacts/{contact.id}/")
         self.assertEqual(resp.status_code, 200)
-        html = resp.content.decode("utf-8")
+        html = with_scripts(resp.content.decode("utf-8"))
         self.assertIn('id="contact-stage-select"', html)
         self.assertIn('id="contact-conv-status-select"', html)
         self.assertIn('id="contact-assign-select"', html)
@@ -1847,7 +1848,7 @@ class AssignRepBeforeFirstTextTests(TestCase):
         form = html[html.index('id="editContactForm"'):html.index("</form>", html.index('id="editContactForm"'))]
         for part in ('id="contactSaveBar"', 'id="contactUnsaved"', 'id="contactDiscard"', ">\n            Save Changes"):
             self.assertIn(part, form)
-        self.assertIn("beforeunload", html)   # leaving with unsaved edits asks first
+        self.assertIn("beforeunload", with_scripts(html))   # leaving with unsaved edits asks first
 
     def test_laptops_and_phones_get_the_conversation_as_a_slide_in_panel(self):
         html = self.client.get(f"/contacts/{self.lead.id}/").content.decode()
@@ -1856,7 +1857,7 @@ class AssignRepBeforeFirstTextTests(TestCase):
         self.assertIn("fixed inset-y-0 right-0", drawer)                  # a panel below 1536px...
         self.assertIn("2xl:sticky", drawer)                               # ...the pinned column on big monitors
         self.assertIn('aria-label="Close conversation"', html)
-        self.assertIn("window.toggleContactChat", html)
+        self.assertIn("window.toggleContactChat", with_scripts(html))
 
 
 class KeepEveryColumnTests(TestCase):

@@ -7,6 +7,7 @@ from unittest.mock import patch
 from django.utils import timezone
 
 from core.models import Organization, User
+from core.page_scripts import with_scripts
 from messaging.ai.pipeline import _wants_call_now
 from messaging.models import Conversation, Message
 from scheduling import calls
@@ -183,7 +184,7 @@ class HotLeadTests(TeamCallTestCase):
 
     def test_every_page_has_the_banner_and_ringing(self, _):
         self.client.force_login(self.agent)
-        html = self.client.get("/calendar/").content.decode()
+        html = with_scripts(self.client.get("/calendar/").content.decode())
         self.assertIn('id="hot-lead-banner"', html)
         self.assertIn("📋 Copy number", html)                          # copy the lead's number to dial it
         self.assertIn("urgent_refresh", html)
@@ -518,7 +519,7 @@ class HotLeadTests(TeamCallTestCase):
 
     def test_the_card_says_called(self, _):
         self.client.force_login(self.agent)
-        page = self.client.get("/inbox/").content.decode()
+        page = with_scripts(self.client.get("/inbox/").content.decode())
         self.assertIn("<span>Called</span>", page)
         self.assertNotIn("<span>Call now</span>", page)
         self.assertIn("Lead stage?", page)
