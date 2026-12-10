@@ -22,11 +22,14 @@
     }));
   }
 
-  // Lead tiles: click one to see the leads behind its number (one list open at a time)
+  // Lead tiles: click one to see the leads behind its number, below the chart (one list open at a time)
   const tileButtons = [...document.querySelectorAll("[data-cr-people-btn]")];
   const openList = (key) => {
     tileButtons.forEach((b) => b.setAttribute("aria-expanded", b.dataset.crPeopleBtn === key ? "true" : "false"));
-    document.querySelectorAll("[data-cr-people]").forEach((p) => { p.hidden = p.dataset.crPeople !== key; });
+    document.querySelectorAll("[data-cr-people]").forEach((p) => {
+      p.hidden = p.dataset.crPeople !== key;
+      if (!p.hidden) p.scrollIntoView({ behavior: "smooth", block: "nearest" });   // it's below the chart
+    });
   };
   tileButtons.forEach((b) => b.addEventListener("click", () => {
     openList(b.getAttribute("aria-expanded") === "true" ? null : b.dataset.crPeopleBtn);

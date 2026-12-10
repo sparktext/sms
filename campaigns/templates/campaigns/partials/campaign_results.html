@@ -41,8 +41,6 @@
     <p class="text-xs text-gray-500 mt-1">Replies, calls and opt-outs show here once the campaign's texts go out.</p>
   </div>
   {% else %}
-  {% include "campaigns/partials/campaign_people.html" with key="talked" title="Leads the team talked to" group=results.people.talked %}
-  {% include "campaigns/partials/campaign_people.html" with key="sold" title="Leads now Sold" group=results.people.sold %}
 
   <!-- What the leads did -->
   <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
@@ -62,9 +60,6 @@
       <div class="text-[11px] text-gray-400 mt-0.5">{{ results.opted_out_pct }}% of leads texted</div>
     </button>
   </div>
-  {% include "campaigns/partials/campaign_people.html" with key="positive" title="Replies: the first thing each lead said" group=results.people.positive %}
-  {% include "campaigns/partials/campaign_people.html" with key="booked" title="Leads with a call booked" group=results.people.booked %}
-  {% include "campaigns/partials/campaign_people.html" with key="opted_out" title="Leads who opted out" group=results.people.opted_out %}
 
   <!-- Charts: the same lead numbers three ways (running total, per day, breakdown); the choice is remembered -->
   <section class="bg-white rounded-2xl border border-gray-200 shadow-2xs p-4 sm:p-5" data-cr-views>
@@ -161,6 +156,13 @@
     </div>
     <script src="{% static_v 'js/campaign_chart.js' %}"></script>
   </section>
+
+  <!-- The leads behind a tile: opened by clicking it -->
+  {% include "campaigns/partials/campaign_people.html" with key="talked" title="Leads the team talked to" group=results.people.talked %}
+  {% include "campaigns/partials/campaign_people.html" with key="sold" title="Leads now Sold" group=results.people.sold %}
+  {% include "campaigns/partials/campaign_people.html" with key="positive" title="Replies: the first thing each lead said" group=results.people.positive %}
+  {% include "campaigns/partials/campaign_people.html" with key="booked" title="Leads with a call booked" group=results.people.booked %}
+  {% include "campaigns/partials/campaign_people.html" with key="opted_out" title="Leads who opted out" group=results.people.opted_out %}
 
   {% if results.days %}
   <!-- Per follow-up day (also the chart's table view) -->
