@@ -161,6 +161,15 @@ class Campaign(models.Model):
         processed = self.sent_count + self.skipped_count
         return min(100, int((processed / self.total_recipients) * 100))
 
+    def recipient_status_counts(self) -> dict[str, int]:
+        """How many recipients are in each status (every status listed, 0 if none), plus "all": the
+        recipients list's tabs."""
+        from django.db.models import Count
+        by_status = dict(self.recipients.order_by().values("status").annotate(n=Count("id")).values_list("status", "n"))
+        counts = {value: by_status.get(value, 0) for value in CampaignRecipient.Status.values}
+        counts["all"] = sum(by_status.values())
+        return counts
+
     @property
     def no_receipt_count(self) -> int:
         """Sent, but the carrier never confirmed delivered or failed (some carriers don't send receipts)."""

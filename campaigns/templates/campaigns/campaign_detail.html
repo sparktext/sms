@@ -450,14 +450,14 @@
           href="{% url 'campaigns:detail' campaign.id %}{% if q %}?q={{ q }}{% endif %}"
           class="px-3 py-1.5 rounded-xl text-xs font-semibold transition whitespace-nowrap {% if not status_filter %}bg-slate-900 text-white shadow-2xs{% else %}bg-white text-gray-600 hover:text-gray-900 border border-gray-200{% endif %}"
         >
-          All Recipients
+          All Recipients <span class="tabular-nums opacity-70">(<span id="recip-count-all">{{ status_counts.all }}</span>)</span>
         </a>
-        {% for val, label in statuses %}
+        {% for val, label, n in status_tabs %}
         <a
           href="?status={{ val }}{% if q %}&q={{ q }}{% endif %}"
           class="px-3 py-1.5 rounded-xl text-xs font-semibold transition whitespace-nowrap {% if status_filter == val %}bg-slate-900 text-white shadow-2xs{% else %}bg-white text-gray-600 hover:text-gray-900 border border-gray-200{% endif %}"
         >
-          {{ label }}
+          {{ label }} <span class="tabular-nums opacity-70">(<span id="recip-count-{{ val }}">{{ n }}</span>)</span>
         </a>
         {% endfor %}
       </div>
@@ -795,6 +795,14 @@
       metricAudience.textContent = Math.max(0, data.total_recipients - (data.skipped_count || 0));
     }
     if (deliveryRate) deliveryRate.textContent = data.delivery_rate + "%";
+
+    // The recipients list's tab counts (All / Pending / Queued / Sent / Delivered / Failed / Skipped)
+    if (data.status_counts) {
+      Object.entries(data.status_counts).forEach(([key, n]) => {
+        const el = document.getElementById("recip-count-" + key);
+        if (el) el.textContent = n;
+      });
+    }
 
     // Texts are going out again: back to "Sending..." with live updates
     if (Array.isArray(data.recipients) && data.recipients.some(r => r.status === "sent" || r.status === "delivered")) {

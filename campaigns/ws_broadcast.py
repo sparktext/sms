@@ -39,6 +39,7 @@ def broadcast_campaign_progress(
             "is_cancelled": campaign.status == "cancelled",
             "is_sending": campaign.status == "sending",
             "recipients": recipient_updates or [],
+            "status_counts": campaign.recipient_status_counts(),     # the recipients list's tabs
         }
 
         message_dict = {

@@ -134,6 +134,27 @@ class PageTests(AnalyticsBase):
         self.assertIn('data-initial="details"', self.page(self.owner, "?status=failed"))
         self.assertIn('data-initial="details"', self.page(self.owner, "?page=1"))
 
+    def test_the_recipient_tabs_show_counts(self):
+        self.lead("Bo", status=CampaignRecipient.Status.FAILED)
+        self.lead("Cy")                                                           # delivered, like Ann
+        di = Contact.objects.create(organization=self.org, phone="+14155559999", first_name="Di")
+        CampaignRecipient.objects.create(campaign=self.root, contact=di, status=CampaignRecipient.Status.SKIPPED)
+        html = self.page(self.owner)
+        self.assertIn('All Recipients <span class="tabular-nums opacity-70">(<span id="recip-count-all">4</span>)', html)
+        for status, n in (("delivered", 2), ("failed", 1), ("skipped", 1), ("pending", 0)):
+            self.assertIn(f'(<span id="recip-count-{status}">{n}</span>)', html)
+        self.assertEqual(self.root.recipient_status_counts()["delivered"], 2)
+
+    def test_live_progress_carries_the_tab_counts(self):
+        from unittest.mock import patch
+
+        from campaigns.ws_broadcast import broadcast_campaign_progress
+        with patch("campaigns.ws_broadcast.get_channel_layer", return_value=object()), \
+                patch("campaigns.ws_broadcast.send_to_group") as send:
+            broadcast_campaign_progress(self.root)
+        payload = send.call_args.args[2]["payload"]
+        self.assertEqual((payload["status_counts"]["all"], payload["status_counts"]["delivered"]), (1, 1))
+
     def test_audience_leaves_out_the_skipped(self):
         Campaign.objects.filter(pk=self.root.pk).update(total_recipients=10, skipped_count=3)
         html = self.page(self.owner)
