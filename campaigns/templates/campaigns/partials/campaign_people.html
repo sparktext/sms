@@ -1,5 +1,5 @@
 {% comment %}The leads behind one Analytics tile (opened by clicking the tile). Context: key, title, group
-({rows, more}), campaign; inbox_assigned (optional): adds an "Open in Inbox" link with that Inbox filter{% endcomment %}
+({rows, more}; each row's name opens its chat), campaign; inbox_assigned (optional): adds an "Open in Inbox" link with that Inbox filter{% endcomment %}
 <div data-cr-people="{{ key }}" hidden class="bg-white rounded-2xl border border-gray-200 shadow-2xs p-4">
   <div class="flex items-center justify-between gap-3 mb-2">
     <h4 class="text-xs font-bold text-gray-900">{{ title }}</h4>
@@ -12,7 +12,8 @@
   <ul class="divide-y divide-gray-50 max-h-80 overflow-y-auto">
     {% for p in group.rows %}
     <li class="flex items-start gap-3 py-2 text-xs">
-      <a href="{% url 'contacts:detail' p.id %}" class="font-semibold text-brand-700 hover:underline shrink-0">{{ p.name }}</a>
+      <a href="{% if p.chat %}{% url 'messaging:conversation_detail' p.chat %}?campaign={{ campaign.parent_id|default:campaign.id }}{% else %}{% url 'contacts:detail' p.id %}{% endif %}"
+         class="font-semibold text-brand-700 hover:underline shrink-0" title="{% if p.chat %}Open the chat{% else %}Open the lead{% endif %}">{{ p.name }}</a>
       {% if p.said %}<span class="text-gray-600 min-w-0 truncate" title="{{ p.said }}">“{{ p.said }}”</span>{% endif %}
       {% if p.at %}<span class="ml-auto shrink-0 text-gray-400 tabular-nums">{{ p.at }}</span>{% endif %}
     </li>
