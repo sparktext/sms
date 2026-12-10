@@ -22,6 +22,17 @@
     }));
   }
 
+  // Lead tiles: click one to see the leads behind its number (one list open at a time)
+  const tileButtons = [...document.querySelectorAll("[data-cr-people-btn]")];
+  const openList = (key) => {
+    tileButtons.forEach((b) => b.setAttribute("aria-expanded", b.dataset.crPeopleBtn === key ? "true" : "false"));
+    document.querySelectorAll("[data-cr-people]").forEach((p) => { p.hidden = p.dataset.crPeople !== key; });
+  };
+  tileButtons.forEach((b) => b.addEventListener("click", () => {
+    openList(b.getAttribute("aria-expanded") === "true" ? null : b.dataset.crPeopleBtn);
+  }));
+  document.querySelectorAll("[data-cr-people-close]").forEach((b) => b.addEventListener("click", () => openList(null)));
+
   document.querySelectorAll("[data-cr-chart]").forEach((box) => {
     const data = document.getElementById(box.dataset.crPoints);
     if (!data) return;

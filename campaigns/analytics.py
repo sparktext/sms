@@ -5,7 +5,8 @@ Rules (the workspace's own):
 - A reply is credited to the last campaign text the lead got before it, if it came within REPLY_WINDOW and
   before the next campaign text to that lead. So each follow-up day gets credit for its own replies.
 - A lead is **positive** when they texted back anything other than STOP (or HELP, which carriers answer
-  automatically). "Not now", "how much?", "call me" all count: the lead started a conversation.
+  automatically) and didn't opt out. "Not now", "how much?", "call me" all count: the lead started a
+  conversation. "Who is this?" followed by STOP doesn't.
 - A lead **opted out** because of a text when they sent STOP (or "please stop texting me"...) within the window,
   or their number was added to the opt-out list then.
 
@@ -38,6 +39,7 @@ class Outcome:
     positive: bool = False
     opted_out: bool = False
     positive_at: datetime | None = None
+    positive_text: str = ""            # the reply that made it positive (shown in the list of leads)
     opted_out_at: datetime | None = None
 
 
@@ -102,11 +104,16 @@ def outcomes(org, campaign_ids) -> list[Outcome]:
             o.replied = True
             if _is_keyword(body, ("STOP",)):
                 o.opted_out, o.opted_out_at = True, o.opted_out_at or when
-            elif not _is_keyword(body, ("HELP",)):
-                o.positive, o.positive_at = True, o.positive_at or when
+            elif not _is_keyword(body, ("HELP",)) and not o.positive:
+                o.positive, o.positive_at, o.positive_text = True, when, body
         out_at = opted_out_at.get(phones.get(r["contact_id"]))
         if out_at is not None and at <= out_at < until_at:
             o.opted_out, o.opted_out_at = True, min(filter(None, [o.opted_out_at, out_at]))
+        # "Who is this?" then STOP (now or any time later): not a positive reply
+        stopped_later = (out_at is not None and out_at >= at) or any(
+            when >= at and _is_keyword(body, ("STOP",)) for when, body in inbound.get(r["contact_id"], []))
+        if o.opted_out or stopped_later:
+            o.positive, o.positive_at, o.positive_text = False, None, ""
         result.append(o)
     return result
 
@@ -157,10 +164,10 @@ def _lead_events(org, first_text: dict, items: list[Outcome]) -> dict[str, dict[
 
     from .followups import STOP_STAGES  # Talked and every stage after it
 
-    positive, opted = {}, {}
+    positive, opted, said = {}, {}, {}
     for o in items:
         if o.positive_at and (o.contact_id not in positive or o.positive_at < positive[o.contact_id]):
-            positive[o.contact_id] = o.positive_at
+            positive[o.contact_id], said[o.contact_id] = o.positive_at, o.positive_text
         if o.opted_out_at and (o.contact_id not in opted or o.opted_out_at < opted[o.contact_id]):
             opted[o.contact_id] = o.opted_out_at
     phones, talked, sold = {}, set(), set()
@@ -187,8 +194,10 @@ def _lead_events(org, first_text: dict, items: list[Outcome]) -> dict[str, dict[
                 booked[cid] = created
             if source == CalendarEvent.Source.AI:
                 by_gemma.add(cid)
+    # A lead who opted out (any time after the text) isn't a positive reply, whatever they said first
+    positive = {cid: at for cid, at in positive.items() if cid not in opted}
     return {"positive": positive, "booked": booked, "opted_out": opted, "by_gemma": by_gemma, "talked": talked,
-            "sold": sold}
+            "sold": sold, "said": said}
 
 
 def _timeline(events: dict, start: datetime, zone, today: date) -> dict | None:
@@ -321,6 +330,31 @@ def _pct(n: int, of: int) -> float:
     return round(100 * n / of, 1) if of else 0.0
 
 
+PEOPLE_SHOWN = 100                 # each tile's list of leads shows at most this many (newest first)
+
+
+def _people(events: dict, zone) -> dict[str, dict]:
+    """The leads behind each tile, so the numbers can be checked: name, when, and the reply that counted."""
+    from contacts.models import Contact
+
+    groups = {"positive": events["positive"], "booked": events["booked"], "opted_out": events["opted_out"],
+              "talked": dict.fromkeys(events["talked"]), "sold": dict.fromkeys(events["sold"])}
+    ids = {cid for g in groups.values() for cid in g}
+    names = {cid: (f"{first or ''} {last or ''}".strip() or phone or f"Lead {cid}")
+             for cid, first, last, phone in Contact.objects.filter(id__in=ids)
+             .values_list("id", "first_name", "last_name", "phone")}
+    out = {}
+    for key, group in groups.items():
+        rows = sorted(group.items(), key=lambda kv: (kv[1] is None, -(kv[1].timestamp() if kv[1] else 0),
+                                                     names.get(kv[0], "")))
+        out[key] = {"more": max(0, len(rows) - PEOPLE_SHOWN), "rows": [
+            {"id": cid, "name": names.get(cid, f"Lead {cid}"),
+             "at": f"{at.astimezone(zone):%b} {at.astimezone(zone).day}" if at else "",
+             "said": events["said"].get(cid, "") if key == "positive" else ""}
+            for cid, at in rows[:PEOPLE_SHOWN]]}
+    return out
+
+
 def campaign_report(campaign) -> dict | None:
     """Results for one campaign: its first send plus its follow-up days (a follow-up day's page shows just it)."""
     ids = [campaign.id] + ([] if campaign.parent_id else list(campaign.followup_runs.values_list("id", flat=True)))
@@ -346,6 +380,10 @@ def campaign_report(campaign) -> dict | None:
         "gemma_booked_leads": len(events["by_gemma"]), "opted_out_leads": len(events["opted_out"]),
         "talked_leads": len(events["talked"]), "sold_leads": len(events["sold"]),
         "talked_pct": _pct(len(events["talked"]), len(first_text)), "sold_pct": _pct(len(events["sold"]), len(first_text)),
+        "positive_pct": _pct(len(events["positive"]), len(first_text)),
+        "booked_pct": _pct(len(events["booked"]), len(first_text)),
+        "opted_out_pct": _pct(len(events["opted_out"]), len(first_text)),
+        "people": _people(events, zone),
         "chart": _timeline(events, min(first_text.values()), zone, timezone.now().astimezone(zone).date()),
         "chart_days": CHART_DAYS, "breakdown": _breakdown(len(first_text), events),
     }

@@ -5,15 +5,16 @@
   .cr-chart .cr-dot { stroke: var(--cr-surface); stroke-width: 2; }
   .cr-seg { color: #6b7280; }
   .cr-seg:hover { color: #111827; }
+  .cr-tile[aria-expanded="true"] { border-color: #6366f1; box-shadow: 0 0 0 1px #6366f1; }
   .cr-seg[aria-pressed="true"] { background: #fff; color: #111827; box-shadow: 0 1px 2px rgb(0 0 0 / 0.08); }
 </style>
 <div class="space-y-5">
-  <!-- Who it went to -->
+  <!-- Who it went to, and how far it got. Lead tiles open the list of leads behind the number. -->
   <div class="grid grid-cols-2 lg:grid-cols-4 gap-3">
     <div class="bg-white rounded-2xl border border-gray-200 shadow-2xs p-4" title="Everyone the campaign is for, minus the leads it skipped (not opted in, opted out, no number...)">
       <div class="text-[11px] font-semibold uppercase tracking-wide text-gray-400">Total audience</div>
       <div id="metric-total-audience" class="text-2xl font-bold text-gray-900 tabular-nums mt-1">{{ audience }}</div>
-      <div class="text-[11px] text-gray-400 mt-0.5">leads it can text</div>
+      <div class="text-[11px] text-gray-400 mt-0.5">{{ audience_pct }}% of the leads picked</div>
     </div>
     <div class="bg-white rounded-2xl border border-gray-200 shadow-2xs p-4" title="The carrier confirmed these reached the phone">
       <div class="text-[11px] font-semibold uppercase tracking-wide text-gray-400">Delivered</div>
@@ -21,16 +22,16 @@
       <div class="text-[11px] text-gray-400 mt-0.5">{{ campaign.delivery_rate }}% of texts sent</div>
     </div>
     {% if results %}
-    <div class="bg-white rounded-2xl border border-gray-200 shadow-2xs p-4" title="A call after this campaign texted them was marked Talked, or the lead's stage is now Talked or later (Qualified, Quote Sent, Sold...)">
+    <button type="button" data-cr-people-btn="talked" aria-expanded="false" class="cr-tile text-left bg-white rounded-2xl border border-gray-200 shadow-2xs p-4 hover:border-gray-300 transition" title="A call after this campaign texted them was marked Talked, or the lead's stage is now Talked or later (Qualified, Quote Sent, Sold...). Click to see who.">
       <div class="text-[11px] font-semibold uppercase tracking-wide text-gray-400">Talked</div>
       <div id="metric-talked" class="text-2xl font-bold text-gray-900 tabular-nums mt-1">{{ results.talked_leads }}</div>
       <div class="text-[11px] text-gray-400 mt-0.5">{{ results.talked_pct }}% of leads texted</div>
-    </div>
-    <div class="bg-white rounded-2xl border border-gray-200 shadow-2xs p-4" title="Leads from this campaign whose stage is now Sold">
+    </button>
+    <button type="button" data-cr-people-btn="sold" aria-expanded="false" class="cr-tile text-left bg-white rounded-2xl border border-gray-200 shadow-2xs p-4 hover:border-gray-300 transition" title="Leads from this campaign whose stage is now Sold. Click to see who.">
       <div class="text-[11px] font-semibold uppercase tracking-wide text-gray-400">Sold</div>
       <div id="metric-sold" class="text-2xl font-bold {% if results.sold_leads %}text-emerald-700{% else %}text-gray-900{% endif %} tabular-nums mt-1">{{ results.sold_leads }}</div>
       <div class="text-[11px] text-gray-400 mt-0.5">{{ results.sold_pct }}% of leads texted</div>
-    </div>
+    </button>
     {% endif %}
   </div>
 
@@ -40,25 +41,30 @@
     <p class="text-xs text-gray-500 mt-1">Replies, calls and opt-outs show here once the campaign's texts go out.</p>
   </div>
   {% else %}
+  {% include "campaigns/partials/campaign_people.html" with key="talked" title="Leads the team talked to" group=results.people.talked %}
+  {% include "campaigns/partials/campaign_people.html" with key="sold" title="Leads now Sold" group=results.people.sold %}
 
   <!-- What the leads did -->
   <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
-    <div class="bg-white rounded-2xl border border-gray-200 shadow-2xs p-4" title="Replied with anything other than STOP within {{ window_days }} days of a text">
+    <button type="button" data-cr-people-btn="positive" aria-expanded="false" class="cr-tile text-left bg-white rounded-2xl border border-gray-200 shadow-2xs p-4 hover:border-gray-300 transition" title="Replied with anything other than STOP within {{ window_days }} days of a text, and didn't opt out. Click to see who and what they said.">
       <div class="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-gray-400"><span class="w-2.5 h-0.5 rounded-full" style="background:#257de0"></span>Positive replies</div>
       <div class="text-2xl font-bold text-gray-900 tabular-nums mt-1">{{ results.positive_leads }}</div>
-      <div class="text-[11px] text-gray-400 mt-0.5">of {{ results.leads }} lead{{ results.leads|pluralize }} texted · {{ results.total.positive_rate }}% of texts</div>
-    </div>
-    <div class="bg-white rounded-2xl border border-gray-200 shadow-2xs p-4" title="Leads with a call on the calendar (booked by Gemma or a person, not cancelled) after this campaign texted them">
+      <div class="text-[11px] text-gray-400 mt-0.5">{{ results.positive_pct }}% of {{ results.leads }} lead{{ results.leads|pluralize }} texted</div>
+    </button>
+    <button type="button" data-cr-people-btn="booked" aria-expanded="false" class="cr-tile text-left bg-white rounded-2xl border border-gray-200 shadow-2xs p-4 hover:border-gray-300 transition" title="Leads with a call on the calendar (booked by Gemma or a person, not cancelled) after this campaign texted them. Click to see who.">
       <div class="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-gray-400"><span class="w-2.5 h-0.5 rounded-full" style="background:#f47230"></span>Calls booked</div>
       <div class="text-2xl font-bold text-gray-900 tabular-nums mt-1">{{ results.booked_leads }}</div>
-      <div class="text-[11px] text-gray-400 mt-0.5">{{ results.gemma_booked_leads }} booked by Gemma</div>
-    </div>
-    <div class="bg-white rounded-2xl border border-gray-200 shadow-2xs p-4" title="Sent STOP or joined the opt-out list any time after this campaign texted them">
+      <div class="text-[11px] text-gray-400 mt-0.5">{{ results.booked_pct }}% of leads texted · {{ results.gemma_booked_leads }} by Gemma</div>
+    </button>
+    <button type="button" data-cr-people-btn="opted_out" aria-expanded="false" class="cr-tile text-left bg-white rounded-2xl border border-gray-200 shadow-2xs p-4 hover:border-gray-300 transition" title="Sent STOP or joined the opt-out list any time after this campaign texted them. Click to see who.">
       <div class="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-gray-400"><span class="w-2.5 h-0.5 rounded-full" style="background:#00b894"></span>Opted out</div>
-      <div class="text-2xl font-bold {% if results.total.opt_out_rate >= 5 %}text-rose-600{% else %}text-gray-900{% endif %} tabular-nums mt-1">{{ results.opted_out_leads }}</div>
-      <div class="text-[11px] text-gray-400 mt-0.5">since the campaign was sent</div>
-    </div>
+      <div class="text-2xl font-bold {% if results.opted_out_pct >= 5 %}text-rose-600{% else %}text-gray-900{% endif %} tabular-nums mt-1">{{ results.opted_out_leads }}</div>
+      <div class="text-[11px] text-gray-400 mt-0.5">{{ results.opted_out_pct }}% of leads texted</div>
+    </button>
   </div>
+  {% include "campaigns/partials/campaign_people.html" with key="positive" title="Positive replies: the first reply that counted" group=results.people.positive %}
+  {% include "campaigns/partials/campaign_people.html" with key="booked" title="Leads with a call booked" group=results.people.booked %}
+  {% include "campaigns/partials/campaign_people.html" with key="opted_out" title="Leads who opted out" group=results.people.opted_out %}
 
   <!-- Charts: the same lead numbers three ways (running total, per day, breakdown); the choice is remembered -->
   <section class="bg-white rounded-2xl border border-gray-200 shadow-2xs p-4 sm:p-5" data-cr-views>
