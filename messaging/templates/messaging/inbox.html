@@ -72,6 +72,15 @@
         </select>
       </div>
 
+      {% if inbox_campaigns %}
+      <!-- Campaign filter: only the leads a campaign texted (its follow-up days included) -->
+      <select id="inbox-campaign-select" onchange="setCampaignFilter(this.value)" title="Show only the leads a campaign texted"
+              class="w-full text-[11px] font-semibold px-2 py-1.5 rounded-xl border bg-white hover:border-gray-300 focus:outline-none focus:ring-1 focus:ring-brand-500 cursor-pointer shadow-2xs {% if campaign_filter %}border-brand-400 text-brand-700{% else %}border-gray-200 text-gray-700{% endif %}">
+        <option value="">📣 All campaigns</option>
+        {% for c in inbox_campaigns %}<option value="{{ c.id }}" {% if campaign_filter == c.id %}selected{% endif %}>{{ c.name }}</option>{% endfor %}
+      </select>
+      {% endif %}
+
       <!-- Main Status Tabs (Clean 3-column equal grid, instant AJAX switching, no page reload) -->
       <div class="flex gap-1 pt-0.5 select-none" id="inbox-status-tabs">
         <button type="button" onclick="switchStatusTab('open')" id="tab-btn-open" class="flex-auto min-w-0 truncate text-center py-1.5 px-2 rounded-lg text-[11px] font-semibold transition cursor-pointer {% if status_filter == 'open' %}bg-slate-900 text-white shadow-2xs{% else %}bg-white border border-gray-200 text-gray-600 hover:text-gray-900 hover:bg-gray-100{% endif %}">
@@ -749,6 +758,7 @@
     let url = `{% url 'messaging:inbox_search' %}?status=${encodeURIComponent(status || 'open')}&offset=${encodeURIComponent(offset)}`;
     if (term) url += `&q=${encodeURIComponent(term)}`;
     if (assigned && assigned !== "all") url += `&assigned=${encodeURIComponent(assigned)}`;
+    if (currentCampaignFilter) url += `&campaign=${encodeURIComponent(currentCampaignFilter)}`;
     if (activeId) url += `&active_id=${encodeURIComponent(activeId)}`;
     if (append) url += `&append=1`;
     return url;
@@ -910,7 +920,8 @@
         const activeId = (typeof currentConvId !== 'undefined' && currentConvId) ? currentConvId : "{{ conversation.id|default:'' }}";
         const status = currentStatusFilter || "open";
         const assigned = (typeof currentSubFilter !== 'undefined') ? currentSubFilter : "";
-        const url = `{% url 'messaging:inbox_search' %}?q=${encodeURIComponent(term)}&status=${encodeURIComponent(status)}&assigned=${encodeURIComponent(assigned)}&active_id=${encodeURIComponent(activeId)}`;
+        const url = `{% url 'messaging:inbox_search' %}?q=${encodeURIComponent(term)}&status=${encodeURIComponent(status)}&assigned=${encodeURIComponent(assigned)}&active_id=${encodeURIComponent(activeId)}` +
+          (currentCampaignFilter ? `&campaign=${encodeURIComponent(currentCampaignFilter)}` : "");
         const resp = await fetch(url, {
           headers: { "X-Requested-With": "XMLHttpRequest" }
         });
@@ -1004,6 +1015,32 @@
 
   // --- INBOX SUB-FILTER (All / Mine / Unassigned / Replied / Unread) ---
   let currentSubFilter = "{{ assigned_filter|default:'all' }}";
+
+  // --- CAMPAIGN FILTER: only the leads one campaign texted (kept in the address, so a reload or a link keeps it) ---
+  let currentCampaignFilter = "{{ campaign_filter|default:'' }}";
+
+  function setCampaignFilter(id) {
+    currentCampaignFilter = id || "";
+    const select = document.getElementById("inbox-campaign-select");
+    if (select) {
+      select.classList.toggle("border-brand-400", !!currentCampaignFilter);
+      select.classList.toggle("text-brand-700", !!currentCampaignFilter);
+      select.classList.toggle("border-gray-200", !currentCampaignFilter);
+      select.classList.toggle("text-gray-700", !currentCampaignFilter);
+    }
+    const url = new URL(window.location.href);
+    if (currentCampaignFilter) url.searchParams.set("campaign", currentCampaignFilter);
+    else url.searchParams.delete("campaign");
+    window.history.replaceState(window.history.state, "", url.toString());
+
+    const searchInput = document.getElementById("chat-search-input");
+    const qVal = searchInput ? searchInput.value.trim() : "";
+    if (qVal) {
+      handleLiveSearch(qVal);
+    } else {
+      fetchInboxListPage(currentStatusFilter, "", currentSubFilter);
+    }
+  }
 
   function setSubFilter(type) {
     currentSubFilter = type;

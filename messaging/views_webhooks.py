@@ -220,7 +220,9 @@ def _handle_inbound_sms(
         conversation.last_message_at = now
         conversation.last_inbound_at = now
         conversation.unread_count = F("unread_count") + 1
-        if conversation.status == Conversation.Status.CLOSED:
+        if classify_keyword(body) == "STOP":
+            conversation.status = Conversation.Status.CLOSED      # they opted out: nothing left to answer
+        elif conversation.status == Conversation.Status.CLOSED:
             conversation.status = Conversation.Status.OPEN
         conversation.save(update_fields=["last_message_at", "last_inbound_at", "unread_count", "status"])
 
