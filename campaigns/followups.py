@@ -15,6 +15,8 @@ Everything is checked again right before each text goes out.
 Continuous campaigns (texting each lead as it comes in / turns N days old) have the same plan, but each lead's
 Day 0 is the day *that lead* got the first text. Each follow-up day is one campaign that stays open (parent = the
 continuous one); every few minutes the worker adds the leads whose day it is (run_continuous_followups).
+Their follow-ups only go out on working days: Mon-Fri, or the campaign's own schedule days when it has a schedule.
+A follow-up that lands on another day (a weekend) goes out on the next working day.
 """
 import logging
 from datetime import date, datetime, time, timedelta
@@ -231,6 +233,41 @@ def window(zone: str, day: date, hour: int) -> tuple[datetime, datetime]:
     return start, start + timedelta(hours=1)
 
 
+WORKDAYS = frozenset(range(5))       # Mon-Fri
+
+
+def followup_weekdays(root) -> frozenset:
+    """The days a continuous campaign's follow-ups may go out: its schedule's days, else Mon-Fri."""
+    from .send_window import has_window
+    if has_window(root):
+        return frozenset(int(d) for d in root.send_weekdays)
+    return WORKDAYS
+
+
+def next_workday(day: date, weekdays) -> date:
+    """That day if follow-ups go out on it, else the next day they do (Sat/Sun -> Monday)."""
+    for _ in range(7):
+        if day.weekday() in weekdays:
+            return day
+        day += timedelta(days=1)
+    return day
+
+
+def next_slot(zone: str, day: date, hour: int, now: datetime, weekdays) -> tuple[datetime, datetime]:
+    """The follow-up hour on that day, moved to the next working day, and past `now` if that hour has gone by."""
+    day = next_workday(day, weekdays)
+    start, end = window(zone, day, hour)
+    while end <= now:
+        day = next_workday(day + timedelta(days=1), weekdays)
+        start, end = window(zone, day, hour)
+    return start, end
+
+
+def workdays_between(first: date, last: date, weekdays) -> int:
+    """How many working days come after `first`, up to and including `last`."""
+    return sum(1 for i in range(1, (last - first).days + 1) if (first + timedelta(days=i)).weekday() in weekdays)
+
+
 def _lead_day0(first_recipient, root, zone: str) -> date:
     sent = first_recipient.sent_at or root.started_at
     return timezone.localtime(sent, ZoneInfo(zone)).date()
@@ -372,7 +409,8 @@ def queue_continuous_step(root, step, now=None) -> int:
     from .services import business_name_of, refresh_campaign_counts, render_campaign_message
     now = now or timezone.now()
     hour = root.followup_hour or DEFAULT_HOUR
-    oldest = now - timedelta(days=step.day + MAX_ROLL_DAYS + 2)
+    weekdays = followup_weekdays(root)
+    oldest = now - timedelta(days=step.day + MAX_ROLL_DAYS + 2 + 7)     # + up to a week moved to a working day
     newest = now - timedelta(days=max(0, step.day - 1))
     firsts = (first_texted(root).filter(sent_at__gte=oldest, sent_at__lt=newest)
               .exclude(contact_id__in=CampaignRecipient.objects.filter(campaign__followup_of=step)
@@ -389,18 +427,17 @@ def queue_continuous_step(root, step, now=None) -> int:
     for first in firsts:
         contact = first.contact
         zone = lead_zone(contact, root)
-        send_day = _lead_day0(first, root, zone) + timedelta(days=step.day)
+        # Their day, moved to the next working day when it lands on a weekend (or a day off the schedule)
+        send_day = next_workday(_lead_day0(first, root, zone) + timedelta(days=step.day), weekdays)
         today_there = timezone.localtime(now, ZoneInfo(zone)).date()
         if send_day > today_there:
             continue                                            # not their day yet
-        start, end = window(zone, send_day, hour)
-        while end <= now:                                       # this hour already passed there: next day
-            start, end = start + timedelta(days=1), end + timedelta(days=1)
+        start, end = next_slot(zone, send_day, hour, now, weekdays)   # hour passed there: next working day
         body = render_campaign_message(step.message_template, contact, root.organization,
                                        business_name=business, today=start.astimezone(ZoneInfo(zone)).date())
         r = CampaignRecipient(campaign=run, contact=contact, personalized_body=body)
         reason = stop_reason(contact, root, on=send_day)
-        if not reason and (today_there - send_day).days > MAX_ROLL_DAYS:
+        if not reason and workdays_between(send_day, today_there, weekdays) > MAX_ROLL_DAYS:
             reason = "Its follow-up day passed while the campaign was paused"
         if reason:
             r.status, r.skip_reason = CampaignRecipient.Status.SKIPPED, reason
@@ -473,14 +510,24 @@ def roll_missed(run, now) -> None:
     """Texts whose hour passed without going out (closed hours there, worker down) move to that hour the next day,
     up to MAX_ROLL_DAYS late; after that they're dropped."""
     late = CampaignRecipient.objects.filter(campaign=run, status=CampaignRecipient.Status.PENDING,
-                                            send_before__lte=now)
+                                            send_before__lte=now).select_related("contact")
+    root = run.parent
+    # A continuous campaign's follow-ups only go out on working days: a missed hour moves to the next one
+    weekdays = followup_weekdays(root) if root is not None and root.kind == Campaign.Kind.CONTINUOUS else None
     for r in late:
         while r.send_before <= now:
             r.send_after += timedelta(days=1)
             r.send_before += timedelta(days=1)
+        if weekdays is not None:
+            zone = ZoneInfo(lead_zone(r.contact, root))
+            while timezone.localtime(r.send_after, zone).weekday() not in weekdays:
+                r.send_after += timedelta(days=1)
+                r.send_before += timedelta(days=1)
         # Counted from the day the text was lined up (a continuous campaign's follow-up day keeps adding leads)
         built_on = timezone.localtime(r.created_at or run.created_at, ET).date()
-        if (timezone.localtime(r.send_after, ET).date() - built_on).days > MAX_ROLL_DAYS + 1:
+        send_on = timezone.localtime(r.send_after, ET).date()
+        late_by = workdays_between(built_on, send_on, weekdays) if weekdays is not None else (send_on - built_on).days
+        if late_by > MAX_ROLL_DAYS + 1:
             r.status, r.skip_reason = CampaignRecipient.Status.SKIPPED, "Couldn't be sent in its hour for days"
             r.save(update_fields=["status", "skip_reason"])
         else:
