@@ -45,11 +45,16 @@
   {% include "campaigns/partials/campaign_people.html" with key="sold" title="Leads now Sold" group=results.people.sold %}
 
   <!-- What the leads did -->
-  <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
-    <button type="button" data-cr-people-btn="positive" aria-expanded="false" class="cr-tile text-left bg-white rounded-2xl border border-gray-200 shadow-2xs p-4 hover:border-gray-300 transition" title="Replied with anything other than STOP within {{ window_days }} days of a text, and didn't opt out. Click to see who and what they said.">
+  <div class="grid grid-cols-2 lg:grid-cols-4 gap-3">
+    <button type="button" data-cr-people-btn="positive" aria-expanded="false" class="cr-tile text-left bg-white rounded-2xl border border-gray-200 shadow-2xs p-4 hover:border-gray-300 transition" title="Replied with something real (not STOP, not just a no) within {{ window_days }} days of a text, and didn't opt out. Click to see who and what they said.">
       <div class="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-gray-400"><span class="w-2.5 h-0.5 rounded-full" style="background:#257de0"></span>Positive replies</div>
       <div class="text-2xl font-bold text-gray-900 tabular-nums mt-1">{{ results.positive_leads }}</div>
       <div class="text-[11px] text-gray-400 mt-0.5">{{ results.positive_pct }}% of {{ results.leads }} lead{{ results.leads|pluralize }} texted</div>
+    </button>
+    <button type="button" data-cr-people-btn="said_no" aria-expanded="false" class="cr-tile text-left bg-white rounded-2xl border border-gray-200 shadow-2xs p-4 hover:border-gray-300 transition" title="Every reply was a no (&quot;no thank you&quot;, &quot;I'm good&quot;, &quot;not interested&quot;) or a thanks after one. Click to see who and what they said.">
+      <div class="text-[11px] font-semibold uppercase tracking-wide text-gray-400">Said no</div>
+      <div class="text-2xl font-bold text-gray-900 tabular-nums mt-1">{{ results.said_no_leads }}</div>
+      <div class="text-[11px] text-gray-400 mt-0.5">{{ results.said_no_pct }}% of leads texted</div>
     </button>
     <button type="button" data-cr-people-btn="booked" aria-expanded="false" class="cr-tile text-left bg-white rounded-2xl border border-gray-200 shadow-2xs p-4 hover:border-gray-300 transition" title="Leads with a call on the calendar (booked by Gemma or a person, not cancelled) after this campaign texted them. Click to see who.">
       <div class="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-gray-400"><span class="w-2.5 h-0.5 rounded-full" style="background:#f47230"></span>Calls booked</div>
@@ -63,6 +68,7 @@
     </button>
   </div>
   {% include "campaigns/partials/campaign_people.html" with key="positive" title="Positive replies: the first reply that counted" group=results.people.positive %}
+  {% include "campaigns/partials/campaign_people.html" with key="said_no" title="Said no: what they replied" group=results.people.said_no %}
   {% include "campaigns/partials/campaign_people.html" with key="booked" title="Leads with a call booked" group=results.people.booked %}
   {% include "campaigns/partials/campaign_people.html" with key="opted_out" title="Leads who opted out" group=results.people.opted_out %}
 
