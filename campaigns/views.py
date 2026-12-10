@@ -507,9 +507,7 @@ def _results_context(request, campaign) -> dict:
     return {"show_analytics": True, "results": an.campaign_report(campaign), "min_texts": an.MIN_TEXTS,
             "window_days": an.REPLY_WINDOW.days,
             # the leads it can actually text: the skipped ones (not opted in, opted out...) never get it
-            "audience": max(0, campaign.total_recipients - campaign.skipped_count),
-            "audience_pct": an._pct(max(0, campaign.total_recipients - campaign.skipped_count),
-                                    campaign.total_recipients)}
+            "audience": max(0, campaign.total_recipients - campaign.skipped_count)}
 
 
 def _followup_context(campaign) -> dict:

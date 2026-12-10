@@ -177,7 +177,8 @@ class PageTests(AnalyticsBase):
     def test_every_tile_shows_a_percentage_and_opens_its_leads(self):
         Campaign.objects.filter(pk=self.root.pk).update(total_recipients=2, skipped_count=1)
         html = self.page(self.owner)
-        self.assertIn("50.0% of the leads picked", html)                           # audience: 1 of 2
+        self.assertRegex(html, r'id="metric-total-audience"[^>]*>1<')            # 2 minus the 1 skipped
+        self.assertNotIn("of the leads picked", html)                             # no percentage on the audience
         for key in ("talked", "sold", "positive", "booked", "opted_out"):
             self.assertIn(f'data-cr-people-btn="{key}"', html)
             self.assertIn(f'data-cr-people="{key}"', html)
