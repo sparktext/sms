@@ -4,12 +4,9 @@ Campaign results: what leads did after a campaign's texts (shown to the owner on
 Rules (the workspace's own):
 - A reply is credited to the last campaign text the lead got before it, if it came within REPLY_WINDOW and
   before the next campaign text to that lead. So each follow-up day gets credit for its own replies.
-- A lead is **positive** when they texted back something real (not STOP, not HELP, which carriers answer
-  automatically, and not a no) and didn't opt out: "how much?", "call me", "who is this?" all count. Once a
-  lead has said something real, a later "no thanks" doesn't undo it; they had a conversation.
-- A lead **said no** when every reply was a no ("no thank you", "I'm good", "not interested", "wrong number")
-  or a sign-off after one ("thanks", "ok", 👍). A sign-off on its own counts as positive: they answered.
-  Opting out wins over both: "who is this?" then STOP is an opt-out.
+- A lead **replied** (the "Replies" tile; "positive" in the code) when they texted back anything other than
+  STOP (or HELP, which carriers answer automatically) and didn't opt out. "No thank you", "how much?", "call me"
+  all count. "Who is this?" followed by STOP doesn't: that lead opted out.
 - A lead **opted out** because of a text when they sent STOP (or "please stop texting me"...) within the window,
   or their number was added to the opt-out list then.
 
@@ -44,44 +41,6 @@ class Outcome:
     positive_at: datetime | None = None
     positive_text: str = ""            # the reply that made it positive (shown in the list of leads)
     opted_out_at: datetime | None = None
-    said_no: bool = False
-    said_no_at: datetime | None = None
-    said_no_text: str = ""
-
-
-# A reply that is only a no. Anywhere in the text: unmistakable. At the start of a short text (6 words or
-# fewer, so "No, I need a quote for 2 cars" isn't one): the usual ways of saying no.
-_NO_ANYWHERE = ("not interested", "no longer interested", "wrong number", "wrong person", "already have insurance",
-                "already have coverage", "already have a policy", "already insured", "already got insurance",
-                "found insurance", "found a policy", "found coverage", "dont need insurance", "do not need insurance",
-                "no longer need", "not looking for insurance", "not in the market")
-_NO_START = ("no", "nope", "nah", "no thanks", "no thank you", "no thank u", "im good", "im ok", "im okay",
-             "im fine", "im all set", "all set", "all good", "were good", "we are good", "im covered",
-             "not now", "not right now", "not at this time", "maybe later", "no need", "not looking", "pass")
-# Sign-offs: on their own they don't say yes or no
-_SIGN_OFFS = {"ok", "okay", "k", "kk", "thanks", "thank you", "thank u", "thanks you", "thx", "ty", "you too",
-              "got it", "cool", "alright", "ok thanks", "ok thank you", "okay thanks", "okay thank you"}
-
-
-def reply_kind(body: str) -> str:
-    """What a lead's reply says: "stop", "help", "no", "sign_off" or "other" (something real)."""
-    import re
-
-    from compliance.services import classify_keyword
-    keyword = classify_keyword(body)
-    if keyword in ("STOP", "HELP"):
-        return keyword.lower()
-    text = re.sub(r"[^a-z0-9 ]+", " ", (body or "").lower().replace("’", "").replace("'", ""))
-    text = " ".join(text.split())
-    if not text:
-        return "sign_off"                              # emoji only, or an empty text (a picture)
-    if text in _SIGN_OFFS:
-        return "sign_off"
-    if any(p in text for p in _NO_ANYWHERE):
-        return "no"
-    if len(text.split()) <= 6 and any(text == p or text.startswith(p + " ") for p in _NO_START):
-        return "no"
-    return "other"
 
 
 def _is_keyword(body: str, kinds: tuple[str, ...]) -> bool:
@@ -137,26 +96,16 @@ def outcomes(org, campaign_ids) -> list[Outcome]:
         until_at = min([at + REPLY_WINDOW] + later[:1])
         o = Outcome(day=r["campaign__followup_day"] or 0, contact_id=r["contact_id"], sent_at=at,
                     delivered=r["status"] == S.DELIVERED)
-        sign_off = None
         for when, body in inbound.get(r["contact_id"], []):
             if when < at:
                 continue
             if when >= until_at:
                 break
             o.replied = True
-            kind = reply_kind(body)
-            if kind == "stop":
+            if _is_keyword(body, ("STOP",)):
                 o.opted_out, o.opted_out_at = True, o.opted_out_at or when
-            elif kind == "other" and not o.positive:
+            elif not _is_keyword(body, ("HELP",)) and not o.positive:
                 o.positive, o.positive_at, o.positive_text = True, when, body
-            elif kind == "no" and not o.said_no:
-                o.said_no, o.said_no_at, o.said_no_text = True, when, body
-            elif kind == "sign_off" and sign_off is None:
-                sign_off = (when, body)
-        if o.positive:
-            o.said_no, o.said_no_at, o.said_no_text = False, None, ""     # said something real: not a no
-        elif sign_off and not o.said_no:
-            o.positive, (o.positive_at, o.positive_text) = True, sign_off  # just "ok" / 👍: they answered
         out_at = opted_out_at.get(phones.get(r["contact_id"]))
         if out_at is not None and at <= out_at < until_at:
             o.opted_out, o.opted_out_at = True, min(filter(None, [o.opted_out_at, out_at]))
@@ -165,7 +114,6 @@ def outcomes(org, campaign_ids) -> list[Outcome]:
             when >= at and _is_keyword(body, ("STOP",)) for when, body in inbound.get(r["contact_id"], []))
         if o.opted_out or stopped_later:
             o.positive, o.positive_at, o.positive_text = False, None, ""
-            o.said_no, o.said_no_at, o.said_no_text = False, None, ""
         result.append(o)
     return result
 
@@ -177,7 +125,6 @@ def summarize(items: list[Outcome]) -> dict:
     replied = sum(o.replied for o in items)
     positive = sum(o.positive for o in items)
     opted_out = sum(o.opted_out for o in items)
-    said_no = sum(o.said_no for o in items)
 
     def rate(n):
         return round(100 * n / sent, 1) if sent else 0.0
@@ -185,7 +132,7 @@ def summarize(items: list[Outcome]) -> dict:
     return {
         "sent": sent, "delivered": delivered, "replied": replied, "positive": positive, "opted_out": opted_out,
         "delivery_rate": rate(delivered), "reply_rate": rate(replied), "positive_rate": rate(positive),
-        "opt_out_rate": rate(opted_out), "said_no": said_no, "said_no_rate": rate(said_no),
+        "opt_out_rate": rate(opted_out),
         "few": sent < MIN_TEXTS,
     }
 
@@ -199,7 +146,7 @@ def by_day(items) -> list[dict]:
 
 
 SERIES = (  # (key, label, colour): the chart's lines, in the palette's fixed order
-    ("positive", "Positive replies", "#257de0"),
+    ("positive", "Replies", "#257de0"),
     ("booked", "Calls booked", "#f47230"),
     ("opted_out", "Opted out", "#00b894"),
 )
@@ -217,12 +164,10 @@ def _lead_events(org, first_text: dict, items: list[Outcome]) -> dict[str, dict[
 
     from .followups import STOP_STAGES  # Talked and every stage after it
 
-    positive, opted, said, said_no, no_text = {}, {}, {}, {}, {}
+    positive, opted, said = {}, {}, {}
     for o in items:
         if o.positive_at and (o.contact_id not in positive or o.positive_at < positive[o.contact_id]):
             positive[o.contact_id], said[o.contact_id] = o.positive_at, o.positive_text
-        if o.said_no_at and (o.contact_id not in said_no or o.said_no_at < said_no[o.contact_id]):
-            said_no[o.contact_id], no_text[o.contact_id] = o.said_no_at, o.said_no_text
         if o.opted_out_at and (o.contact_id not in opted or o.opted_out_at < opted[o.contact_id]):
             opted[o.contact_id] = o.opted_out_at
     phones, talked, sold = {}, set(), set()
@@ -251,10 +196,8 @@ def _lead_events(org, first_text: dict, items: list[Outcome]) -> dict[str, dict[
                 by_gemma.add(cid)
     # A lead who opted out (any time after the text) isn't a positive reply, whatever they said first
     positive = {cid: at for cid, at in positive.items() if cid not in opted}
-    # Said no to one text but something real to another (a follow-up day): positive, not a no
-    said_no = {cid: at for cid, at in said_no.items() if cid not in opted and cid not in positive}
     return {"positive": positive, "booked": booked, "opted_out": opted, "by_gemma": by_gemma, "talked": talked,
-            "sold": sold, "said": said, "said_no": said_no, "no_text": no_text}
+            "sold": sold, "said": said}
 
 
 def _timeline(events: dict, start: datetime, zone, today: date) -> dict | None:
@@ -376,8 +319,7 @@ def _daily_bars(new: dict[str, list[int]], days: list[date]) -> dict:
 
 def _breakdown(leads: int, events: dict) -> list[dict]:
     """Every lead texted, then how many of them did each thing: bars as a share of the leads texted."""
-    rows = [("Leads texted", leads, "#94a3b8"), ("Positive replies", len(events["positive"]), SERIES[0][2]),
-            ("Said no", len(events["said_no"]), "#94a3b8"),
+    rows = [("Leads texted", leads, "#94a3b8"), ("Replies", len(events["positive"]), SERIES[0][2]),
             ("Calls booked", len(events["booked"]), SERIES[1][2]), ("Talked", len(events["talked"]), "#94a3b8"),
             ("Sold", len(events["sold"]), "#94a3b8"), ("Opted out", len(events["opted_out"]), SERIES[2][2])]
     return [{"label": label, "value": v, "colour": colour,
@@ -395,8 +337,7 @@ def _people(events: dict, zone) -> dict[str, dict]:
     """The leads behind each tile, so the numbers can be checked: name, when, and the reply that counted."""
     from contacts.models import Contact
 
-    groups = {"positive": events["positive"], "said_no": events["said_no"], "booked": events["booked"],
-              "opted_out": events["opted_out"],
+    groups = {"positive": events["positive"], "booked": events["booked"], "opted_out": events["opted_out"],
               "talked": dict.fromkeys(events["talked"]), "sold": dict.fromkeys(events["sold"])}
     ids = {cid for g in groups.values() for cid in g}
     names = {cid: (f"{first or ''} {last or ''}".strip() or phone or f"Lead {cid}")
@@ -409,7 +350,7 @@ def _people(events: dict, zone) -> dict[str, dict]:
         out[key] = {"more": max(0, len(rows) - PEOPLE_SHOWN), "rows": [
             {"id": cid, "name": names.get(cid, f"Lead {cid}"),
              "at": f"{at.astimezone(zone):%b} {at.astimezone(zone).day}" if at else "",
-             "said": {"positive": events["said"], "said_no": events["no_text"]}.get(key, {}).get(cid, "")}
+             "said": events["said"].get(cid, "") if key == "positive" else ""}
             for cid, at in rows[:PEOPLE_SHOWN]]}
     return out
 
@@ -440,7 +381,6 @@ def campaign_report(campaign) -> dict | None:
         "talked_leads": len(events["talked"]), "sold_leads": len(events["sold"]),
         "talked_pct": _pct(len(events["talked"]), len(first_text)), "sold_pct": _pct(len(events["sold"]), len(first_text)),
         "positive_pct": _pct(len(events["positive"]), len(first_text)),
-        "said_no_leads": len(events["said_no"]), "said_no_pct": _pct(len(events["said_no"]), len(first_text)),
         "booked_pct": _pct(len(events["booked"]), len(first_text)),
         "opted_out_pct": _pct(len(events["opted_out"]), len(first_text)),
         "people": _people(events, zone),

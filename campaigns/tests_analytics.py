@@ -102,62 +102,6 @@ class CreditingTests(AnalyticsBase):
         self.assertEqual((report["talked_pct"], report["sold_pct"]), (60.0, 20.0))
 
 
-class SaidNoTests(AnalyticsBase):
-    """A no ("no thank you", "I'm good") isn't a positive reply; a no in the middle of a real conversation
-    doesn't undo it."""
-
-    def test_reply_kinds(self):
-        cases = {
-            "No thank you": "no", "I'm good": "no", "Im good thanks": "no", "Nope": "no", "no": "no",
-            "Not interested": "no", "wrong number": "no", "I already have insurance through work": "no",
-            "No thanks, I'm all set": "no",
-            "No, I need a quote for 2 cars and my wife's": "other",       # a real message that starts with no
-            "how much?": "other", "Yes": "other", "Who is this?": "other", "Nissan like car need": "other",
-            "Thanks": "sign_off", "ok": "sign_off", "👍👌": "sign_off", "": "sign_off",
-            "STOP": "stop", "please stop texting me": "stop", "HELP": "help",
-        }
-        self.assertEqual({text: an.reply_kind(text) for text in cases}, cases)
-
-    def conversation(self, name, *replies):
-        lead = self.lead(name)
-        for i, body in enumerate(replies):
-            self.reply(lead, T0 + timedelta(hours=1 + i), body)
-        return lead
-
-    def test_who_counts_as_positive_and_who_said_no(self):
-        self.conversation("Leo", "I'm good")                                          # said no
-        self.conversation("Mike", "No thank you", "Thanks")                           # no, then a sign-off: said no
-        self.conversation("Ana", "how much for 2 cars?", "no thanks, too expensive")  # real first: positive
-        self.conversation("Bo", "No thanks", "actually, how much?")                   # changed their mind
-        self.conversation("Cy", "Yes I need it", "No")                                # "No" answers Gemma
-        self.conversation("Di", "👍")                                                 # just answered: positive
-        self.conversation("Ed", "wrong number", "STOP")                               # opting out wins
-        report = an.campaign_report(self.root)
-        people = report["people"]
-        self.assertEqual({p["name"] for p in people["positive"]["rows"]}, {"Ana", "Bo", "Cy", "Di"})
-        self.assertEqual({(p["name"], p["said"]) for p in people["said_no"]["rows"]},
-                         {("Leo", "I'm good"), ("Mike", "No thank you")})
-        self.assertEqual((report["positive_leads"], report["said_no_leads"], report["opted_out_leads"]), (4, 2, 1))
-        self.assertEqual((report["total"]["positive"], report["total"]["said_no"]), (4, 2))   # per text too
-        self.assertIn(("Said no", 2, 28.6), [(r["label"], r["value"], r["pct"]) for r in report["breakdown"]])
-
-    def test_a_no_to_the_first_text_then_yes_to_a_follow_up_is_positive(self):
-        lead = self.conversation("Leo", "not now")
-        self.text(lead, self.day1, T0 + timedelta(days=1))
-        self.reply(lead, T0 + timedelta(days=1, hours=1), "ok call me tomorrow")
-        report = an.campaign_report(self.root)
-        self.assertEqual((report["positive_leads"], report["said_no_leads"]), (1, 0))
-        self.assertEqual([(d["label"], d["positive"], d["said_no"]) for d in report["days"]],
-                         [("First send", 0, 1), ("Day 1", 1, 0)])
-
-    def test_the_page_shows_said_no(self):
-        self.conversation("Leo", "I'm good")
-        self.client.force_login(self.owner)
-        html = self.client.get(reverse("campaigns:detail", args=[self.root.id])).content.decode()
-        self.assertIn('data-cr-people-btn="said_no"', html)
-        self.assertIn("“I&#x27;m good”", html)
-
-
 class PageTests(AnalyticsBase):
     def setUp(self):
         super().setUp()
@@ -171,7 +115,7 @@ class PageTests(AnalyticsBase):
     def test_admins_get_no_analytics_tab(self):
         html = self.page(self.admin)
         self.assertNotIn('data-cd-tab="analytics"', html)
-        self.assertNotIn("Positive replies", html)
+        self.assertNotIn(">Replies</div>", html)
         self.assertIn("Message Template", html)                                 # the details, without tabs
 
     def test_owner_gets_analytics_and_details_tabs(self):
@@ -179,7 +123,7 @@ class PageTests(AnalyticsBase):
         self.assertIn('data-cd-tab="analytics"', html)
         self.assertIn('data-cd-tab="details"', html)
         self.assertIn('data-initial="analytics"', html)
-        for words in ("Total audience", "Talked", "Sold", "Positive replies", "Calls booked", "Opted out",
+        for words in ("Total audience", "Talked", "Sold", ">Replies</div>", "Calls booked", "Opted out",
                       "Message Template"):
             self.assertIn(words, html)
         for gone in ("metric-no-receipt-count", "metric-failed-count", "metric-sent-count", "metric-skipped-count",
@@ -254,7 +198,7 @@ class PageTests(AnalyticsBase):
         self.assertEqual(sum(n["positive"] for n in new), 2)                         # new each day, not running
         self.assertEqual(len(report["chart"]["daily"]["bars"]), 3)                   # no bar for a zero
         self.assertEqual([(r["label"], r["value"], r["pct"]) for r in report["breakdown"]],
-                         [("Leads texted", 3, 100.0), ("Positive replies", 2, 66.7), ("Said no", 0, 0.0), ("Calls booked", 0, 0.0),
+                         [("Leads texted", 3, 100.0), ("Replies", 2, 66.7), ("Calls booked", 0, 0.0),
                           ("Talked", 0, 0.0), ("Sold", 0, 0.0), ("Opted out", 1, 33.3)])
         html = self.page(self.owner)
         for words in ("Running total", "Per day", "Breakdown", 'id="cr-points-total"', 'id="cr-points-daily"'):
