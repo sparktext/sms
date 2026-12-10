@@ -179,6 +179,7 @@ class PageTests(AnalyticsBase):
         html = self.page(self.owner)
         self.assertRegex(html, r'id="metric-total-audience"[^>]*>1<')            # 2 minus the 1 skipped
         self.assertNotIn("of the leads picked", html)                             # no percentage on the audience
+        self.assertNotIn("{#", html)                          # a template comment shown as text (one ran over 2 lines)
         for key in ("talked", "sold", "positive", "booked", "opted_out"):
             self.assertIn(f'data-cr-people-btn="{key}"', html)
             self.assertIn(f'data-cr-people="{key}"', html)

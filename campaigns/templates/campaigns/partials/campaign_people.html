@@ -1,5 +1,5 @@
-{# The leads behind one Analytics tile (opened by clicking the tile). Context: key, title, group ({rows, more}),
-   campaign; inbox_assigned (optional): adds an "Open in Inbox" link with that Inbox filter #}
+{% comment %}The leads behind one Analytics tile (opened by clicking the tile). Context: key, title, group
+({rows, more}), campaign; inbox_assigned (optional): adds an "Open in Inbox" link with that Inbox filter{% endcomment %}
 <div data-cr-people="{{ key }}" hidden class="bg-white rounded-2xl border border-gray-200 shadow-2xs p-4">
   <div class="flex items-center justify-between gap-3 mb-2">
     <h4 class="text-xs font-bold text-gray-900">{{ title }}</h4>
