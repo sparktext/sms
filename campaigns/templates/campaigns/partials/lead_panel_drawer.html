@@ -21,7 +21,7 @@
       panel.innerHTML = await res.text();
       panel.querySelector("[data-lead-panel-close]")?.focus();
     } catch (e) {
-      panel.innerHTML = '<div class="p-6 text-xs text-rose-700">Couldn't load this lead. <a class="underline" href="' + link.href + '">Open the lead page</a>.</div>';
+      panel.innerHTML = '<div class="p-6 text-xs text-rose-700">Couldn’t load this lead. <a class="underline" href="' + link.href + '">Open the lead page</a>.</div>';
     }
   }
   document.addEventListener("click", (e) => {

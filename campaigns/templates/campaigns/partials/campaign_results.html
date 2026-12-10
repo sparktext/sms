@@ -162,7 +162,6 @@
       </dl>
       {% if not results.chart %}<p class="mt-4 text-[11px] text-gray-400">The running-total and per-day charts fill in from the day after the first send.</p>{% endif %}
     </div>
-    <script src="{% static_v 'js/campaign_chart.js' %}"></script>
   </section>
 
   <!-- The leads behind a tile: opened by clicking it -->
@@ -171,6 +170,8 @@
   {% include "campaigns/partials/campaign_people.html" with key="positive" title="Replies: the first thing each lead said" group=results.people.positive inbox_assigned="replied" %}
   {% include "campaigns/partials/campaign_people.html" with key="booked" title="Leads with a call booked" group=results.people.booked %}
   {% include "campaigns/partials/campaign_people.html" with key="opted_out" title="Leads who opted out" group=results.people.opted_out %}
+  {# After the charts and the lead lists: it wires up both as it loads #}
+  <script src="{% static_v 'js/campaign_chart.js' %}"></script>
 
   {% if results.days %}
   <!-- Per follow-up day (also the chart's table view) -->

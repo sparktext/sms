@@ -130,6 +130,17 @@ class PageTests(AnalyticsBase):
                      "Typical reply time", "Cost / positive"):
             self.assertNotIn(gone, html)
 
+    def test_the_chart_script_loads_after_the_lead_lists(self):
+        # It wires up the lists' Close buttons as it loads: before them, Close did nothing
+        html = self.page(self.owner)
+        self.assertGreater(html.index("js/campaign_chart.js"), html.rindex("data-cr-people-close"))
+
+    def test_the_lead_side_panel_script_parses(self):
+        # A straight apostrophe inside its single-quoted string broke the whole side-panel script
+        html = self.page(self.owner)
+        self.assertNotIn("innerHTML = '<div class=\"p-6 text-xs text-rose-700\">Couldn't", html)
+        self.assertIn("innerHTML = '<div class=\"p-6 text-xs text-rose-700\">Couldn’t load this lead.", html)
+
     def test_filtering_the_recipients_opens_the_details_tab(self):
         self.assertIn('data-initial="details"', self.page(self.owner, "?status=failed"))
         self.assertIn('data-initial="details"', self.page(self.owner, "?page=1"))
