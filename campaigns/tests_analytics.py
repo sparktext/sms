@@ -141,6 +141,16 @@ class PageTests(AnalyticsBase):
         self.assertNotIn("innerHTML = '<div class=\"p-6 text-xs text-rose-700\">Couldn't", html)
         self.assertIn("innerHTML = '<div class=\"p-6 text-xs text-rose-700\">Couldn’t load this lead.", html)
 
+    def test_a_name_in_a_lead_list_opens_their_chat(self):
+        ann = Contact.objects.get(first_name="Ann")
+        chat = Conversation.objects.get(contact=ann)
+        other = PhoneNumber.objects.create(organization=self.org, e164="+14153796902", is_active=True)
+        Conversation.objects.create(organization=self.org, contact=ann, phone_number=other)   # newer, other number
+        html = self.page(self.owner)
+        self.assertIn(f'href="/inbox/{chat.id}/?campaign={self.root.id}"', html)    # the campaign's number's chat
+        Conversation.objects.filter(contact=ann).delete()
+        self.assertIn(f'href="/contacts/{ann.id}/"', self.page(self.owner))         # no chat: the lead page
+
     def test_filtering_the_recipients_opens_the_details_tab(self):
         self.assertIn('data-initial="details"', self.page(self.owner, "?status=failed"))
         self.assertIn('data-initial="details"', self.page(self.owner, "?page=1"))

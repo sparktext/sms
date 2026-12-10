@@ -333,9 +333,11 @@ def _pct(n: int, of: int) -> float:
 PEOPLE_SHOWN = 100                 # each tile's list of leads shows at most this many (newest first)
 
 
-def _people(events: dict, zone) -> dict[str, dict]:
-    """The leads behind each tile, so the numbers can be checked: name, when, and the reply that counted."""
+def _people(events: dict, zone, phone_id=None) -> dict[str, dict]:
+    """The leads behind each tile, so the numbers can be checked: name, when, the reply that counted, and their chat
+    (the one on the campaign's number if they have several; None if they have none)."""
     from contacts.models import Contact
+    from messaging.models import Conversation
 
     groups = {"positive": events["positive"], "booked": events["booked"], "opted_out": events["opted_out"],
               "talked": dict.fromkeys(events["talked"]), "sold": dict.fromkeys(events["sold"])}
@@ -343,12 +345,17 @@ def _people(events: dict, zone) -> dict[str, dict]:
     names = {cid: (f"{first or ''} {last or ''}".strip() or phone or f"Lead {cid}")
              for cid, first, last, phone in Contact.objects.filter(id__in=ids)
              .values_list("id", "first_name", "last_name", "phone")}
+    chats: dict[int, tuple[int, int]] = {}
+    for cid, chat_id, phone in (Conversation.objects.filter(contact_id__in=ids).order_by("-last_message_at", "-id")
+                                .values_list("contact_id", "id", "phone_number_id")):
+        if cid not in chats or (phone == phone_id and chats[cid][1] != phone_id):
+            chats[cid] = (chat_id, phone)
     out = {}
     for key, group in groups.items():
         rows = sorted(group.items(), key=lambda kv: (kv[1] is None, -(kv[1].timestamp() if kv[1] else 0),
                                                      names.get(kv[0], "")))
         out[key] = {"more": max(0, len(rows) - PEOPLE_SHOWN), "rows": [
-            {"id": cid, "name": names.get(cid, f"Lead {cid}"),
+            {"id": cid, "name": names.get(cid, f"Lead {cid}"), "chat": chats.get(cid, (None,))[0],
              "at": f"{at.astimezone(zone):%b} {at.astimezone(zone).day}" if at else "",
              "said": events["said"].get(cid, "") if key == "positive" else ""}
             for cid, at in rows[:PEOPLE_SHOWN]]}
@@ -383,7 +390,7 @@ def campaign_report(campaign) -> dict | None:
         "positive_pct": _pct(len(events["positive"]), len(first_text)),
         "booked_pct": _pct(len(events["booked"]), len(first_text)),
         "opted_out_pct": _pct(len(events["opted_out"]), len(first_text)),
-        "people": _people(events, zone),
+        "people": _people(events, zone, campaign.phone_number_id),
         "chart": _timeline(events, min(first_text.values()), zone, timezone.now().astimezone(zone).date()),
         "chart_days": CHART_DAYS, "breakdown": _breakdown(len(first_text), events),
     }
