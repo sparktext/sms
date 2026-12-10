@@ -783,6 +783,7 @@
         if (container) {
           container.innerHTML = html;
           container.style.opacity = "1";
+          syncCountsFromList();
           if (!term) initialListHtml = html;
           if (!silent && scrollWrap) scrollWrap.scrollTop = 0;
           const noMatches = document.getElementById("inbox-no-matches-msg");
@@ -931,6 +932,7 @@
           const currentVal = (document.getElementById("chat-search-input") || {}).value || "";
           if (currentVal.trim() === term) {
             container.innerHTML = html;
+            syncCountsFromList();
             applySubFilterOnly();
             if (currentConvId && explicitlyMarkedUnreadConvId !== parseInt(currentConvId, 10)) {
               clearCardUnreadBadge(currentConvId);
@@ -2933,8 +2935,39 @@
            document.querySelector(`a[href*="/inbox/${convId}/"]`);
   }
 
-  function syncInboxTabCounts(counts) {
+  // With a campaign or the Mine / Replied... filter on, the tab counts are the filtered ones: they come with the
+  // list (the counts in live updates are for the whole inbox, so they only trigger a quiet re-count)
+  function inboxIsFiltered() {
+    return !!currentCampaignFilter || (!!currentSubFilter && currentSubFilter !== "all");
+  }
+
+  function syncCountsFromList() {
+    const el = document.getElementById("inbox-list-counts");
+    if (!el) return;
+    syncInboxTabCounts({ open: el.dataset.open, needs_human: el.dataset.needs_human, closed: el.dataset.closed }, true);
+  }
+
+  let recountTimer = null;
+  function recountFilteredTabs() {
+    clearTimeout(recountTimer);
+    recountTimer = setTimeout(() => {
+      const url = buildInboxSearchUrl(currentStatusFilter, "", currentSubFilter, "", 0, false);
+      fetch(url, { headers: { "X-Requested-With": "XMLHttpRequest" } })
+        .then(res => res.text())
+        .then(html => {
+          const el = new DOMParser().parseFromString(html, "text/html").getElementById("inbox-list-counts");
+          if (el) syncInboxTabCounts({ open: el.dataset.open, needs_human: el.dataset.needs_human, closed: el.dataset.closed }, true);
+        })
+        .catch(() => {});
+    }, 600);
+  }
+
+  function syncInboxTabCounts(counts, filteredCounts = false) {
     if (!counts) return;
+    if (!filteredCounts && inboxIsFiltered()) {      // whole-inbox numbers: re-count for the filter instead
+      recountFilteredTabs();
+      return;
+    }
     ["open", "needs_human", "closed"].forEach(statusKey => {
       if (counts[statusKey] === undefined) return;
       const countEl = document.getElementById("tab-count-" + statusKey);

@@ -436,9 +436,6 @@ def _get_inbox_data(
     valid_statuses = [Conversation.Status.OPEN, Conversation.Status.NEEDS_HUMAN, Conversation.Status.CLOSED]
     conversations_qs = Conversation.objects.filter(organization=org).select_related("contact", "phone_number", "assigned_to")
 
-    if status_filter in valid_statuses:
-        conversations_qs = conversations_qs.filter(status=status_filter)
-
     if assigned_filter == "mine" and user:
         conversations_qs = conversations_qs.filter(assigned_to=user)
     elif assigned_filter == "unassigned":
@@ -453,6 +450,17 @@ def _get_inbox_data(
         texted = (CampaignRecipient.objects.filter(campaign__organization=org, sent_at__isnull=False)
                   .filter(Q(campaign_id=campaign_id) | Q(campaign__parent_id=campaign_id)).values("contact_id"))
         conversations_qs = conversations_qs.filter(contact_id__in=texted)
+
+    # The tab counts (Open / Needs Agent / Closed) follow the campaign and All / Mine / Replied... filters too
+    filtered = bool(campaign_id) or assigned_filter in ("mine", "unassigned", "replied", "unread")
+    if filtered:
+        by_status = dict(conversations_qs.order_by().values("status").annotate(n=Count("id")).values_list("status", "n"))
+        counts = {s: by_status.get(s, 0) for s in valid_statuses}
+    else:
+        counts = get_org_status_counts(org)
+
+    if status_filter in valid_statuses:
+        conversations_qs = conversations_qs.filter(status=status_filter)
 
     if q:
         conversations_qs = conversations_qs.filter(
@@ -484,6 +492,8 @@ def _get_inbox_data(
                 conv.search_match_snippet = conv.cached_matching_msg.body
 
     result = {
+        "counts": counts,
+        "counts_filtered": filtered,
         "conversations": conversations,
         "has_more_conversations": has_more,
         "next_conv_offset": safe_offset + len(conversations),
@@ -491,7 +501,6 @@ def _get_inbox_data(
     if not include_shell_data:
         return result
 
-    counts = get_org_status_counts(org)
     active_phone_numbers = list(
         PhoneNumber.objects.filter(organization=org, is_active=True).order_by("-is_default", "label", "e164")
     )
@@ -514,7 +523,6 @@ def _get_inbox_data(
 
     result.update({
         "inbox_campaigns": inbox_campaigns(org),
-        "counts": counts,
         "has_active_number": len(active_phone_numbers) > 0,
         "all_contacts": all_contacts,
         "total_contacts_count": total_contacts_count,

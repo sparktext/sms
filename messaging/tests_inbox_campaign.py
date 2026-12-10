@@ -77,6 +77,26 @@ class InboxCampaignFilterTests(TestCase):
         html = self.client.get(f"/inbox/search/?status=open&assigned=replied&campaign={self.c3.id}").content.decode()
         self.assertEqual(self.names(html), {"Ann"})
 
+    def counts(self, html):
+        import re
+        m = re.search(r'id="inbox-list-counts" hidden data-open="(\d+)" data-needs_human="(\d+)"\s+data-closed="(\d+)"', html)
+        return tuple(int(x) for x in m.groups())
+
+    def test_the_tab_counts_follow_the_filters(self):
+        Conversation.objects.filter(contact=self.cy).update(status=Conversation.Status.NEEDS_HUMAN)
+        Conversation.objects.filter(contact=self.ann).update(status=Conversation.Status.CLOSED)
+        Conversation.objects.filter(contact=self.bo).update(status=Conversation.Status.CLOSED)
+        html = self.client.get(f"/inbox/?campaign={self.c3.id}").content.decode()
+        self.assertEqual(self.counts(html), (1, 1, 1))                # Di open, Cy needs agent, Ann closed
+        self.assertIn('Open (<span id="tab-count-open">1</span>)', html)
+        html = self.client.get(f"/inbox/search/?status=closed&campaign={self.c5.id}").content.decode()
+        self.assertEqual(self.counts(html), (1, 0, 1))                # Di open, Bo closed
+        Conversation.objects.filter(contact=self.both).update(assigned_to=self.owner)
+        html = self.client.get(f"/inbox/search/?status=open&assigned=mine&campaign={self.c3.id}").content.decode()
+        self.assertEqual(self.counts(html), (1, 0, 0))                # with Mine too
+        html = self.client.get("/inbox/").content.decode()
+        self.assertEqual(self.counts(html), (3, 1, 2))                # no filter: the whole inbox
+
     def test_the_analytics_tab_links_to_the_filtered_inbox(self):
         html = self.client.get(f"/campaigns/{self.c3.id}/").content.decode()
         self.assertIn(f'/inbox/?campaign={self.c3.id}"', html)
