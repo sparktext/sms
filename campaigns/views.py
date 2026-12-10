@@ -491,12 +491,19 @@ def campaign_detail(request, campaign_id):
         "recipients_page": recipients_page,
         "status_filter": status_filter,
         "q": q,
-        "statuses": CampaignRecipient.Status.choices,
+        **_status_tabs(campaign),
         "failure_breakdown": _failure_breakdown(campaign) if status_filter == CampaignRecipient.Status.FAILED else [],
         **_followup_context(campaign),
         **_results_context(request, campaign),
     }
     return render(request, "campaigns/campaign_detail.html", context)
+
+
+def _status_tabs(campaign) -> dict:
+    """The recipients list's tabs, each with how many recipients it has."""
+    counts = campaign.recipient_status_counts()
+    return {"status_counts": counts,
+            "status_tabs": [(value, label, counts[value]) for value, label in CampaignRecipient.Status.choices]}
 
 
 def _results_context(request, campaign) -> dict:

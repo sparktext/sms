@@ -403,6 +403,31 @@ def dashboard(request):
 INBOX_PAGE_SIZE = 30
 
 
+def inbox_campaigns(org, current=None) -> list:
+    """The campaigns the Inbox can filter by: every one that has texted someone, newest first (a campaign's
+    follow-up days are part of it, so they aren't listed on their own). current: the campaign being filtered by
+    is always listed, so the dropdown shows it; if it hasn't texted anyone it's marked unsent."""
+    from campaigns.models import Campaign
+    found = list(Campaign.objects.filter(organization=org, parent__isnull=True)
+                 .exclude(status=Campaign.Status.DRAFT)
+                 .filter(recipients__sent_at__isnull=False).distinct()
+                 .order_by("-started_at", "-created_at", "-id").only("id", "name")[:50])
+    if current and all(c.id != current for c in found):
+        extra = Campaign.objects.filter(organization=org, parent__isnull=True, pk=current).only("id", "name").first()
+        if extra:
+            extra.unsent = not Campaign.objects.filter(
+                Q(pk=current) | Q(parent_id=current), recipients__sent_at__isnull=False).exists()
+            found.insert(0, extra)
+    return found
+
+
+def _campaign_filter_id(request) -> int | None:
+    try:
+        return int(request.GET.get("campaign") or 0) or None
+    except ValueError:
+        return None
+
+
 def _get_inbox_data(
     org,
     status_filter="open",
@@ -412,13 +437,12 @@ def _get_inbox_data(
     offset=0,
     limit=INBOX_PAGE_SIZE,
     include_shell_data=True,
+    campaign_id=None,
 ):
-    """Fetch paginated inbox conversations, counts, and optional modal/quick-reply shell data."""
+    """Fetch paginated inbox conversations, counts, and optional modal/quick-reply shell data.
+    campaign_id: only the leads that campaign (or one of its follow-up days) texted."""
     valid_statuses = [Conversation.Status.OPEN, Conversation.Status.NEEDS_HUMAN, Conversation.Status.CLOSED]
     conversations_qs = Conversation.objects.filter(organization=org).select_related("contact", "phone_number", "assigned_to")
-
-    if status_filter in valid_statuses:
-        conversations_qs = conversations_qs.filter(status=status_filter)
 
     if assigned_filter == "mine" and user:
         conversations_qs = conversations_qs.filter(assigned_to=user)
@@ -428,6 +452,23 @@ def _get_inbox_data(
         conversations_qs = conversations_qs.filter(last_inbound_at__isnull=False)
     elif assigned_filter == "unread":
         conversations_qs = conversations_qs.filter(unread_count__gt=0)
+
+    if campaign_id:
+        from campaigns.models import CampaignRecipient
+        texted = (CampaignRecipient.objects.filter(campaign__organization=org, sent_at__isnull=False)
+                  .filter(Q(campaign_id=campaign_id) | Q(campaign__parent_id=campaign_id)).values("contact_id"))
+        conversations_qs = conversations_qs.filter(contact_id__in=texted)
+
+    # The tab counts (Open / Needs Agent / Closed) follow the campaign and All / Mine / Replied... filters too
+    filtered = bool(campaign_id) or assigned_filter in ("mine", "unassigned", "replied", "unread")
+    if filtered:
+        by_status = dict(conversations_qs.order_by().values("status").annotate(n=Count("id")).values_list("status", "n"))
+        counts = {s: by_status.get(s, 0) for s in valid_statuses}
+    else:
+        counts = get_org_status_counts(org)
+
+    if status_filter in valid_statuses:
+        conversations_qs = conversations_qs.filter(status=status_filter)
 
     if q:
         conversations_qs = conversations_qs.filter(
@@ -459,6 +500,8 @@ def _get_inbox_data(
                 conv.search_match_snippet = conv.cached_matching_msg.body
 
     result = {
+        "counts": counts,
+        "counts_filtered": filtered,
         "conversations": conversations,
         "has_more_conversations": has_more,
         "next_conv_offset": safe_offset + len(conversations),
@@ -466,7 +509,6 @@ def _get_inbox_data(
     if not include_shell_data:
         return result
 
-    counts = get_org_status_counts(org)
     active_phone_numbers = list(
         PhoneNumber.objects.filter(organization=org, is_active=True).order_by("-is_default", "label", "e164")
     )
@@ -488,7 +530,7 @@ def _get_inbox_data(
     ]
 
     result.update({
-        "counts": counts,
+        "inbox_campaigns": inbox_campaigns(org, campaign_id),
         "has_active_number": len(active_phone_numbers) > 0,
         "all_contacts": all_contacts,
         "total_contacts_count": total_contacts_count,
@@ -511,8 +553,9 @@ def inbox(request):
     status_filter = request.GET.get("status", "open").strip().lower()
     assigned_filter = request.GET.get("assigned", "").strip().lower()
     q = request.GET.get("q", "").strip()
+    campaign_id = _campaign_filter_id(request)
     inbox_data = _get_inbox_data(
-        org, status_filter, q, user=request.user, assigned_filter=assigned_filter
+        org, status_filter, q, user=request.user, assigned_filter=assigned_filter, campaign_id=campaign_id
     )
 
     context = {
@@ -521,6 +564,7 @@ def inbox(request):
         "chat_messages": [],
         "status_filter": status_filter,
         "assigned_filter": assigned_filter,
+        "campaign_filter": campaign_id,
         "q": q,
         "is_debug": getattr(settings, "DEBUG", False),
     }
@@ -554,6 +598,7 @@ def inbox_search(request):
         assigned_filter=assigned_filter,
         offset=offset,
         include_shell_data=False,
+        campaign_id=_campaign_filter_id(request),
     )
 
     active_id = request.GET.get("active_id")
@@ -569,6 +614,7 @@ def inbox_search(request):
         "conversation": active_conv,
         "status_filter": status_filter,
         "assigned_filter": assigned_filter,
+        "campaign_filter": _campaign_filter_id(request),
         "q": q,
         "request": request,
     }
@@ -669,6 +715,7 @@ def conversation_detail(request, conversation_id):
         "block_reason": block_reason,
         "status_filter": status_filter or conversation.status,
         "assigned_filter": assigned_filter,
+        "campaign_filter": _campaign_filter_id(request),
         "q": q,
         "org_members": org_members,
         "nav_unread_count": total_unread,
@@ -691,6 +738,8 @@ def conversation_detail(request, conversation_id):
 
         matching_conv = matching_conv.order_by("-last_message_at", "-created_at").first()
         assign_query = f"&assigned={assigned_filter}" if assigned_filter else ""
+        if _campaign_filter_id(request):
+            assign_query += f"&campaign={_campaign_filter_id(request)}"
         if matching_conv:
             return redirect(f"{reverse('messaging:conversation_detail', kwargs={'conversation_id': matching_conv.id})}?status={status_filter}{assign_query}")
         else:
@@ -700,7 +749,8 @@ def conversation_detail(request, conversation_id):
         status_filter = conversation.status
 
     inbox_data = _get_inbox_data(
-        org, status_filter, q, user=request.user, assigned_filter=assigned_filter
+        org, status_filter, q, user=request.user, assigned_filter=assigned_filter,
+        campaign_id=_campaign_filter_id(request),
     )
     context.update(inbox_data)
     return render(request, "messaging/inbox.html", context)

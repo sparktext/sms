@@ -1,5 +1,5 @@
 {% for conv in conversations %}
-<a href="{% url 'messaging:conversation_detail' conv.id %}{% if status_filter %}?status={{ status_filter }}{% endif %}{% if assigned_filter %}&assigned={{ assigned_filter }}{% endif %}{% if q %}&q={{ q }}{% endif %}"
+<a href="{% url 'messaging:conversation_detail' conv.id %}{% if status_filter %}?status={{ status_filter }}{% endif %}{% if assigned_filter %}&assigned={{ assigned_filter }}{% endif %}{% if campaign_filter %}&campaign={{ campaign_filter }}{% endif %}{% if q %}&q={{ q }}{% endif %}"
    data-conv-id="{{ conv.id }}"
    id="conv-item-{{ conv.id }}"
    data-search-text="{{ conv.contact.first_name }} {{ conv.contact.last_name }} {{ conv.contact.phone }} {% if conv.cached_last_msg %}{{ conv.cached_last_msg.body }}{% endif %}"
@@ -100,6 +100,10 @@
 </div>
 {% endif %}
 {% endfor %}
+{% if not request.GET.append %}
+<span id="inbox-list-counts" hidden data-open="{{ counts.open }}" data-needs_human="{{ counts.needs_human }}"
+      data-closed="{{ counts.closed }}" data-filtered="{{ counts_filtered|yesno:'1,' }}"></span>
+{% endif %}
 {% if has_more_conversations %}
 <div id="inbox-load-more-wrap" class="p-3 flex justify-center bg-gray-50/50">
   <button

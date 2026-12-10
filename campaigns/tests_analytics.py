@@ -115,7 +115,7 @@ class PageTests(AnalyticsBase):
     def test_admins_get_no_analytics_tab(self):
         html = self.page(self.admin)
         self.assertNotIn('data-cd-tab="analytics"', html)
-        self.assertNotIn("Positive replies", html)
+        self.assertNotIn(">Replies</div>", html)
         self.assertIn("Message Template", html)                                 # the details, without tabs
 
     def test_owner_gets_analytics_and_details_tabs(self):
@@ -123,16 +123,48 @@ class PageTests(AnalyticsBase):
         self.assertIn('data-cd-tab="analytics"', html)
         self.assertIn('data-cd-tab="details"', html)
         self.assertIn('data-initial="analytics"', html)
-        for words in ("Total audience", "Talked", "Sold", "Positive replies", "Calls booked", "Opted out",
+        for words in ("Total audience", "Talked", "Sold", ">Replies</div>", "Calls booked", "Opted out",
                       "Message Template"):
             self.assertIn(words, html)
         for gone in ("metric-no-receipt-count", "metric-failed-count", "metric-sent-count", "metric-skipped-count",
                      "Typical reply time", "Cost / positive"):
             self.assertNotIn(gone, html)
 
+    def test_the_chart_script_loads_after_the_lead_lists(self):
+        # It wires up the lists' Close buttons as it loads: before them, Close did nothing
+        html = self.page(self.owner)
+        self.assertGreater(html.index("js/campaign_chart.js"), html.rindex("data-cr-people-close"))
+
+    def test_the_lead_side_panel_script_parses(self):
+        # A straight apostrophe inside its single-quoted string broke the whole side-panel script
+        html = self.page(self.owner)
+        self.assertNotIn("innerHTML = '<div class=\"p-6 text-xs text-rose-700\">Couldn't", html)
+        self.assertIn("innerHTML = '<div class=\"p-6 text-xs text-rose-700\">Couldn’t load this lead.", html)
+
     def test_filtering_the_recipients_opens_the_details_tab(self):
         self.assertIn('data-initial="details"', self.page(self.owner, "?status=failed"))
         self.assertIn('data-initial="details"', self.page(self.owner, "?page=1"))
+
+    def test_the_recipient_tabs_show_counts(self):
+        self.lead("Bo", status=CampaignRecipient.Status.FAILED)
+        self.lead("Cy")                                                           # delivered, like Ann
+        di = Contact.objects.create(organization=self.org, phone="+14155559999", first_name="Di")
+        CampaignRecipient.objects.create(campaign=self.root, contact=di, status=CampaignRecipient.Status.SKIPPED)
+        html = self.page(self.owner)
+        self.assertIn('All Recipients <span class="tabular-nums opacity-70">(<span id="recip-count-all">4</span>)', html)
+        for status, n in (("delivered", 2), ("failed", 1), ("skipped", 1), ("pending", 0)):
+            self.assertIn(f'(<span id="recip-count-{status}">{n}</span>)', html)
+        self.assertEqual(self.root.recipient_status_counts()["delivered"], 2)
+
+    def test_live_progress_carries_the_tab_counts(self):
+        from unittest.mock import patch
+
+        from campaigns.ws_broadcast import broadcast_campaign_progress
+        with patch("campaigns.ws_broadcast.get_channel_layer", return_value=object()), \
+                patch("campaigns.ws_broadcast.send_to_group") as send:
+            broadcast_campaign_progress(self.root)
+        payload = send.call_args.args[2]["payload"]
+        self.assertEqual((payload["status_counts"]["all"], payload["status_counts"]["delivered"]), (1, 1))
 
     def test_audience_leaves_out_the_skipped(self):
         Campaign.objects.filter(pk=self.root.pk).update(total_recipients=10, skipped_count=3)
@@ -158,12 +190,39 @@ class PageTests(AnalyticsBase):
                           report["opted_out_leads"], report["positive_leads"]), (6, 2, 1, 1, 1))
         new = [{v["key"]: v["value"] for v in p["values"]} for p in report["chart"]["daily"]["points"]]
         self.assertEqual((new[1]["booked"], new[3]["booked"]), (1, 1))            # on the day each was booked
-        self.assertIn("1 booked by Gemma", self.page(self.owner))
+        self.assertIn("· 1 by Gemma", self.page(self.owner))
+
+    def test_a_lead_who_opts_out_isnt_a_positive_reply(self):
+        who = self.lead("Bo")
+        self.reply(who, T0 + timedelta(hours=2), "who is this?")
+        self.reply(who, T0 + timedelta(hours=3), "STOP")                          # same day: not positive
+        later = self.lead("Cy")
+        self.reply(later, T0 + timedelta(hours=2), "wrong number")
+        OptOut.objects.create(organization=self.org, phone=later.phone, source=ConsentEvent.Source.MANUAL,
+                              opted_out_at=T0 + timedelta(days=6))               # opted out later: not positive either
+        report = an.campaign_report(self.root)
+        self.assertEqual((report["positive_leads"], report["opted_out_leads"]), (1, 2))   # only Ann ("how much?")
+        self.assertEqual((report["total"]["positive"], report["positive_pct"]), (1, 33.3))
+        self.assertEqual([(p["name"], p["said"]) for p in report["people"]["positive"]["rows"]], [("Ann", "how much?")])
+        self.assertEqual({p["name"] for p in report["people"]["opted_out"]["rows"]}, {"Bo", "Cy"})
+
+    def test_every_tile_shows_a_percentage_and_opens_its_leads(self):
+        Campaign.objects.filter(pk=self.root.pk).update(total_recipients=2, skipped_count=1)
+        html = self.page(self.owner)
+        self.assertRegex(html, r'id="metric-total-audience"[^>]*>1<')            # 2 minus the 1 skipped
+        self.assertNotIn("of the leads picked", html)                             # no percentage on the audience
+        self.assertNotIn("{#", html)                          # a template comment shown as text (one ran over 2 lines)
+        for key in ("talked", "sold", "positive", "booked", "opted_out"):
+            self.assertIn(f'data-cr-people-btn="{key}"', html)
+            self.assertIn(f'data-cr-people="{key}"', html)
+        self.assertIn("100.0% of 1 lead texted", html)
+        self.assertIn("&ldquo;how much?&rdquo;".replace("&ldquo;", "“").replace("&rdquo;", "”"), html)
 
     def test_chart_types_per_day_and_breakdown(self):
         bo = self.lead("Bo")
         self.reply(bo, T0 + timedelta(days=2, hours=1), "sure")                      # positive on day 3
-        OptOut.objects.create(organization=self.org, phone=bo.phone, source=ConsentEvent.Source.MANUAL,
+        out = self.lead("Cy")                                                        # opted out on day 5
+        OptOut.objects.create(organization=self.org, phone=out.phone, source=ConsentEvent.Source.MANUAL,
                               opted_out_at=T0 + timedelta(days=4))
         report = an.campaign_report(self.root)
         daily = report["chart"]["daily"]["points"]
@@ -172,8 +231,8 @@ class PageTests(AnalyticsBase):
         self.assertEqual(sum(n["positive"] for n in new), 2)                         # new each day, not running
         self.assertEqual(len(report["chart"]["daily"]["bars"]), 3)                   # no bar for a zero
         self.assertEqual([(r["label"], r["value"], r["pct"]) for r in report["breakdown"]],
-                         [("Leads texted", 2, 100.0), ("Positive replies", 2, 100.0), ("Calls booked", 0, 0.0),
-                          ("Talked", 0, 0.0), ("Sold", 0, 0.0), ("Opted out", 1, 50.0)])
+                         [("Leads texted", 3, 100.0), ("Replies", 2, 66.7), ("Calls booked", 0, 0.0),
+                          ("Talked", 0, 0.0), ("Sold", 0, 0.0), ("Opted out", 1, 33.3)])
         html = self.page(self.owner)
         for words in ("Running total", "Per day", "Breakdown", 'id="cr-points-total"', 'id="cr-points-daily"'):
             self.assertIn(words, html)

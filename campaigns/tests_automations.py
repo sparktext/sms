@@ -578,10 +578,16 @@ class ActivityPageTests(AutomationTestCase):
         super().setUp()
         self.a = self.automation(steps=[(7, "Hi {{ first_name }}, a week to go!"), (0, BIRTHDAY_TEXT)])
         self.week, self.day = list(self.a.steps.all())
-        soon = date.today() + timedelta(days=20)
+        def days_from_now(n):                       # never Feb 29: the birth years below aren't leap years
+            d = date.today() + timedelta(days=n)
+            return d + timedelta(days=1) if (d.month, d.day) == (2, 29) else d
+        soon = days_from_now(20)
         self.ana = self.contact(first_name="ana", birthdate=soon.strftime("%m/%d/1980"))      # both texts ahead
-        self.ben = self.contact(first_name="ben", birthdate="01/15/1970")
-        self.cy = self.contact(first_name="cy", birthdate="02/20/1975")
+        # Ben's and Cy's next birthdays are months away whatever today is (a fixed Jan 15 put Ben's week-before
+        # text in "Coming up" from every Dec 10 to Jan 15); their sent / skipped texts below are past ones
+        later, much_later = days_from_now(120), days_from_now(200)
+        self.ben = self.contact(first_name="ben", birthdate=later.strftime("%m/%d/1970"))
+        self.cy = self.contact(first_name="cy", birthdate=much_later.strftime("%m/%d/1975"))
         AutomationSend.objects.create(automation=self.a, step=self.day, contact=self.ben, occasion=date(2026, 1, 15),
                                       send_on=date(2026, 1, 15), status=AutomationSend.Status.SENT,
                                       sent_at=datetime(2026, 1, 15, 10, 0, tzinfo=LA), body="Happy birthday Ben")
