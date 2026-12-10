@@ -77,7 +77,7 @@
       <select id="inbox-campaign-select" onchange="setCampaignFilter(this.value)" title="Show only the leads a campaign texted"
               class="w-full text-[11px] font-semibold px-2 py-1.5 rounded-xl border bg-white hover:border-gray-300 focus:outline-none focus:ring-1 focus:ring-brand-500 cursor-pointer shadow-2xs {% if campaign_filter %}border-brand-400 text-brand-700{% else %}border-gray-200 text-gray-700{% endif %}">
         <option value="">📣 All campaigns</option>
-        {% for c in inbox_campaigns %}<option value="{{ c.id }}" {% if campaign_filter == c.id %}selected{% endif %}>{{ c.name }}</option>{% endfor %}
+        {% for c in inbox_campaigns %}<option value="{{ c.id }}" {% if campaign_filter == c.id %}selected{% endif %}>{{ c.name }}{% if c.unsent %} (nothing sent yet){% endif %}</option>{% endfor %}
       </select>
       {% endif %}
 

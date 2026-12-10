@@ -104,6 +104,26 @@ class InboxCampaignFilterTests(TestCase):
         day1 = self.client.get(f"/campaigns/{self.c3_day1.id}/").content.decode()
         self.assertIn(f'/inbox/?campaign={self.c3.id}"', day1)       # a follow-up day opens its campaign
 
+    def test_a_campaign_that_hasnt_texted_anyone_yet(self):
+        pending = self.campaign("Auto Leads · Continuous")
+        pending.status = Campaign.Status.PAUSED
+        pending.save(update_fields=["status"])
+        CampaignRecipient.objects.create(campaign=pending, contact=self.ann)          # waiting, never texted
+        html = self.client.get("/inbox/").content.decode()
+        self.assertNotIn("Auto Leads · Continuous", html)                           # not in the list...
+        html = self.client.get(f"/inbox/?campaign={pending.id}").content.decode()
+        self.assertIn(f'<option value="{pending.id}" selected>Auto Leads · Continuous (nothing sent yet)</option>',
+                      html)                                                       # ...unless it's the filter
+        self.assertEqual(self.names(html), set())
+        self.assertEqual(self.counts(html), (0, 0, 0))
+        page = self.client.get(f"/campaigns/{pending.id}/").content.decode()
+        self.assertNotIn("Open this campaign's leads in the Inbox", page)          # nothing to open yet
+        other_org = Organization.objects.create(name="Other", slug="other-inbox-camp")
+        their_phone = PhoneNumber.objects.create(organization=other_org, e164="+14153796959", is_active=True)
+        theirs = Campaign.objects.create(organization=other_org, name="Theirs", message_template="x",
+                                         phone_number=their_phone)
+        self.assertNotIn("Theirs", self.client.get(f"/inbox/?campaign={theirs.id}").content.decode())
+
 
 @override_settings(MESSAGING_PROVIDER="fake", TWILIO_VALIDATE_WEBHOOKS=True)
 class StopClosesTheChatTests(TestCase):

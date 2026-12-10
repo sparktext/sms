@@ -403,14 +403,22 @@ def dashboard(request):
 INBOX_PAGE_SIZE = 30
 
 
-def inbox_campaigns(org) -> list:
+def inbox_campaigns(org, current=None) -> list:
     """The campaigns the Inbox can filter by: every one that has texted someone, newest first (a campaign's
-    follow-up days are part of it, so they aren't listed on their own)."""
+    follow-up days are part of it, so they aren't listed on their own). current: the campaign being filtered by
+    is always listed, so the dropdown shows it; if it hasn't texted anyone it's marked unsent."""
     from campaigns.models import Campaign
-    return list(Campaign.objects.filter(organization=org, parent__isnull=True)
-                .exclude(status=Campaign.Status.DRAFT)
-                .filter(recipients__sent_at__isnull=False).distinct()
-                .order_by("-started_at", "-created_at", "-id").only("id", "name")[:50])
+    found = list(Campaign.objects.filter(organization=org, parent__isnull=True)
+                 .exclude(status=Campaign.Status.DRAFT)
+                 .filter(recipients__sent_at__isnull=False).distinct()
+                 .order_by("-started_at", "-created_at", "-id").only("id", "name")[:50])
+    if current and all(c.id != current for c in found):
+        extra = Campaign.objects.filter(organization=org, parent__isnull=True, pk=current).only("id", "name").first()
+        if extra:
+            extra.unsent = not Campaign.objects.filter(
+                Q(pk=current) | Q(parent_id=current), recipients__sent_at__isnull=False).exists()
+            found.insert(0, extra)
+    return found
 
 
 def _campaign_filter_id(request) -> int | None:
@@ -522,7 +530,7 @@ def _get_inbox_data(
     ]
 
     result.update({
-        "inbox_campaigns": inbox_campaigns(org),
+        "inbox_campaigns": inbox_campaigns(org, campaign_id),
         "has_active_number": len(active_phone_numbers) > 0,
         "all_contacts": all_contacts,
         "total_contacts_count": total_contacts_count,
