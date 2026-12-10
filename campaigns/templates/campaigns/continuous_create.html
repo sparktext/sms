@@ -173,6 +173,7 @@
       <div id="rl-box" data-off="1" class="space-y-3">
         <div id="rl-rows" class="rounded-xl border border-gray-200 divide-y divide-gray-100"></div>
         <p id="rl-limit" class="text-[11px] text-gray-500"></p>
+        <p class="text-[11px] text-gray-500">Follow-ups only go out on working days (Mon–Fri, or the days you pick when you schedule the campaign). One that lands on a weekend goes out on the next working day.</p>
         <div class="grid sm:grid-cols-2 gap-3">
           <label class="block">
             <span class="text-xs font-bold text-gray-700">Follow-ups go out at</span>
@@ -277,18 +278,21 @@
         </label>
       </div>
       <div id="schedule-fields" class="hidden space-y-3">
-        <div class="grid grid-cols-2 gap-3">
-          <label class="block">
-            <span class="text-xs font-bold text-gray-700">Time zone</span>
-            <select id="send-zone" class="mt-1 w-full px-3 py-2 text-sm bg-white border border-gray-300 rounded-xl">
-              {% for value, label in send_zones %}<option value="{{ value }}" {% if value == default_send_zone %}selected{% endif %}>{{ label }}</option>{% endfor %}
-            </select>
-          </label>
-          <label class="block">
-            <span class="text-xs font-bold text-gray-700">Time</span>
-            <input id="send-time" type="time" value="10:00" step="900" class="mt-1 w-full px-3 py-2 text-sm bg-white border border-gray-300 rounded-xl">
-          </label>
-        </div>
+        <label class="block">
+          <span class="text-xs font-bold text-gray-700">Time zone</span>
+          <select id="send-zone" onchange="updateZoneClock()" class="mt-1 w-full px-3 py-2 text-sm bg-white border border-gray-300 rounded-xl">
+            {% for group in send_zone_groups %}
+            <optgroup label="{{ group.name }}">
+              {% for value, label in group.zones %}<option value="{{ value }}" {% if value == default_send_zone %}selected{% endif %}>{{ label }}</option>{% endfor %}
+            </optgroup>
+            {% endfor %}
+          </select>
+        </label>
+        <label class="block">
+          <span class="text-xs font-bold text-gray-700">Time</span>
+          <input id="send-time" type="time" value="10:00" step="900" oninput="updateZoneClock()" class="mt-1 w-full px-3 py-2 text-sm bg-white border border-gray-300 rounded-xl">
+        </label>
+        <div id="zone-clock" class="text-[11px] p-2.5 rounded-lg bg-gray-50 border border-gray-200 text-gray-700 space-y-0.5" aria-live="polite"></div>
         <fieldset>
           <legend class="text-xs font-bold text-gray-700 mb-1.5">Days of the week</legend>
           <div class="flex flex-wrap gap-1.5">
@@ -581,17 +585,7 @@
   function fillTemplates(cat, keep) {
     const sel = $("template");
     const prev = sel.value;
-    sel.innerHTML = "";
-    const custom = document.createElement("option");
-    custom.value = "";
-    custom.textContent = "Write my own message";
-    sel.appendChild(custom);
-    TEMPLATES.forEach(t => {
-      const o = document.createElement("option");
-      o.value = String(t.id);
-      o.textContent = `${t.name}  (${t.category})`;
-      sel.appendChild(o);
-    });
+    fillTemplateSelect(sel, "Write my own message");
     const chip = $("match-chip");
     if (keep && (prev || state.userEditedMessage)) {
       sel.value = prev;
@@ -624,6 +618,30 @@
   $("name").addEventListener("input", () => { state.userEditedName = true; });
   $("name").addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); e.target.blur(); } });
 
+  // Saved templates as option groups by category; "Lead Follow-up" first
+  function fillTemplateSelect(sel, firstLabel) {
+    sel.innerHTML = "";
+    const none = document.createElement("option");
+    none.value = "";
+    none.textContent = firstLabel;
+    sel.appendChild(none);
+    const groups = new Map();
+    TEMPLATES.slice().sort((a, b) => (a.slug === "follow_up" ? 0 : 1) - (b.slug === "follow_up" ? 0 : 1))
+      .forEach(t => { if (!groups.has(t.category)) groups.set(t.category, []); groups.get(t.category).push(t); });
+    groups.forEach((items, name) => {
+      const g = document.createElement("optgroup");
+      g.label = name;
+      items.forEach(t => {
+        const o = document.createElement("option");
+        o.value = String(t.id);
+        o.textContent = t.name;
+        o.title = t.body;
+        g.appendChild(o);
+      });
+      sel.appendChild(g);
+    });
+  }
+
   // ---------- Step 4: Relaunch (off by default; greyed out until ticked) ----------
   function buildRelaunch() {
     const box = $("rl-rows");
@@ -641,6 +659,7 @@
           <div class="rl-job text-[11px] text-gray-500"></div>
         </div>
         <div class="rl-body flex-1 min-w-0 space-y-1">
+          <select class="rl-input rl-tpl w-full px-2.5 py-1.5 text-xs bg-white border border-gray-200 rounded-lg focus:border-brand-500 focus:ring-brand-500"></select>
           <textarea rows="2" maxlength="1600" class="rl-input rl-text w-full px-3 py-2 text-sm border border-gray-200 rounded-xl focus:border-brand-500 focus:ring-brand-500"></textarea>
           <div class="rl-error hidden text-[11px] font-semibold text-rose-700"></div>
         </div>`;
@@ -648,6 +667,14 @@
       row.querySelector(".rl-job").textContent = st.job;
       row.querySelector(".rl-text").value = st.text;
       row.querySelector(".rl-text").setAttribute("aria-label", `Day ${st.day} text`);
+      const tpl = row.querySelector(".rl-tpl");
+      fillTemplateSelect(tpl, "Use a saved template…");
+      tpl.setAttribute("aria-label", `Day ${st.day}: saved template`);
+      tpl.addEventListener("change", () => {
+        const t = TEMPLATES.find(x => String(x.id) === tpl.value);
+        if (t) { row.querySelector(".rl-text").value = t.body; showRelaunchErrors(checkRelaunch()); }
+      });
+      row.querySelector(".rl-text").addEventListener("input", () => { tpl.value = ""; });
       const on = row.querySelector(".rl-enabled");
       on.addEventListener("change", () => { row.dataset.off = on.checked ? "0" : "1"; });
       row.querySelector(".rl-day").addEventListener("input", () => showRelaunchErrors(checkRelaunch()));
@@ -724,9 +751,50 @@
     onSendMode();
   };
   window.closeLaunch = () => $("launchModal").classList.add("hidden");
+  // "Now in New York: Thu 9:41 AM EST · 10:00 AM there is 8:30 PM your time"
+  function zoneOffsetMs(zone, at) {
+    const p = Object.fromEntries(new Intl.DateTimeFormat("en-US", { timeZone: zone, hourCycle: "h23", year: "numeric",
+      month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit" })
+      .formatToParts(at).filter(x => x.type !== "literal").map(x => [x.type, Number(x.value)]));
+    return Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, p.second) - Math.floor(at.getTime() / 1000) * 1000;
+  }
+  let zoneClockTimer = null;
+  window.updateZoneClock = function () {
+    clearTimeout(zoneClockTimer);
+    const box = $("zone-clock"), zone = $("send-zone").value, when = $("send-time").value;
+    if (!zone || $("launchModal").classList.contains("hidden")) return;
+    const now = new Date();
+    let there;
+    try {
+      there = now.toLocaleString(undefined, { timeZone: zone, weekday: "short", hour: "numeric", minute: "2-digit", timeZoneName: "short" });
+    } catch (e) { box.textContent = ""; return; }
+    const place = $("send-zone").selectedOptions[0].textContent.split(" · ")[0];
+    box.innerHTML = "";
+    const a = document.createElement("div");
+    a.innerHTML = '<span class="font-semibold"></span>';
+    a.firstChild.textContent = `Right now in ${place}: ${there}`;
+    box.appendChild(a);
+    const mine = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    if (when && mine !== zone) {
+      // the chosen time today in that zone, as an instant, shown in this computer's time
+      const [h, m] = when.split(":").map(Number);
+      const day = Object.fromEntries(new Intl.DateTimeFormat("en-US", { timeZone: zone, year: "numeric", month: "2-digit", day: "2-digit" })
+        .formatToParts(now).filter(x => x.type !== "literal").map(x => [x.type, Number(x.value)]));
+      const guess = Date.UTC(day.year, day.month - 1, day.day, h, m);
+      const at = new Date(guess - zoneOffsetMs(zone, new Date(guess)));
+      const yours = at.toLocaleString(undefined, { hour: "numeric", minute: "2-digit", timeZoneName: "short" });
+      const b = document.createElement("div");
+      const atThere = at.toLocaleString(undefined, { timeZone: zone, hour: "numeric", minute: "2-digit" });
+      b.textContent = `${atThere} there is ${yours} your time.`;
+      box.appendChild(b);
+    }
+    zoneClockTimer = setTimeout(updateZoneClock, 30000);
+  };
+
   window.onSendMode = function () {
     const sched = document.querySelector('input[name="send-mode"]:checked').value === "schedule";
     $("schedule-fields").classList.toggle("hidden", !sched);
+    if (sched) updateZoneClock();
     $("launch-go").textContent = sched ? "Launch on schedule" : "Launch now";
   };
   window.confirmLaunch = function () {

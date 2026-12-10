@@ -106,7 +106,7 @@ def continuous_create(request):
     from .services import ensure_default_campaign_templates
     ensure_default_campaign_templates(org)
     sources = list(LeadSource.objects.filter(organization=org, is_active=True).order_by("-updated_at"))
-    templates = [{"id": t.id, "name": t.name, "category": t.category_display, "body": t.body}
+    templates = [{"id": t.id, "name": t.name, "category": t.category_display, "slug": t.category, "body": t.body}
                  for t in CampaignTemplate.objects.filter(organization=org).exclude(category="quick_reply")
                  .order_by("name")]
     phones = list(PhoneNumber.objects.filter(organization=org, is_active=True))
@@ -115,15 +115,16 @@ def continuous_create(request):
 
     from .views_followups import _hour_label
     zone = _zone(org)
-    default_zone = str(zone) if str(zone) in send_window.ZONE_VALUES else "America/New_York"
+    default_zone = str(zone) if send_window.is_zone(str(zone)) else "America/New_York"
     return render(request, "campaigns/continuous_create.html", {
         "max_lead_age": MAX_LEAD_AGE,
         "followup_steps_json": json.dumps([{"position": i + 1, "day": day, "job": job, "text": text}
                                            for i, (day, job, text) in enumerate(fu.DEFAULT_STEPS)]),
         "followup_hours": [{"hour": h, "label": _hour_label(h), "best": fu.BEST_HOURS.get(h, "")} for h in fu.HOURS],
         "followup_default_hour": fu.DEFAULT_HOUR,
-        "followup_zones": fu.ZONES,
-        "send_zones": send_window.ZONES,
+        # Follow-ups: each lead's own zone, or one US zone (labels with places, abbreviation and UTC offset)
+        "followup_zones": [(z, label if not z else send_window.zone_label(z)) for z, label in fu.ZONES],
+        "send_zone_groups": send_window.zone_groups(),
         "default_send_zone": default_zone,
         "weekdays": list(enumerate(send_window.WEEKDAYS)),
         "schedule_min_local": timezone.localtime(timezone.now(), zone).strftime("%Y-%m-%dT%H:%M"),
@@ -425,6 +426,15 @@ def _lookup(campaign) -> dict:
     return status
 
 
+def _next_send(campaign, waiting) -> dict:
+    from .countdown import next_send
+    try:
+        return next_send(campaign, waiting=waiting)
+    except Exception:
+        logger.exception("next_send failed for campaign %s", campaign.id)
+        return {"state": "unknown"}
+
+
 def live_snapshot(campaign, period: str = "today") -> dict:
     from .services import refresh_campaign_counts, waiting_summary
     refresh_campaign_counts(campaign)
@@ -439,13 +449,13 @@ def live_snapshot(campaign, period: str = "today") -> dict:
         done.append(item)
     source = campaign.lead_source
     waiting_label, worker_running = "", True
-    window_wait = ""
+    window_wait, waiting = "", None
     if campaign.status == Campaign.Status.SENDING and send_window.has_window(campaign) \
             and not send_window.in_window(campaign):
         window_wait = send_window.next_window_label(campaign)
     if campaign.status == Campaign.Status.SENDING and not window_wait:
         try:
-            w = waiting_summary(campaign)
+            w = waiting = waiting_summary(campaign)
             worker_running = bool(w.get("worker_running", True))
             if w.get("held") and not w.get("sendable_now"):
                 waiting_label = w.get("next_label", "") or "texting hours"
@@ -462,6 +472,7 @@ def live_snapshot(campaign, period: str = "today") -> dict:
         "waiting": waiting_label,
         "window_wait": window_wait,
         "lookup": _lookup(campaign),
+        "next_send": _next_send(campaign, waiting),
         "window_label": send_window.window_label(campaign),
         "worker_running": worker_running,
         "source": {

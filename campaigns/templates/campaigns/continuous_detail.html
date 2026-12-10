@@ -53,6 +53,16 @@
   <!-- Health / notices -->
   <div id="notices" class="space-y-2" aria-live="polite"></div>
 
+  <!-- Countdown to the next text -->
+  <div id="next-send" class="hidden bg-white rounded-2xl border border-gray-200 shadow-2xs px-4 py-3 flex flex-wrap items-center gap-x-4 gap-y-1">
+    <div class="text-[10px] font-semibold uppercase tracking-wide text-gray-400 w-full sm:w-auto">Next text</div>
+    <div id="ns-clock" class="text-2xl font-extrabold text-gray-950 tabular-nums leading-none" role="timer" aria-live="off"></div>
+    <div class="min-w-0 flex-1">
+      <div id="ns-what" class="text-xs font-semibold text-gray-900"></div>
+      <div id="ns-when" class="text-[11px] text-gray-500"></div>
+    </div>
+  </div>
+
   {% if campaign.lead_age_days %}
   <!-- Today's lookup of the leads that are exactly N days old -->
   <div id="lookup" class="hidden bg-white rounded-2xl border border-gray-200 shadow-2xs px-4 py-3" role="status" aria-live="polite">
@@ -354,6 +364,49 @@
     if (!done) lookupTimer = setTimeout(poll, 2000);           // follow it closely while it runs
   }
 
+  // ---------- countdown to the next text ----------
+  let nsTarget = null, nsTimer = null;
+  const two = n => String(n).padStart(2, "0");
+  function tickNextSend() {
+    clearTimeout(nsTimer);
+    if (nsTarget === null) return;
+    const left = Math.max(0, Math.round((nsTarget - Date.now()) / 1000));
+    if (!left) {
+      $("ns-clock").innerHTML = '<span class="text-brand-600">Sending now</span>';
+      nsTarget = null;
+      pollSoon();
+      return;
+    }
+    const d = Math.floor(left / 86400), h = Math.floor(left % 86400 / 3600), m = Math.floor(left % 3600 / 60), sec = left % 60;
+    $("ns-clock").textContent = (d ? `${d}d ` : "") + `${two(h)}:${two(m)}:${two(sec)}`;
+    nsTimer = setTimeout(tickNextSend, 1000 - Date.now() % 1000);
+  }
+  function setNextSend(ns) {
+    const box = $("next-send");
+    ns = ns || {};
+    if (!ns.state || ns.state === "unknown") { box.classList.add("hidden"); nsTarget = null; return; }
+    box.classList.remove("hidden");
+    const what = $("ns-what"), when = $("ns-when"), clock = $("ns-clock");
+    if (ns.state === "paused" || ns.state === "idle") {
+      nsTarget = null; clearTimeout(nsTimer);
+      clock.textContent = "—";
+      what.textContent = ns.state === "paused" ? "Paused" : "Nothing waiting";
+      when.textContent = ns.state === "paused" ? "Nothing is sent until you start the campaign." : ns.idle_label;
+      return;
+    }
+    const lead = `${ns.count} lead${ns.count === 1 ? "" : "s"}`;
+    what.textContent = `${ns.what} to ${lead}`;
+    if (ns.state === "now") {
+      nsTarget = null; clearTimeout(nsTimer);
+      clock.innerHTML = '<span class="text-brand-600">Sending now</span>';
+      when.textContent = "Texts are going out.";
+      return;
+    }
+    const at = new Date(ns.at);
+    when.textContent = at.toLocaleString(undefined, { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZoneName: "short" });
+    if (nsTarget !== at.getTime()) { nsTarget = at.getTime(); tickNextSend(); }
+  }
+
   function setNotices(d) {
     const box = $("notices");
     box.innerHTML = "";
@@ -384,6 +437,7 @@
     setStats(d);
     setNotices(d);
     setLookup(d.lookup);
+    setNextSend(d.next_send);
     refreshEmpty();
   }
 
