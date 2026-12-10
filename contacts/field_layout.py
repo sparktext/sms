@@ -349,9 +349,11 @@ def build_field_layout(fields, contact=None) -> dict[str, Any]:
         if spec["id"] in ("drivers", "vehicles"):
             kind = spec["id"][:-1]
             # Driver 1 is the applicant on these forms: its card carries the applicant's own details
-            # (date of birth, gender, licence...) next to whatever the vendor sent for Driver 1 itself
-            has_drivers = any(k == "driver" for k, _ in entities)
-            if kind == "driver" and contact is not None and has_drivers:
+            # (date of birth, gender, licence...) next to whatever the vendor sent for Driver 1 itself.
+            # Only on an auto lead (the vendor filled in a driver or a vehicle): a home lead gets the account's
+            # driver and vehicle fields too, all empty, and has no Driver 1.
+            auto_lead = any(not i["empty"] for items in entities.values() for i in items)
+            if kind == "driver" and contact is not None and auto_lead:
                 own = entities.setdefault(("driver", 1), [])
                 entities[("driver", 1)] = _applicant_as_driver(contact, plain.get("applicant", []), own) + own
             order = _DRIVER_ORDER if kind == "driver" else _VEHICLE_ORDER
@@ -361,7 +363,7 @@ def build_field_layout(fields, contact=None) -> dict[str, Any]:
                 items.sort(key=lambda i: next((n for n, p in enumerate(order) if p in i["rest"]), 99))
                 title = _entity_title(kind, number, items)
                 lead_name = f"{contact.first_name} {contact.last_name}".strip() if contact is not None else ""
-                if kind == "driver" and number == 1 and " · " not in title and lead_name:
+                if kind == "driver" and number == 1 and " · " not in title and lead_name and auto_lead:
                     title = f"{title} · {lead_name}"
                 cards.append({"title": title, "fields": items, "filled": sum(1 for i in items if not i["empty"])})
         elif plain.get(spec["id"]):

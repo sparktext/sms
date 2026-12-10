@@ -146,6 +146,20 @@ class IdentityTests(TestCase):
         alone = build_field_layout(fields({"relation_to_applicant": "Self"}), lead)["sections"][0]
         self.assertIn("relation_to_applicant", [f["key"] for f in alone["cards"][0]["fields"]])
 
+    def test_a_home_lead_has_no_driver_1(self):
+        # The account has driver/vehicle fields from its auto leads, so a home lead gets them too, all empty
+        lead = SimpleNamespace(first_name="Shen", last_name="Zhang", phone="", email="", source="x")
+        data = {"lead_type": "Home", "gender": "Male", "credit": "Good", "property_type": "Single Family",
+                "driver_1_first_name": "", "driver_1_gender": "", "field_1st_vehicle_year": ""}
+        sections = {s["id"]: s for s in build_field_layout(fields(data), lead)["sections"]}
+        cards = sections["drivers"]["cards"] if "drivers" in sections else []
+        self.assertEqual([f for c in cards for f in c["fields"] if not f["empty"]], [])   # not the applicant
+        self.assertNotIn("Driver 1 · Shen Zhang", [c["title"] for c in cards])
+        # an auto lead with only a vehicle filled in: the applicant is still Driver 1
+        data.update(lead_type="Auto", field_1st_vehicle_year="2019")
+        sections = {s["id"]: s for s in build_field_layout(fields(data), lead)["sections"]}
+        self.assertEqual(sections["drivers"]["cards"][0]["title"], "Driver 1 · Shen Zhang")
+
     def test_a_driver_named_in_the_lead_data_keeps_that_name(self):
         lead = SimpleNamespace(first_name="Franklin", last_name="Deegotti", phone="", email="", source="x")
         layout = build_field_layout(fields({"driver_1_first_name": "Frank"}), lead)
