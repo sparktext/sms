@@ -145,10 +145,12 @@ def by_day(items) -> list[dict]:
     return [{"key": d, "label": "First send" if d == 0 else f"Day {d}", **summarize(groups[d])} for d in sorted(groups)]
 
 
-SERIES = (  # (key, label, colour): the chart's lines, in the palette's fixed order
+# (key, label, colour): the chart's lines and the tiles' marks. Opted out is red (bad news, like its tile's number);
+# Calls booked is amber, not orange, which red can't be told apart from (checked for colour blindness too).
+SERIES = (
     ("positive", "Replies", "#257de0"),
-    ("booked", "Calls booked", "#f47230"),
-    ("opted_out", "Opted out", "#00b894"),
+    ("booked", "Calls booked", "#f2a600"),
+    ("opted_out", "Opted out", "#ec4647"),
 )
 CHART_DAYS = 30                    # the chart covers the first month after the first send
 SOLD_STAGES = {"Sold", "Won"}      # "Won": the older name, kept on old leads
@@ -393,4 +395,5 @@ def campaign_report(campaign) -> dict | None:
         "people": _people(events, zone, campaign.phone_number_id),
         "chart": _timeline(events, min(first_text.values()), zone, timezone.now().astimezone(zone).date()),
         "chart_days": CHART_DAYS, "breakdown": _breakdown(len(first_text), events),
+        "colors": {key: colour for key, _, colour in SERIES},
     }

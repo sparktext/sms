@@ -130,6 +130,12 @@ class PageTests(AnalyticsBase):
                      "Typical reply time", "Cost / positive"):
             self.assertNotIn(gone, html)
 
+    def test_the_tiles_wear_their_chart_lines_colours(self):
+        html = self.page(self.owner)
+        self.assertEqual(dict((k, c) for k, _, c in an.SERIES)["opted_out"], "#ec4647")   # bad news: red, not green
+        for _, _, colour in an.SERIES:
+            self.assertIn(f'style="background:{colour}"', html)
+
     def test_the_chart_script_loads_after_the_lead_lists(self):
         # It wires up the lists' Close buttons as it loads: before them, Close did nothing
         html = self.page(self.owner)
