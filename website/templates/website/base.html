@@ -67,17 +67,17 @@
 
         <!-- CTA -->
         <div class="hidden md:flex items-center gap-4">
-          <a href="/contact/" class="text-sm font-normal text-gray-600 hover:text-gray-950 transition-colors"
+          <a href="/contact/" class="hidden lg:inline whitespace-nowrap text-sm font-normal text-gray-600 hover:text-gray-950 transition-colors"
             id="nav-cta-contact">Contact us</a>
           {% if request.user.is_authenticated %}
           <a href="{% url 'messaging:dashboard' %}"
-            class="inline-flex items-center gap-1.5 bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium px-4 py-2.5 rounded-lg shadow-xs transition-colors"
+            class="inline-flex whitespace-nowrap items-center gap-1.5 bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium px-4 py-2.5 rounded-lg shadow-xs transition-colors"
             id="nav-cta-dashboard">
             Dashboard &rarr;
           </a>
           {% else %}
           <a href="{% url 'login' %}"
-            class="inline-flex items-center gap-1.5 bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium px-4 py-2.5 rounded-lg shadow-xs transition-colors"
+            class="inline-flex whitespace-nowrap items-center gap-1.5 bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium px-4 py-2.5 rounded-lg shadow-xs transition-colors"
             id="nav-cta-login">
             Get started &rarr;
           </a>
