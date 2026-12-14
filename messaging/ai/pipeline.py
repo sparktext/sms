@@ -159,7 +159,8 @@ def _trigger_handoff(
             slack.notify(conversation.organization, "needs_human",
                          f"⚠️ {slack.lead_name(conversation.contact)} needs a person",
                          [display_reason, conversation.contact.phone,
-                          f"Assigned to {agent.first_name or agent.email}" if agent else "Not assigned yet"],
+                          f"Assigned to {slack.person(agent, agent.first_name or agent.email)}" if agent
+                          else "Not assigned yet"],
                          f"/inbox/{conversation.id}/", "Open the chat")
 
         # Broadcast live handoff banner drop-down and system message to conversation room

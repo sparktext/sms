@@ -138,6 +138,12 @@ class SlackAlertsTests(TeamCallTestCase):
         self.book_tomorrow_10(self.conv("CA", assigned=self.agent2))
         self.assertTrue(any(t == "📅 Call booked: Maria Lopez with Bea" for t in self.titles()))
 
+    def test_a_tagged_agent_is_mentioned_in_their_alerts(self, _):
+        self.agent2.slack_member_id = "U024BE7LH"                     # tagged: Slack pings them
+        self.agent2.save()
+        self.book_tomorrow_10(self.conv("CA", assigned=self.agent2))
+        self.assertTrue(any(t == "📅 Call booked: Maria Lopez with <@U024BE7LH>" for t in self.titles()), self.titles())
+
     def test_a_hand_off_posts(self, _):
         conv = self.conv("CA")
         self.say(conv, "I have a question about my claim", "Let me get someone.", reason="Claim question")
@@ -194,3 +200,93 @@ class CallUnmarkedSettingTests(TestCase):
         off.refresh_from_db()
         self.assertEqual(old.slack_events, ["hot_lead", "call_missed", "call_unmarked"])
         self.assertEqual(off.slack_events, [])                         # turned every alert off: stays off
+
+
+class SlackMemberIdTests(TestCase):
+    """Optional Slack member IDs: alerts @mention the agent (Slack pings them); without one, their name."""
+
+    def setUp(self):
+        self.org = Organization.objects.create(name="Tag Co", slug="tag-co", slack_webhook_url=HOOK)
+        self.owner = User.objects.create_user(email="o@tag.test", password="pw-123456789", organization=self.org,
+                                              role=User.Role.OWNER, first_name="Olive")
+        self.admin = User.objects.create_user(email="ad@tag.test", password="pw-123456789", organization=self.org,
+                                              role=User.Role.ADMIN, first_name="Adam")
+        self.agent = User.objects.create_user(email="a@tag.test", password="pw-123456789", organization=self.org,
+                                              role=User.Role.AGENT, first_name="Xander", last_name="Smith")
+
+    def test_what_counts_as_a_member_id(self):
+        for typed in ("U024BE7LH", "u024be7lh", " @U024BE7LH ", "<@U024BE7LH>"):
+            self.assertEqual(slack.clean_member_id(typed), ("U024BE7LH", ""), typed)
+        self.assertEqual(slack.clean_member_id("W012A3CDE")[0], "W012A3CDE")          # Enterprise Grid
+        self.assertEqual(slack.clean_member_id(""), ("", ""))                          # optional
+        for typed in ("xander", "https://app.slack.com/team/U024BE7LH", "C024BE7LH", "U1"):
+            self.assertTrue(slack.clean_member_id(typed)[1], typed)
+
+    def test_a_tagged_agent_is_mentioned_and_everyone_else_named(self):
+        self.agent.slack_member_id = "U024BE7LH"
+        title = f"📞 {slack.person(self.agent)}: did you call Anna?"
+        payload = slack.build_payload(HOOK, title, [f"With {slack.person(self.agent, 'Xander')}"])
+        self.assertEqual(payload["text"], "📞 <@U024BE7LH>: did you call Anna?")
+        self.assertEqual(payload["blocks"][0]["text"]["text"], "*📞 <@U024BE7LH>: did you call Anna?*\nWith <@U024BE7LH>")
+        workflow = slack.build_payload("https://hooks.slack.com/workflows/T01/A02/123/abcdefABCDEF", title)
+        self.assertEqual(workflow["text"], "📞 Xander Smith: did you call Anna?")    # plain text: the name
+        self.assertEqual(slack.person(self.owner), "Olive")
+        self.assertEqual(slack.person(None, "Nobody"), "Nobody")
+
+    def test_the_owner_tags_the_existing_team_on_the_slack_page(self):
+        self.client.force_login(self.owner)
+        html = self.client.get("/settings/slack/").content.decode()
+        self.assertIn("Tag your team", html)
+        self.assertIn("0 of 3 tagged", html)
+        self.client.post("/settings/slack/", {"action": "save_people", f"slack_member_id_{self.agent.id}": "u024be7lh",
+                                              f"slack_member_id_{self.admin.id}": "not an id",
+                                              f"slack_member_id_{self.owner.id}": ""})
+        self.agent.refresh_from_db()
+        self.admin.refresh_from_db()
+        self.assertEqual((self.agent.slack_member_id, self.admin.slack_member_id), ("U024BE7LH", ""))
+        self.assertIn("1 of 3 tagged", self.client.get("/settings/slack/").content.decode())
+
+    def test_an_admin_cant_change_the_owners_id(self):
+        self.client.force_login(self.admin)
+        self.client.post("/settings/slack/", {"action": "save_people", f"slack_member_id_{self.owner.id}": "U0OWNER01",
+                                              f"slack_member_id_{self.admin.id}": "U0ADMIN01"})
+        self.owner.refresh_from_db()
+        self.admin.refresh_from_db()
+        self.assertEqual((self.owner.slack_member_id, self.admin.slack_member_id), ("", "U0ADMIN01"))
+
+    def test_not_asked_when_the_agency_has_no_slack(self):
+        self.client.force_login(self.agent)
+        self.assertIn('name="slack_member_id"', self.client.get("/accounts/settings/account/").content.decode())
+        self.org.slack_webhook_url = ""
+        self.org.save()
+        self.assertNotIn('name="slack_member_id"', self.client.get("/accounts/settings/account/").content.decode())
+        self.client.force_login(self.owner)
+        self.assertNotIn("Tag your team", self.client.get("/settings/slack/").content.decode())
+
+    def test_an_agent_adds_their_own_in_my_account(self):
+        self.client.force_login(self.agent)
+        self.client.post("/accounts/settings/account/", {"action": "update_profile", "slack_member_id": "<@U024BE7LH>"})
+        self.agent.refresh_from_db()
+        self.assertEqual(self.agent.slack_member_id, "U024BE7LH")
+        self.client.post("/accounts/settings/account/", {"action": "update_profile", "slack_member_id": "nope"})
+        self.agent.refresh_from_db()
+        self.assertEqual(self.agent.slack_member_id, "U024BE7LH")                     # a bad one isn't saved
+        self.client.post("/accounts/settings/account/", {"action": "update_profile", "slack_member_id": ""})
+        self.agent.refresh_from_db()
+        self.assertEqual(self.agent.slack_member_id, "")                              # and it can be removed
+
+    def test_a_new_agent_can_add_it_when_accepting_the_invite(self):
+        from core.models import OrganizationInvite
+        invite = OrganizationInvite.objects.create(organization=self.org, email="new@tag.test", invited_by=self.owner)
+        url = f"/join/{invite.token}/"
+        self.assertIn('name="slack_member_id"', self.client.get(url).content.decode())
+        form = {"first_name": "Nia", "languages": ["en"], "password": "pw-123456789", "confirm_password": "pw-123456789"}
+        resp = self.client.post(url, {**form, "slack_member_id": "nope"})
+        self.assertContains(resp, "isn&#x27;t a Slack member ID")
+        self.assertFalse(User.objects.filter(email="new@tag.test").exists())
+        self.client.post(url, form)                                                   # optional: joins without one
+        self.assertEqual(User.objects.get(email="new@tag.test").slack_member_id, "")
+        invite2 = OrganizationInvite.objects.create(organization=self.org, email="new2@tag.test", invited_by=self.owner)
+        self.client.logout()
+        self.client.post(f"/join/{invite2.token}/", {**form, "slack_member_id": "U0NIA0001"})
+        self.assertEqual(User.objects.get(email="new2@tag.test").slack_member_id, "U0NIA0001")

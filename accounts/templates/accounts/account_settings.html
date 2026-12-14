@@ -30,6 +30,14 @@
       <label>Company</label>
       <input type="text" name="company" value="{{ profile.company }}" placeholder="Acme Corp" class="auth-input">
     </div>
+    {% if slack_connected %}
+    <div class="form-group">
+      <label for="id_slack_member_id">Slack member ID <span style="font-weight:400;color:#9ca3af;">(optional)</span></label>
+      <input type="text" name="slack_member_id" id="id_slack_member_id" value="{{ user.slack_member_id }}" placeholder="e.g. U024BE7LH"
+             autocomplete="off" spellcheck="false" maxlength="30" class="auth-input" style="font-family:ui-monospace,monospace;">
+      <span style="font-size:0.75rem;color:#9ca3af;">Add it and your team's Slack alerts will @mention you, so Slack pings you. In Slack: your profile → ⋮ (More) → Copy member ID.</span>
+    </div>
+    {% endif %}
     <div class="form-group">
       <label>Email</label>
       <input type="email" value="{{ user.email }}" disabled class="auth-input" style="background:#f1f5f9;color:#94a3b8;cursor:not-allowed;">

@@ -207,7 +207,7 @@ def _notify(conversation, users, stage: str, now, variant: str = "") -> None:
     url = f"/inbox/{conversation.id}/"
     if conversation.awaiting_kind == HANDOFF:
         agent = conversation.assigned_to
-        who = (agent.get_full_name() or agent.email) if agent else "Nobody has picked it up"
+        who = slack.person(agent) if agent else "Nobody has picked it up"
         if stage == "reply_escalated":
             slack.notify(conversation.organization, "reply_unanswered",
                          f"🚨 {name} has waited {waited} min for a person since Gemma handed the chat over ({who})",
@@ -218,7 +218,7 @@ def _notify(conversation, users, stage: str, now, variant: str = "") -> None:
                          f"⚠️ {who}: {name} {again}is waiting for a person ({waited} min)", lines, url, "Open the chat")
         return
     agent = takeover_agent(conversation)
-    who = (agent.get_full_name() or agent.email) if agent else "the team"
+    who = slack.person(agent) if agent else "the team"
     if stage == "reply_escalated":
         slack.notify(conversation.organization, "reply_unanswered",
                      f"🚨 {name} has waited {waited} min and nobody has replied ({who} took the chat over)",
@@ -266,7 +266,7 @@ def _send_overnight(overnight: dict, now) -> int:
         by_agent: dict[str, list] = {}
         for c in convs.values():
             agent = c.assigned_to if c.awaiting_kind == HANDOFF else takeover_agent(c)
-            who = (agent.get_full_name() or agent.email) if agent else "Nobody has picked up yet"
+            who = slack.person(agent) if agent else "Nobody has picked up yet"
             by_agent.setdefault(who, []).append(slack.lead_name(c.contact))
         lines = [f"{who}: {', '.join(names[:10])}" + (f" and {len(names) - 10} more" if len(names) > 10 else "")
                  for who, names in sorted(by_agent.items(), key=lambda kv: kv[0].startswith("Nobody"))]

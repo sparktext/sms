@@ -238,6 +238,8 @@ class User(AbstractUser):
     marketing_opt_in = models.BooleanField(default=False)
     # Languages this team member speaks (codes from core.languages), asked when the account is created
     languages = models.JSONField(default=list, blank=True)
+    # Optional: their Slack member ID (e.g. U024BE7LH), so Slack alerts @mention them instead of writing their name
+    slack_member_id = models.CharField(max_length=24, blank=True, default="")
 
     USERNAME_FIELD = "email"
     REQUIRED_FIELDS = []

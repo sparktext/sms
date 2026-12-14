@@ -53,6 +53,15 @@
     </div>
   </fieldset>
 
+  {% if slack_connected %}
+  <div class="field">
+    <label for="slack_member_id">Slack member ID <span style="font-weight:400;color:#64748b;">(optional)</span></label>
+    <input type="text" id="slack_member_id" name="slack_member_id" value="{{ slack_member_id|default:'' }}" autocomplete="off"
+           spellcheck="false" maxlength="30" placeholder="e.g. U024BE7LH" style="font-family:ui-monospace,monospace;">
+    <p style="font-size:12px;color:#64748b;margin:6px 0 0;">{{ invite.organization.name }} gets alerts in Slack. Add your member ID and they'll @mention you, so Slack pings you. In Slack: your profile → ⋮ (More) → Copy member ID. You can add it later under My account.</p>
+  </div>
+  {% endif %}
+
   {% if rejoin_with_password %}
   <div class="alert" role="status" style="background:#eff6ff;border-color:#bfdbfe;color:#1e3a8a;">
     Welcome back! <strong>{{ invite.email }}</strong> already has a SparkText account. Enter its password to rejoin.

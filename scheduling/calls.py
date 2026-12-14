@@ -641,7 +641,7 @@ def notify_call(event, stage: str, now=None) -> None:
         from core import slack
         slack.notify(event.organization, "call_booked",
                      f"📅 Call {'moved' if stage == 'moved' else 'booked'}: "
-                     f"{contact_name(event.contact) if event.contact_id else event.title} with {caller_name(event)}",
+                     f"{contact_name(event.contact) if event.contact_id else event.title} with {slack_caller(event)}",
                      _slack_call_lines(event), event_url(event))
     try:
         from messaging.ws_broadcast import broadcast_user_event
@@ -677,6 +677,12 @@ def caller_name(event) -> str:
     if event.user_id is None:
         return "the team (not claimed yet)"
     return event.user.first_name or event.user.email
+
+
+def slack_caller(event) -> str:
+    """caller_name for a Slack message: an @mention when the agent's Slack member ID is saved."""
+    from core import slack
+    return slack.person(event.user, caller_name(event)) if event.user_id else caller_name(event)
 
 
 def booking_summary(event, lead_tz: str) -> str:
@@ -1042,8 +1048,7 @@ def remind_unmarked_calls(now=None) -> int:
         notify_call(event, "unmarked", now)
         from core import slack
         late = max(1, round((now - event.start_at).total_seconds() / 60))
-        agent = event.user.get_full_name() or event.user.email
-        slack.notify(event.organization, "call_unmarked", f"📞 {agent}: did you call {contact_name(event.contact)}?",
+        slack.notify(event.organization, "call_unmarked", f"📞 {slack.person(event.user)}: did you call {contact_name(event.contact)}?",
                      [*_slack_call_lines(event), f"Due {late} min ago · not marked as called yet"],
                      event_url(event), "Open the chat")
         told += 1
@@ -1134,7 +1139,7 @@ def escalate_missed_calls(now=None) -> int:
                                                "and admins were alerted.")
         slack.notify(event.organization, "call_missed",
                      f"⚠️ Booked call not made: {contact_name(event.contact)}",
-                     [*_slack_call_lines(event), f"With {caller_name(event)} · nobody marked it as called"],
+                     [*_slack_call_lines(event), f"With {slack_caller(event)} · nobody marked it as called"],
                      event_url(event), "Open the chat")
         told += 1
     return told
@@ -1178,7 +1183,7 @@ def _escalate(event, now) -> bool:
         post_chat_note(event.conversation, f"🔥 Nobody has reached this hot lead {why}. Owners and admins were alerted.")
     slack.notify(event.organization, "hot_lead_waiting", f"🔥 Still waiting: nobody has reached {who} {why}",
                  [event.contact.phone if event.contact_id else "",
-                  f"Waiting for {caller_name(event)}" if event.user_id else "Nobody has taken it yet"],
+                  f"Waiting for {slack_caller(event)}" if event.user_id else "Nobody has taken it yet"],
                  event_url(event), "Open the chat")
     refresh_urgent(event.organization)
     return True
