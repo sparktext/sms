@@ -69,10 +69,11 @@ def validate_reply_content(
     data: dict[str, Any],
     config: AIAssistantConfig,
     campaign: Any | None = None,
+    our_phone: str = "",
 ) -> tuple[bool, str | None]:
     """
     Validates the generated reply string against negative rules, safety topics, length,
-    and unknown URLs/phone numbers.
+    and unknown URLs/phone numbers (`our_phone`: the number we give leads who want to call, will_call.our_number).
     Returns (is_valid, failure_reason).
     """
     reply = data.get("reply", "").strip()
@@ -132,6 +133,8 @@ def validate_reply_content(
     for phone in found_phones:
         phone_digits = "".join(filter(str.isdigit, phone))
         knowledge_digits = "".join(filter(str.isdigit, knowledge_text))
+        if our_phone and phone_digits[-10:] == "".join(filter(str.isdigit, our_phone))[-10:]:
+            continue
         if phone_digits and phone_digits not in knowledge_digits:
             return False, f"Reply contains phone number not found in approved business knowledge: '{phone}'."
 

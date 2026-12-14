@@ -359,6 +359,15 @@ def _handle_inbound_sms(
     except Exception as exc:
         logger.exception("Couldn't start ringing for hot lead message %s: %s", message_sid, exc)
 
+    # "We'll call you" / "what's your number?": tell their agent who's about to call (messaging/will_call.py)
+    try:
+        if (classify_keyword(body) not in ("STOP", "START", "HELP") and not reaction
+                and contact.sms_status != Contact.SMSStatus.OPTED_OUT):
+            from .will_call import on_lead_text
+            on_lead_text(conversation, message)
+    except Exception as exc:
+        logger.exception("Couldn't send the will-call alert for message %s: %s", message_sid, exc)
+
     # Queue or debounce AI job if AI Assistant is configured and applicable
     try:
         config = getattr(org, "ai_config", None) or AIAssistantConfig.objects.filter(organization=org).first()
