@@ -4,6 +4,7 @@ from django.core.exceptions import ValidationError
 from django.db import models
 from django.db.models.signals import m2m_changed
 from django.dispatch import receiver
+from django.utils import timezone
 from django.utils.translation import gettext_lazy as _
 
 RESERVED_FIELD_NAMES = frozenset([
@@ -120,6 +121,11 @@ class Contact(models.Model):
     )
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
+    # When the lead's stage (custom_fields["stage"]) last changed, and who changed it (empty: the AI or an import).
+    # Kept up to date by save(); a person's change goes through contacts.stages.set_stage.
+    stage_changed_at = models.DateTimeField(null=True, blank=True)
+    stage_changed_by = models.ForeignKey("core.User", null=True, blank=True, on_delete=models.SET_NULL,
+                                         related_name="+")
 
     class Meta:
         constraints = [
@@ -153,11 +159,26 @@ class Contact(models.Model):
     def vendor(self, value):
         self.source = value
 
+    @property
+    def stage(self) -> str:
+        return str((self.custom_fields or {}).get("stage") or "") if isinstance(self.custom_fields, dict) else ""
+
     def save(self, *args, **kwargs):
+        old_stage = ""
         if self.pk:
-            orig = Contact.objects.filter(pk=self.pk).values("organization_id").first()
+            from django.db.models.fields.json import KT
+            orig = (Contact.objects.filter(pk=self.pk).annotate(old_stage=KT("custom_fields__stage"))
+                    .values("organization_id", "old_stage").first())
             if orig and orig["organization_id"] != self.organization_id:
                 raise ValidationError({"organization": _("Organization cannot be changed after creation.")})
+            old_stage = (orig or {}).get("old_stage") or ""
+        if self.stage != old_stage:
+            # The stage changed (any way: a person, the AI, an import): note when, and by whom (set_stage says)
+            self.stage_changed_at = timezone.now()
+            self.stage_changed_by = getattr(self, "_stage_by", None)
+            if kwargs.get("update_fields") is not None:
+                kwargs["update_fields"] = {*kwargs["update_fields"], "stage_changed_at", "stage_changed_by"}
+        self._stage_by = None
 
         from .utils import normalize_phone
         if self.phone:
@@ -272,3 +293,28 @@ def validate_contact_list_organization_m2m(sender, instance, action, pk_set, **k
             ).exists()
             if mismatched:
                 raise ValidationError(_("All contacts in a list must belong to the list's organization."))
+
+
+class LeadReminder(models.Model):
+    """A follow-up reminder sent about a lead (contacts/reminders.py): a quote with no reply, a policy renewing soon.
+    Also how often each was sent, and the bell shows the recent ones after a page reload."""
+
+    class Kind(models.TextChoices):
+        QUOTE = "quote", _("Quote sent, no reply")
+        RENEWAL = "renewal", _("Policy renews soon")
+
+    organization = models.ForeignKey("core.Organization", on_delete=models.CASCADE, related_name="+")
+    contact = models.ForeignKey(Contact, on_delete=models.CASCADE, related_name="reminders")
+    kind = models.CharField(max_length=10, choices=Kind.choices)
+    # Who it went to: the lead's agent; empty = the owner and admins (nobody else has the lead)
+    user = models.ForeignKey("core.User", null=True, blank=True, on_delete=models.CASCADE, related_name="+")
+    due_for = models.DateField(null=True, blank=True, help_text=_("Renewal: the renewal date it was about"))
+    note = models.CharField(max_length=60, blank=True, default="")      # "3 days", "Jan 16"
+    sent_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        indexes = [models.Index(fields=["contact", "kind", "-sent_at"]),
+                   models.Index(fields=["organization", "-sent_at"])]
+
+    def __str__(self):
+        return f"{self.get_kind_display()}: contact {self.contact_id} ({self.sent_at:%Y-%m-%d})"

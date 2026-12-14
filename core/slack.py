@@ -32,6 +32,8 @@ EVENTS = [
                       "Gemma handed over that nobody has answered (5, 15, 30 min, and when they text again)", True),
     ("reply_unanswered", "🚨 A lead has gone unanswered too long: 11 min after their reply, or 60 min after Gemma "
                          "handed the chat over (owner & admins)", True),
+    ("quote_followup", "📄 A lead hasn't replied 2 days after their quote (the agent is told up to 3 times)", True),
+    ("renewal_soon", "📅 A lead's current policy renews in 30 days (once per renewal)", True),
     ("call_booked", "📅 A call was booked with a specific agent", False),
     ("opt_out", "🚫 A lead opted out of texts", False),
 ]

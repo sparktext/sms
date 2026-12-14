@@ -567,11 +567,8 @@ def call_outcome(request, event_id):
         if not ok:
             return _error(why, status=409)
     if event.contact_id:
-        contact = event.contact
-        fields = contact.custom_fields if isinstance(contact.custom_fields, dict) else {}
-        fields["stage"] = stage
-        contact.custom_fields = fields
-        contact.save(update_fields=["custom_fields"])
+        from contacts.stages import set_stage
+        set_stage(event.contact, stage, by=request.user)
     who = request.user.get_full_name() or request.user.email
     when = timezone.localtime(timezone.now(), ZoneInfo(org_timezone(org))).strftime("%b %d, %I:%M %p")
     line = f"Called: {stage} ({who}, {when})"

@@ -4,6 +4,7 @@ import time
 from django.core.management.base import BaseCommand
 from django.db import connections
 
+from contacts.reminders import check_lead_reminders
 from messaging.reply_watch import send_due_reply_reminders
 from scheduling.reminders import send_due_reminders
 
@@ -20,7 +21,8 @@ class Command(BaseCommand):
     def _send_all(self) -> int:
         """Call reminders and reply reminders, each on its own: a failure in one must not hold up the other."""
         count = 0
-        for label, check in (("Call", send_due_reminders), ("Reply", send_due_reply_reminders)):
+        for label, check in (("Call", send_due_reminders), ("Reply", send_due_reply_reminders),
+                             ("Follow-up", check_lead_reminders)):
             try:
                 count += check()
             except Exception as exc:

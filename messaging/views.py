@@ -1913,11 +1913,8 @@ def update_contact_stage(request, contact_id):
     contact = get_object_or_404(Contact, id=contact_id, organization=org)
     new_stage = request.POST.get("stage", "").strip()
 
-    if not isinstance(contact.custom_fields, dict):
-        contact.custom_fields = {}
-
-    contact.custom_fields["stage"] = new_stage
-    contact.save(update_fields=["custom_fields"])
+    from contacts.stages import set_stage
+    set_stage(contact, new_stage, by=request.user)
 
     return JsonResponse({
         "status": "success",

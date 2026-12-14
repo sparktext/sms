@@ -935,6 +935,7 @@ def edit_contact(request, contact_id):
 
     contact = get_object_or_404(Contact, id=contact_id, organization=org)
     contact_custom_fields_before = dict(contact.custom_fields or {}) if isinstance(contact.custom_fields, dict) else {}
+    stage_before = (contact.stage, contact.stage_changed_at, contact.stage_changed_by_id)
 
     phone = request.POST.get("phone", contact.phone).strip()
     first_name = request.POST.get("first_name", "").strip()
@@ -989,6 +990,13 @@ def edit_contact(request, contact_id):
             if n_changed:
                 updated.custom_fields = new_fields
                 updated.save(update_fields=["custom_fields"])
+        # Saving the form takes the stage off and puts it back: that isn't a stage change (the "Quote Sent" clock and
+        # who set it stay). A stage the form really changed counts as this person's.
+        if updated.stage == stage_before[0]:
+            Contact.objects.filter(pk=updated.pk).update(stage_changed_at=stage_before[1],
+                                                         stage_changed_by_id=stage_before[2])
+        elif updated.stage_changed_by_id is None:
+            Contact.objects.filter(pk=updated.pk).update(stage_changed_by=request.user)
 
         # Update lists if provided in POST
         list_ids = request.POST.getlist("lists")
