@@ -27,7 +27,7 @@ constantly==23.10.4
 cryptography==50.0.2
 daphne==4.2.3
 distro==1.9.0
-Django==6.1.2
+Django==6.1.4
 django-allauth==65.22.1
 django-anymail==15.2
 django-axes==9.0.0
