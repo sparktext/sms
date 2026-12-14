@@ -37,7 +37,8 @@ class ReminderBase(TestCase):
         self.pushed, self.slacked = [], []
         self.patches = [
             patch("messaging.ws_broadcast.broadcast_user_event", side_effect=lambda uid, p: self.pushed.append((uid, p))),
-            patch.object(slack, "notify", side_effect=lambda org, key, title, *a, **k: self.slacked.append((key, title))),
+            patch.object(slack, "notify", side_effect=lambda org, key, title, *a, **k: self.slacked.append(
+                (key, title, list(a[0] if a else k.get("lines", ()))))),
         ]
         for p in self.patches:
             p.start()
@@ -386,5 +387,8 @@ class HandoffRemindersTests(ReminderBase):
         self.assertEqual((self.pushed[0][0], item["stage"], item["title"]),
                          (self.agent.id, "overnight", "🌅 2 leads waited for you overnight"))
         self.assertEqual(item["body"], "Christopher Lewis, Maria")
+        [(key, title, lines)] = self.slacked                                    # one Slack message, by agent
+        self.assertEqual((key, title, lines), ("reply_waiting", "🌅 2 leads waited overnight for a person",
+                                               ["Xander: Christopher Lewis, Maria"]))
         self.assertEqual(self.tick(datetime(2026, 12, 9, 9, 4, tzinfo=la)), 0)
         self.assertEqual(self.tick(datetime(2026, 12, 9, 9, 5, tzinfo=la)), 2)  # then each, counted from 9:00

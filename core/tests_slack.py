@@ -178,3 +178,19 @@ class OtherWorkspacesTests(TestCase):
         with patch("core.slack._post") as sent:
             slack.notify(org, "hot_lead", "x")
         sent.assert_not_called()
+
+
+
+class CallUnmarkedSettingTests(TestCase):
+    def test_new_and_existing_accounts_get_did_you_make_this_call(self):
+        import importlib
+
+        from django.apps import apps
+        self.assertIn("call_unmarked", Organization.objects.create(name="New", slug="new-slack-ev").slack_events)
+        old = Organization.objects.create(name="Old", slug="old-slack-ev", slack_events=["hot_lead", "call_missed"])
+        off = Organization.objects.create(name="Off", slug="off-slack-ev", slack_events=[])
+        importlib.import_module("core.migrations.0020_slack_call_unmarked").add_call_unmarked(apps, None)
+        old.refresh_from_db()
+        off.refresh_from_db()
+        self.assertEqual(old.slack_events, ["hot_lead", "call_missed", "call_unmarked"])
+        self.assertEqual(off.slack_events, [])                         # turned every alert off: stays off

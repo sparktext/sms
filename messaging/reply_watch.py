@@ -262,9 +262,16 @@ def _send_overnight(overnight: dict, now) -> int:
         for c in convs:
             by_org.setdefault(c.organization_id, (c.organization, {}))[1][c.id] = c
     for org, convs in by_org.values():
-        names = [slack.lead_name(c.contact) for c in convs.values()]
-        slack.notify(org, "reply_waiting", f"🌅 {len(names)} lead{'' if len(names) == 1 else 's'} waited overnight "
-                                           "for a person", [", ".join(names[:10])], "/inbox/", "Open the inbox")
+        # One line per agent ("Xander Smith: Anna Gil, Bo Lee"), and the chats nobody has picked up yet
+        by_agent: dict[str, list] = {}
+        for c in convs.values():
+            agent = c.assigned_to if c.awaiting_kind == HANDOFF else takeover_agent(c)
+            who = (agent.get_full_name() or agent.email) if agent else "Nobody has picked up yet"
+            by_agent.setdefault(who, []).append(slack.lead_name(c.contact))
+        lines = [f"{who}: {', '.join(names[:10])}" + (f" and {len(names) - 10} more" if len(names) > 10 else "")
+                 for who, names in sorted(by_agent.items(), key=lambda kv: kv[0].startswith("Nobody"))]
+        slack.notify(org, "reply_waiting", f"🌅 {len(convs)} lead{'' if len(convs) == 1 else 's'} waited overnight "
+                                           "for a person", lines, "/inbox/", "Open the inbox")
     return sent
 
 

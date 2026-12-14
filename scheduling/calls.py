@@ -1040,6 +1040,12 @@ def remind_unmarked_calls(now=None) -> int:
                 unmarked_reminded_at=now):
             continue                                   # another worker got it first
         notify_call(event, "unmarked", now)
+        from core import slack
+        late = max(1, round((now - event.start_at).total_seconds() / 60))
+        agent = event.user.get_full_name() or event.user.email
+        slack.notify(event.organization, "call_unmarked", f"📞 {agent}: did you call {contact_name(event.contact)}?",
+                     [*_slack_call_lines(event), f"Due {late} min ago · not marked as called yet"],
+                     event_url(event), "Open the chat")
         told += 1
     return told
 

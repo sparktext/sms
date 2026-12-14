@@ -22,6 +22,8 @@ EVENTS = [
     ("hot_lead", "🔥 A lead wants a call right now", True),
     ("hot_lead_waiting", "🔥 Nobody called a hot lead within 10 minutes", True),
     ("call_missed", "⚠️ Nobody marked a booked call as called 10 minutes after its time", True),
+    ("call_unmarked", "📞 An agent hasn't marked their booked call as called 5 minutes after its time (once per call)",
+     True),
     ("team_call", "📅 A new call is waiting to be claimed on the team calendar", True),
     ("needs_human", "⚠️ Gemma handed a chat to a person (not calls: those have their own alerts)", True),
     ("reply_waiting", "💬 A lead is waiting for a person: the agent who took the chat over (5, 7, 9 min), or a chat "

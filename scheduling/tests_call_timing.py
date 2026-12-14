@@ -268,7 +268,12 @@ class AgentCallRemindersTests(ClockTestCase):
         self.booked(minutes_ago=4)
         self.assertEqual(calls.remind_unmarked_calls(), 0)              # not yet
         conv, event = self.booked(minutes_ago=6)
-        send_due_reminders()                                             # the worker's loop runs it
+        from core import slack
+        with patch.object(slack, "notify") as slacked:
+            send_due_reminders()                                         # the worker's loop runs it
+        [unmarked] = [c for c in slacked.call_args_list if c.args[1] == "call_unmarked"]
+        agent = self.agent.get_full_name() or self.agent.email
+        self.assertEqual(unmarked.args[2], f"📞 {agent}: did you call {calls.contact_name(conv.contact)}?")
         [(uid, alert)] = self.alerts("unmarked")
         self.assertEqual((uid, alert["event_id"], alert["title"]), (self.agent.id, event.id,
                                                                      "📞 Did you make this call?"))
