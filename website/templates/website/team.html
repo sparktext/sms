@@ -1,0 +1,75 @@
+{% extends "website/base.html" %}
+{% load static %}
+
+{% block title %}Our Team — SparkText{% endblock %}
+{% block meta_description %}Meet the people building SparkText: co-founder and Chief Product Officer Ranjit Nirmale, and co-founder Rizwan Shaikh.{% endblock %}
+
+{% block nav_team %}nav-active{% endblock %}
+
+{% block extra_head %}
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,700&family=DM+Sans:opsz,wght@9..40,400;9..40,500;9..40,600;9..40,700&display=swap" rel="stylesheet">
+<style>
+  .team-page { font-family: "DM Sans", Inter, sans-serif; color: #141a3c; }
+  .team-display { font-family: "Bricolage Grotesque", "DM Sans", Inter, sans-serif; }
+</style>
+{% endblock %}
+
+{% block content %}
+<div class="team-page">
+
+<!-- ═══════════════════════════ HERO ═══════════════════════════ -->
+<section class="bg-white subtle-dots text-center px-5 sm:px-6 py-16 sm:py-20 lg:py-28 min-[112.5rem]:py-36" aria-label="Team hero">
+  <span class="fade-in inline-flex items-center px-3.5 py-1.5 rounded-full border border-[#d8deee] bg-[#f4f6fb] text-xs sm:text-sm font-medium text-[#4a5178] mb-5 sm:mb-7">
+    Our team
+  </span>
+  <h1 class="team-display fade-in-2 text-[34px] min-[25rem]:text-[40px] sm:text-5xl lg:text-[64px] min-[112.5rem]:text-[80px] leading-[1.1] font-bold tracking-[-0.018em]">
+    The people behind <span class="text-[#2f3bd4]">SparkText</span>
+  </h1>
+</section>
+
+
+<!-- ═══════════════════════════ PEOPLE ═══════════════════════════ -->
+<section class="bg-[#f4f6fb] border-t border-[#e6eaf5] py-12 sm:py-16 lg:py-20 min-[112.5rem]:py-28" aria-label="Team members">
+  <div class="max-w-[1112px] min-[112.5rem]:max-w-[1400px] mx-auto px-5 sm:px-6 space-y-16 sm:space-y-20 lg:space-y-28">
+
+    <article id="team-ranjit-nirmale" class="flex flex-col min-[30rem]:flex-row gap-7 sm:gap-8 md:gap-12 lg:gap-16 min-[112.5rem]:gap-20">
+      <div class="w-full min-[30rem]:w-40 sm:w-48 md:w-64 lg:w-[329px] min-[112.5rem]:w-[420px] shrink-0">
+        <img src="{% static 'img/team/ranjit-nirmale.jpg' %}" alt="Ranjit Nirmale" width="329" height="428"
+          class="w-full h-auto rounded-[20px] shadow-[0_18px_44px_rgba(47,59,212,0.16)]">
+        <p class="hidden min-[30rem]:block mt-5 lg:mt-6 text-lg lg:text-[22px] min-[112.5rem]:text-[26px] leading-tight font-bold">Ranjit Nirmale</p>
+        <p class="hidden min-[30rem]:block mt-2 text-sm lg:text-base min-[112.5rem]:text-lg">Co-founder and Chief Product Officer, SparkText</p>
+        <p class="mt-4 min-[30rem]:mt-1 text-sm lg:text-[15px] min-[112.5rem]:text-[17px] text-[#5b6284]">San Jose, California</p>
+      </div>
+      <div class="min-w-0 max-w-[640px] min-[112.5rem]:max-w-[820px]">
+        <p class="text-xs sm:text-sm min-[112.5rem]:text-base font-semibold uppercase tracking-[0.1em] text-[#2f3bd4]">Co-founder &amp; CPO &middot; SparkText</p>
+        <h2 class="team-display mt-3 mb-5 lg:mt-4 lg:mb-8 text-[34px] min-[25rem]:text-[40px] md:text-5xl lg:text-[60px] min-[112.5rem]:text-[72px] leading-[1.1] font-bold tracking-[-0.018em]">Ranjit Nirmale</h2>
+        <div class="space-y-4 lg:space-y-[18px] text-base md:text-[17px] lg:text-lg min-[112.5rem]:text-[21px] leading-[1.7] text-[#2b3257]">
+          <p>Ranjit joins SparkText as Co-founder and Chief Product Officer, after working with the founding team in the background for the past year. The build has just kicked off, and he is building it with the engineering team.</p>
+          <p>He has spent 25 years in product design and UX, starting in enterprise software at SAP, CA Technologies, and Dell EMC, then building design organizations and products at Visa, PayPal, and Meta. Most of that work has addressed the same problem SparkText faces: taking something complex and fragmented, and making it simple enough that people can actually use it, and trust it.</p>
+        </div>
+      </div>
+    </article>
+
+    <article id="team-rizwan-shaikh" class="flex flex-col min-[30rem]:flex-row gap-7 sm:gap-8 md:gap-12 lg:gap-16 min-[112.5rem]:gap-20">
+      <div class="w-full min-[30rem]:w-40 sm:w-48 md:w-64 lg:w-[329px] min-[112.5rem]:w-[420px] shrink-0">
+        <img src="{% static 'img/team/rizwan-shaikh.jpg' %}" alt="Rizwan Shaikh" width="329" height="428"
+          class="w-full h-auto rounded-[20px] shadow-[0_18px_44px_rgba(47,59,212,0.16)]">
+        <p class="hidden min-[30rem]:block mt-5 lg:mt-6 text-lg lg:text-[22px] min-[112.5rem]:text-[26px] leading-tight font-bold">Rizwan Shaikh</p>
+        <p class="hidden min-[30rem]:block mt-2 text-sm lg:text-base min-[112.5rem]:text-lg">Co-founder, SparkText</p>
+        <p class="mt-4 min-[30rem]:mt-1 text-sm lg:text-[15px] min-[112.5rem]:text-[17px] text-[#5b6284]">San Francisco Bay Area</p>
+      </div>
+      <div class="min-w-0 max-w-[640px] min-[112.5rem]:max-w-[820px]">
+        <p class="text-xs sm:text-sm min-[112.5rem]:text-base font-semibold uppercase tracking-[0.1em] text-[#2f3bd4]">Co-founder &middot; SparkText</p>
+        <h2 class="team-display mt-3 mb-5 lg:mt-4 lg:mb-8 text-[34px] min-[25rem]:text-[40px] md:text-5xl lg:text-[60px] min-[112.5rem]:text-[72px] leading-[1.1] font-bold tracking-[-0.018em]">Rizwan Shaikh</h2>
+        <div class="space-y-4 lg:space-y-[18px] text-base md:text-[17px] lg:text-lg min-[112.5rem]:text-[21px] leading-[1.7] text-[#2b3257]">
+          <p>Rizwan Shaikh is a co-founder of SparkText and an insurance agency owner focused on customer growth and acquisition. Since June 2024, he has been President of Pacific Haven Insurance Solutions, leading the agency&rsquo;s growth and the work of acquiring new customers.</p>
+          <p>Previously, he worked as a Continuous Improvement Engineer at FreshRealm and Blue Apron, focused on process and operations optimization. A Lean Six Sigma Black Belt, he earned a Master&rsquo;s degree in Industrial Technology from CSU Fresno and a BE in Mechanical Engineering from the University of Mumbai. His background connects customer growth with the operational discipline behind it.</p>
+        </div>
+      </div>
+    </article>
+
+  </div>
+</section>
+
+</div>
+{% endblock %}

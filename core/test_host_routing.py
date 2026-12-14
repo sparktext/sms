@@ -15,7 +15,7 @@ class HostRoutingTests(TestCase):
     # --- sparktext.si: landing pages only ---
 
     def test_marketing_host_serves_landing_pages(self):
-        for path in ("/", "/about/", "/pricing/", "/contact/", "/terms/", "/privacy/"):
+        for path in ("/", "/about/", "/team/", "/pricing/", "/contact/", "/terms/", "/privacy/"):
             with self.subTest(path=path):
                 self.assertEqual(self.client.get(path, HTTP_HOST=MARKETING).status_code, 200)
 

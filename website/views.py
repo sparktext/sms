@@ -17,6 +17,10 @@ def about(request):
     return render(request, 'website/about.html')
 
 
+def team(request):
+    return render(request, 'website/team.html')
+
+
 def pricing(request):
     return render(request, 'website/pricing.html')
 
