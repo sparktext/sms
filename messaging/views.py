@@ -19,6 +19,7 @@ from contacts.models import Contact
 from core.models import User
 from core.permissions import is_manager, manager_required
 
+from . import reactions
 from .models import Conversation, Message, PhoneNumber
 from .services import can_send_manual, send_message
 from .utils import format_chat_timestamp, get_org_status_counts
@@ -78,13 +79,14 @@ def get_recent_thread_slice(conversation, limit=INITIAL_CHAT_LIMIT):
     if not conversation:
         return [], False, None
     rows = list(
-        conversation.messages.select_related("sent_by")
+        conversation.messages.select_related("sent_by", "reaction_to")
         .order_by("-created_at", "-id")[: limit + 1]
     )
     has_older = len(rows) > limit
     if has_older:
         rows = rows[:limit]
     rows.reverse()
+    reactions.attach_badges(rows)
     oldest_id = rows[0].id if rows else None
     return rows, has_older, oldest_id
 
@@ -105,6 +107,8 @@ def serialize_chat_message(m):
         "date_iso": m.created_at.isoformat(),
         "date_key": local_dt.strftime("%Y-%m-%d"),
         "date_label": local_dt.strftime("%b %d, %Y"),
+        "reaction_badge": getattr(m, "reaction_badge", ""),
+        **reactions.payload(m),
     }
 
 
@@ -860,11 +864,12 @@ def poll_messages(request, conversation_id):
         else:
             older_qs = conversation.messages.none()
 
-        rows = list(older_qs.select_related("sent_by").order_by("-created_at", "-id")[: limit + 1])
+        rows = list(older_qs.select_related("sent_by", "reaction_to").order_by("-created_at", "-id")[: limit + 1])
         has_more = len(rows) > limit
         if has_more:
             rows = rows[:limit]
         rows.reverse()
+        reactions.attach_badges(rows)
 
         oldest_id = rows[0].id if rows else None
         return JsonResponse(
@@ -881,11 +886,11 @@ def poll_messages(request, conversation_id):
     except ValueError:
         after_id = 0
 
-    new_messages = (
+    new_messages = reactions.attach_badges(list(
         conversation.messages.filter(id__gt=after_id)
-        .select_related("sent_by")
+        .select_related("sent_by", "reaction_to")
         .order_by("created_at", "id")
-    )
+    ))
 
     return JsonResponse({"messages": [serialize_chat_message(m) for m in new_messages]})
 

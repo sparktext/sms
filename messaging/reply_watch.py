@@ -340,7 +340,9 @@ def _handoff_step(conv, now) -> int:
 
     from .models import Conversation
     since, last, n = conv.awaiting_reply_since, conv.reply_last_reminder_at, conv.reply_reminders_sent
-    if conv.last_inbound_at and conv.last_inbound_at > max(since, last or since):
+    if (conv.last_inbound_at and conv.last_inbound_at > max(since, last or since)
+            and conv.messages.filter(direction="inbound", reaction="",              # a real text, not a 👍
+                                     created_at__gt=max(since, last or since)).exists()):
         Conversation.objects.filter(pk=conv.pk).update(reply_last_reminder_at=now)
         conv.reply_last_reminder_at = now
         _notify(conv, recipients(conv), "reply_waiting", now, variant="again")

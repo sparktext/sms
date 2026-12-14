@@ -240,6 +240,10 @@ class Message(models.Model):
         related_name="sent_messages",
     )
     body = models.TextField(max_length=1600)
+    # An iPhone emoji reaction that came in as a text (Liked “…”): the emoji ("-👍" when they took it back) and the
+    # message it's on (messaging/reactions.py). Empty for an ordinary text.
+    reaction = models.CharField(max_length=16, blank=True, default="", db_default="")
+    reaction_to = models.ForeignKey("self", null=True, blank=True, on_delete=models.SET_NULL, related_name="reactions")
     status = models.CharField(
         max_length=20,
         choices=Status.choices,
