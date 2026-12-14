@@ -7,6 +7,8 @@ an incoming-webhook URL saved in Settings > Slack (owners/admins only).
 - Posting happens in the background with a short timeout: a slow or broken Slack never delays texts or replies.
 - The webhook URL is a secret: pages only ever show its last few characters.
 - Under tests nothing is ever sent (tests replace _post).
+- Agents are @mentioned (Slack pings them) when their Slack member ID is saved (optional: Settings → Slack, My
+  account, or when they accept the invite); otherwise their name is written as plain text.
 """
 import logging
 import re
@@ -22,16 +24,26 @@ EVENTS = [
     ("hot_lead", "🔥 A lead wants a call right now", True),
     ("hot_lead_waiting", "🔥 Nobody called a hot lead within 10 minutes", True),
     ("call_missed", "⚠️ Nobody marked a booked call as called 10 minutes after its time", True),
+    ("call_unmarked", "📞 An agent hasn't marked their booked call as called 5 minutes after its time (once per call)",
+     True),
     ("team_call", "📅 A new call is waiting to be claimed on the team calendar", True),
     ("needs_human", "⚠️ Gemma handed a chat to a person (not calls: those have their own alerts)", True),
-    ("reply_waiting", "💬 A lead is waiting for a reply from the agent who took the chat over (5, 7, 9 min)", True),
-    ("reply_unanswered", "🚨 A lead's reply has gone unanswered for 11 minutes (owner & admins)", True),
+    ("reply_waiting", "💬 A lead is waiting for a person: the agent who took the chat over (5, 7, 9 min), or a chat "
+                      "Gemma handed over that nobody has answered (5, 15, 30 min, and when they text again)", True),
+    ("reply_unanswered", "🚨 A lead has gone unanswered too long: 11 min after their reply, or 60 min after Gemma "
+                         "handed the chat over (owner & admins)", True),
+    ("quote_followup", "📄 A lead hasn't replied 2 days after their quote (the agent is told up to 3 times)", True),
+    ("renewal_soon", "📅 A lead's current policy renews in 30 days (once per renewal)", True),
     ("call_booked", "📅 A call was booked with a specific agent", False),
     ("opt_out", "🚫 A lead opted out of texts", False),
 ]
 EVENT_KEYS = [key for key, _, _ in EVENTS]
 WEBHOOK_RE = re.compile(r"^https://hooks\.slack\.com/(services|workflows|triggers)/[A-Za-z0-9_\-/]{10,400}$")
 TIMEOUT_SECONDS = 5
+# A Slack member ID: U… (or W… on Enterprise Grid), e.g. U024BE7LH. Slack → the person's profile → ⋮ → Copy member ID
+MEMBER_ID_RE = re.compile(r"^[UW][A-Z0-9]{6,20}$")
+# person() puts this marker in a message; build_payload turns it into an @mention, or the name for plain-text webhooks
+_PERSON_RE = re.compile("\ue000([A-Z0-9]+)\ue001(.*?)\ue002")
 
 
 def valid_webhook(url: str) -> bool:
@@ -58,6 +70,33 @@ def wants(org, key: str) -> bool:
     return bool(org is not None and getattr(org, "slack_webhook_url", "") and key in chosen_events(org))
 
 
+def clean_member_id(value: str) -> tuple[str, str]:
+    """What someone typed as a Slack member ID -> (id, error). Empty is fine (it's optional). Takes "U024BE7LH",
+    "@U024BE7LH" or "<@U024BE7LH>"."""
+    raw = (value or "").strip().strip("<>").lstrip("@").strip().upper()
+    if not raw:
+        return "", ""
+    if not MEMBER_ID_RE.match(raw):
+        return "", ("That isn't a Slack member ID. It looks like U024BE7LH: in Slack, open the person's profile, "
+                    "click ⋮ (More) and choose Copy member ID.")
+    return raw, ""
+
+
+def person(user, name: str = "") -> str:
+    """An agent in a Slack message: an @mention when their Slack member ID is saved, else their name."""
+    if user is None:
+        return name
+    name = name or user.get_full_name() or user.email
+    member_id = getattr(user, "slack_member_id", "") or ""
+    if not MEMBER_ID_RE.match(member_id):
+        return name
+    return f"\ue000{member_id}\ue001{name}\ue002"
+
+
+def _people(text: str, mentions: bool) -> str:
+    return _PERSON_RE.sub(lambda m: f"<@{m.group(1)}>" if mentions else m.group(2), text)
+
+
 def _esc(text) -> str:
     """Slack treats &, < and > as markup."""
     return str(text or "").replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
@@ -78,14 +117,16 @@ def build_payload(url: str, title: str, lines=(), link_path: str = "", link_labe
     """Slack message: a bold title, a few lines and a button to the page in SparkText. Workflow webhooks only take
     plain text, so they get the same content as text."""
     link = _absolute(link_path)
-    body = "\n".join(_esc(line) for line in lines if line)
-    if "/services/" not in url:
-        return {"text": "\n".join(x for x in (title, *[line for line in lines if line], link) if x)}
-    blocks = [{"type": "section", "text": {"type": "mrkdwn", "text": f"*{_esc(title)}*" + (f"\n{body}" if body else "")}}]
+    lines = [str(line) for line in lines if line]
+    if "/services/" not in url:                      # plain text: names, not mentions
+        return {"text": _people("\n".join(x for x in (title, *lines, link) if x), mentions=False)}
+    body = _people("\n".join(_esc(line) for line in lines), mentions=True)
+    blocks = [{"type": "section", "text": {"type": "mrkdwn",
+                                           "text": f"*{_people(_esc(title), True)}*" + (f"\n{body}" if body else "")}}]
     if link:
         blocks.append({"type": "actions", "elements": [
             {"type": "button", "text": {"type": "plain_text", "text": link_label}, "url": link}]})
-    return {"text": title, "blocks": blocks}
+    return {"text": _people(title, mentions=True), "blocks": blocks}
 
 
 def _post(url: str, payload: dict):

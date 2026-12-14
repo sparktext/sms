@@ -132,9 +132,11 @@ class Conversation(models.Model):
     )
     # The assistant name this lead was first texted as: used for the whole chat (texts and Gemma's replies)
     assistant_name = models.CharField(max_length=40, blank=True, default="", db_default="")
-    # A lead's text waiting for the agent who took the chat over (messaging/reply_watch.py): reminders at 5, 7 and
-    # 9 minutes, then owner/admins at 11; cleared when someone replies
+    # A lead waiting for a person (messaging/reply_watch.py), cleared when someone replies:
+    #   "reply": a text in a chat an agent took over: reminders at 5, 7 and 9 minutes, then owner/admins at 11
+    #   "handoff": Gemma handed the chat over and no person has answered yet: 5, 15 and 30 minutes, then 60
     awaiting_reply_since = models.DateTimeField(null=True, blank=True)
+    awaiting_kind = models.CharField(max_length=10, blank=True, default="reply", db_default="reply")
     reply_reminders_sent = models.PositiveSmallIntegerField(default=0, db_default=0)
     reply_last_reminder_at = models.DateTimeField(null=True, blank=True)
     reply_escalated_at = models.DateTimeField(null=True, blank=True)
@@ -238,6 +240,10 @@ class Message(models.Model):
         related_name="sent_messages",
     )
     body = models.TextField(max_length=1600)
+    # An iPhone emoji reaction that came in as a text (Liked “…”): the emoji ("-👍" when they took it back) and the
+    # message it's on (messaging/reactions.py). Empty for an ordinary text.
+    reaction = models.CharField(max_length=16, blank=True, default="", db_default="")
+    reaction_to = models.ForeignKey("self", null=True, blank=True, on_delete=models.SET_NULL, related_name="reactions")
     status = models.CharField(
         max_length=20,
         choices=Status.choices,

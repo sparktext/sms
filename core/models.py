@@ -21,7 +21,8 @@ def default_call_days():
 
 def default_slack_events():
     # What goes to the agency's Slack channel by default (core/slack.py has the full list)
-    return ["hot_lead", "hot_lead_waiting", "team_call", "needs_human", "reply_waiting", "reply_unanswered"]
+    return ["hot_lead", "hot_lead_waiting", "call_missed", "call_unmarked", "team_call", "needs_human", "reply_waiting",
+            "reply_unanswered", "quote_followup", "renewal_soon"]
 
 
 def default_closed_holidays():
@@ -237,6 +238,10 @@ class User(AbstractUser):
     marketing_opt_in = models.BooleanField(default=False)
     # Languages this team member speaks (codes from core.languages), asked when the account is created
     languages = models.JSONField(default=list, blank=True)
+    # Optional: their Slack member ID (e.g. U024BE7LH), so Slack alerts @mention them instead of writing their name
+    slack_member_id = models.CharField(max_length=24, blank=True, default="")
+    # Email me when a lead is waiting for my reply (the first reminder, the owner/admin alert, the morning list)
+    email_waiting_leads = models.BooleanField(default=True, db_default=True)
 
     USERNAME_FIELD = "email"
     REQUIRED_FIELDS = []

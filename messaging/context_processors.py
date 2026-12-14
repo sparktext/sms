@@ -75,6 +75,11 @@ def unread_inbox_count(request):
         server_notifs.extend(dict(item, type="call_reminder") for item in waiting_items_for(request.user))
     except Exception:
         pass
+    try:
+        from contacts.reminders import bell_items_for
+        server_notifs.extend(dict(item, type="call_reminder") for item in bell_items_for(request.user))
+    except Exception:
+        pass
 
     return {
         "nav_unread_count": total,

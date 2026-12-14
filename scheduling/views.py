@@ -6,6 +6,7 @@ Team calendar: every team member (owner, admin or agent) has a calendar.
 - Times are stored in UTC and always shown in the viewer's time zone (their own, or the workspace's).
 """
 import json
+import logging
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -47,6 +48,8 @@ KIND_COLORS = {
 }
 UNCLAIMED_COLOR = "#f59e0b"
 MEMBER_COLORS = ["#4f46e5", "#059669", "#d97706", "#db2777", "#0284c7", "#7c3aed", "#0d9488", "#dc2626", "#65a30d", "#475569"]
+
+logger = logging.getLogger(__name__)
 
 
 # ---------------------------------------------------------------------------
@@ -564,11 +567,8 @@ def call_outcome(request, event_id):
         if not ok:
             return _error(why, status=409)
     if event.contact_id:
-        contact = event.contact
-        fields = contact.custom_fields if isinstance(contact.custom_fields, dict) else {}
-        fields["stage"] = stage
-        contact.custom_fields = fields
-        contact.save(update_fields=["custom_fields"])
+        from contacts.stages import set_stage
+        set_stage(event.contact, stage, by=request.user)
     who = request.user.get_full_name() or request.user.email
     when = timezone.localtime(timezone.now(), ZoneInfo(org_timezone(org))).strftime("%b %d, %I:%M %p")
     line = f"Called: {stage} ({who}, {when})"
@@ -582,11 +582,17 @@ def call_outcome(request, event_id):
     event.save(update_fields=update)
     if event.conversation_id:
         calls.post_chat_note(event.conversation, f"📞 {who} called · stage: {stage}")
+    retry = None
+    if stage in CALL_NOT_REACHED:                      # didn't reach them: the next try goes on the calendar
+        try:
+            retry = calls.schedule_retry(event, event.user or request.user)
+        except Exception as exc:
+            logger.exception("Couldn't book the next try for call %s: %s", event.id, exc)
     try:
         calls.refresh_urgent(org)                      # other open tabs drop the question too
     except Exception:
         pass
-    return JsonResponse({"status": "success", "stage": stage,
+    return JsonResponse({"status": "success", "stage": stage, "retry_id": retry.id if retry else None,
                          "chat_url": f"/inbox/{event.conversation_id}/" if event.conversation_id else ""})
 
 

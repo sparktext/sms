@@ -85,6 +85,9 @@ class CalendarEvent(models.Model):
                                                  help_text="The text that last asked (so one text counts once)")
     reminder_sent_at = models.DateTimeField(null=True, blank=True)
     start_alert_sent_at = models.DateTimeField(null=True, blank=True)
+    unmarked_reminded_at = models.DateTimeField(null=True, blank=True,
+                                                help_text="When the agent was asked \"Did you call?\" (5 min after, "
+                                                          "nobody clicked Called)")
     created_by = models.ForeignKey(
         settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="+",
     )
@@ -114,6 +117,7 @@ class CalendarEvent(models.Model):
         if not self.urgent:
             self.answered_at = None
             self.escalated_at = None
+            self.unmarked_reminded_at = None
 
     def clean(self):
         if self.start_at and self.end_at and self.end_at <= self.start_at:

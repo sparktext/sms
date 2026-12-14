@@ -322,6 +322,19 @@ def account_settings(request):
             profile.full_name = request.POST.get("full_name", profile.full_name)
             profile.phone = request.POST.get("phone", profile.phone)
             profile.company = request.POST.get("company", profile.company)
+            wants_email = request.POST.get("email_waiting_leads") == "on"
+            if "email_waiting_leads_shown" in request.POST and wants_email != user.email_waiting_leads:
+                user.email_waiting_leads = wants_email
+                user.save(update_fields=["email_waiting_leads"])
+            if "slack_member_id" in request.POST:          # only shown when the agency has Slack connected
+                from core import slack
+                member_id, error = slack.clean_member_id(request.POST.get("slack_member_id", ""))
+                if error:
+                    messages.error(request, error)
+                    return redirect("accounts:account_settings")
+                if member_id != user.slack_member_id:
+                    user.slack_member_id = member_id
+                    user.save(update_fields=["slack_member_id"])
             profile.save()
 
             from accounts.signals import log_event
@@ -364,6 +377,7 @@ def account_settings(request):
     return render(request, "accounts/account_settings.html", {
         "profile": profile,
         "user": user,
+        "slack_connected": bool(user.organization_id and user.organization.slack_webhook_url),
     })
 
 

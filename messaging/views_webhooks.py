@@ -196,6 +196,10 @@ def _handle_inbound_sms(
             source=Contact.Source.INBOUND,
         )
 
+    # An iPhone emoji reaction sent as text (Liked “…”): kept and shown as a reaction, not answered as a reply
+    from . import reactions
+    reaction = reactions.parse(body) if not num_media else None
+
     # Process conversation and message creation atomically
     with transaction.atomic():
         conversation, _ = Conversation.objects.select_for_update().get_or_create(
@@ -214,7 +218,13 @@ def _handle_inbound_sms(
             status=Message.Status.RECEIVED,
             provider=provider_name,
             provider_message_sid=message_sid or None,
+            reaction=reaction.stored if reaction else "",
         )
+        if reaction:
+            target = reactions.find_target(conversation, reaction, before=message.created_at)
+            if target is not None:
+                Message.objects.filter(pk=message.pk).update(reaction_to=target)
+                message.reaction_to = target
 
         now = timezone.now()
         conversation.last_message_at = now
@@ -241,6 +251,7 @@ def _handle_inbound_sms(
                     "sender_type": message.sender_type,
                     "created_at": format_chat_timestamp(message.created_at, org=org),
                     "status": message.status,
+                    **(reactions.payload(message) if reaction else {}),
                 },
             },
         )
@@ -258,7 +269,7 @@ def _handle_inbound_sms(
         # Only notify (floating toast & chime) when conversation is in or needs a human agent.
         # Routine messages handled by AI update the inbox silently in real-time.
         toast_payload = None
-        if conversation.status == Conversation.Status.NEEDS_HUMAN:
+        if conversation.status == Conversation.Status.NEEDS_HUMAN and not reaction:     # no ping for a 👍
             assigned_name = (
                 (conversation.assigned_to.get_full_name() or conversation.assigned_to.email)
                 if conversation.assigned_to
@@ -302,7 +313,7 @@ def _handle_inbound_sms(
 
     # A chat an agent took over: during working hours their 5-minute reply clock starts (messaging/reply_watch.py)
     try:
-        if classify_keyword(body) not in ("STOP", "START", "HELP"):
+        if classify_keyword(body) not in ("STOP", "START", "HELP") and not reaction:
             from .reply_watch import on_lead_reply
             on_lead_reply(conversation, message)
     except Exception as exc:
@@ -340,7 +351,7 @@ def _handle_inbound_sms(
 
     # "Call me now": ring the agents straight away, before the AI reply (which takes a few seconds more)
     try:
-        if (classify_keyword(body) not in ("STOP", "START", "HELP")
+        if (classify_keyword(body) not in ("STOP", "START", "HELP") and not reaction
                 and contact.sms_status != Contact.SMSStatus.OPTED_OUT
                 and conversation.status != Conversation.Status.CLOSED):
             from .ai.pipeline import start_hot_lead
@@ -369,6 +380,7 @@ def _handle_inbound_sms(
 
         if (
             not is_campaign_echo
+            and not reaction                                  # Gemma doesn't answer a thumbs-up
             and effective_mode != AIAssistantConfig.Mode.OFF
             and keyword not in ["STOP", "START", "HELP"]
             and contact.sms_status != Contact.SMSStatus.OPTED_OUT

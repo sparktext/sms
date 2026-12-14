@@ -8,7 +8,7 @@ from datetime import timedelta
 
 from django.utils import timezone
 
-from .calls import assign_unclaimed_calls, escalate_hot_leads, escalate_missed_calls, notify_call
+from .calls import assign_unclaimed_calls, escalate_hot_leads, escalate_missed_calls, notify_call, remind_unmarked_calls
 from .models import CalendarEvent, WorkerHeartbeat
 
 logger = logging.getLogger(__name__)
@@ -46,6 +46,10 @@ def send_due_reminders(now=None) -> int:
         escalate_hot_leads(now)                      # "call me now" leads nobody called within 10 minutes
     except Exception as exc:
         logger.exception("Escalating hot leads failed: %s", exc)
+    try:
+        remind_unmarked_calls(now)                   # "Did you make this call?" to the agent, 5 minutes after
+    except Exception as exc:
+        logger.exception("Asking about unmarked calls failed: %s", exc)
     try:
         escalate_missed_calls(now)                   # booked calls nobody marked as called 10 minutes after
     except Exception as exc:

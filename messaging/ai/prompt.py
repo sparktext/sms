@@ -873,7 +873,12 @@ def build_conversation_messages(conversation: Conversation, max_messages: int = 
     for msg in recent_msgs:
         if msg.direction == Message.Direction.INBOUND:
             role = "user"
-            content = f"<customer_message>\n{msg.body}\n</customer_message>"
+            body = msg.body
+            if msg.reaction:                       # an iPhone reaction (Liked “…”): say what it is
+                from messaging.reactions import describe
+                body = f"({describe(msg).replace('Reacted', 'reacted', 1).replace('Took back', 'took back', 1)}"
+                body += " — an emoji reaction to your message, not a typed reply)"
+            content = f"<customer_message>\n{body}\n</customer_message>"
         else:
             role = "assistant"
             content = msg.body

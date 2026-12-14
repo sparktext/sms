@@ -571,6 +571,7 @@ STAGE_TITLES = {
     "assigned": "📅 Call assigned to you",
     "escalated": "🔥 Hot lead still waiting",
     "missed": "⚠️ Booked call not made",
+    "unmarked": "📞 Did you make this call?",
 }
 
 
@@ -597,6 +598,10 @@ def call_notification(event, stage: str, now=None, recipient=None) -> dict:
     elif stage == "escalated":
         waited = max(1, round(((now or timezone.now()) - event.start_at).total_seconds() / 60))
         body = f"{who} asked for a call right now {waited} min ago and nobody has called yet"
+    elif stage == "unmarked":
+        late = max(1, round(((now or timezone.now()) - event.start_at).total_seconds() / 60))
+        body = (f"{who} was due at {fmt_time(local)} ({late} min ago). Mark it as called, or move it if you "
+                "couldn't call")
     elif stage == "missed":
         late = max(1, round(((now or timezone.now()) - event.start_at).total_seconds() / 60))
         body = (f"{who} was due at {fmt_time(local)} ({late} min ago) with {caller_name(event)}, and nobody has "
@@ -636,7 +641,7 @@ def notify_call(event, stage: str, now=None) -> None:
         from core import slack
         slack.notify(event.organization, "call_booked",
                      f"📅 Call {'moved' if stage == 'moved' else 'booked'}: "
-                     f"{contact_name(event.contact) if event.contact_id else event.title} with {caller_name(event)}",
+                     f"{contact_name(event.contact) if event.contact_id else event.title} with {slack_caller(event)}",
                      _slack_call_lines(event), event_url(event))
     try:
         from messaging.ws_broadcast import broadcast_user_event
@@ -672,6 +677,12 @@ def caller_name(event) -> str:
     if event.user_id is None:
         return "the team (not claimed yet)"
     return event.user.first_name or event.user.email
+
+
+def slack_caller(event) -> str:
+    """caller_name for a Slack message: an @mention when the agent's Slack member ID is saved."""
+    from core import slack
+    return slack.person(event.user, caller_name(event)) if event.user_id else caller_name(event)
 
 
 def booking_summary(event, lead_tz: str) -> str:
@@ -1016,6 +1027,87 @@ MISSED_CALL_AFTER = timedelta(minutes=10)     # a booked call nobody marked as c
 MISSED_CALL_LOOKBACK = timedelta(minutes=60)  # only calls this recent (not old ones, e.g. after the worker was down)
 
 
+UNMARKED_AFTER = timedelta(minutes=5)          # the agent is asked "Did you call?" (owners/admins at 10 minutes)
+
+
+def remind_unmarked_calls(now=None) -> int:
+    """The agent hears about their own booked call nobody marked as called 5 minutes after its time, before the
+    owners/admins do (escalate_missed_calls, at 10). Once per call (and again if it's moved). Returns how many."""
+    now = now or timezone.now()
+    due = (CalendarEvent.objects.filter(kind=CalendarEvent.Kind.CALL, urgent=False, contact__isnull=False,
+                                        user__isnull=False, user__is_active=True,
+                                        status=CalendarEvent.Status.SCHEDULED, answered_at__isnull=True,
+                                        unmarked_reminded_at__isnull=True, start_at__lte=now - UNMARKED_AFTER,
+                                        start_at__gte=now - MISSED_CALL_LOOKBACK)
+           .select_related("organization", "contact", "user"))
+    told = 0
+    for event in due:
+        if not CalendarEvent.objects.filter(pk=event.pk, unmarked_reminded_at__isnull=True).update(
+                unmarked_reminded_at=now):
+            continue                                   # another worker got it first
+        notify_call(event, "unmarked", now)
+        from core import slack
+        late = max(1, round((now - event.start_at).total_seconds() / 60))
+        slack.notify(event.organization, "call_unmarked", f"📞 {slack.person(event.user)}: did you call {contact_name(event.contact)}?",
+                     [*_slack_call_lines(event), f"Due {late} min ago · not marked as called yet"],
+                     event_url(event), "Open the chat")
+        told += 1
+    return told
+
+
+# After No Answer / Voicemail: another try goes on the same person's calendar, inside the hours we can call
+MAX_TRIES = 3                                         # calls in a row that didn't reach them, then stop
+RETRY_AFTER = (timedelta(hours=2), timedelta(hours=26))   # 2nd try later that day, 3rd the next day (a bit later)
+
+
+def tries_in_a_row(contact) -> int:
+    """How many of the lead's latest logged calls, in a row, didn't reach them."""
+    from contacts.stages import CALL_NOT_REACHED
+    tries = 0
+    for stage in (CalendarEvent.objects.filter(contact=contact, kind=CalendarEvent.Kind.CALL,
+                                               answered_at__isnull=False).exclude(call_stage="")
+                  .order_by("-answered_at", "-id").values_list("call_stage", flat=True)[:MAX_TRIES]):
+        if stage not in CALL_NOT_REACHED:
+            break
+        tries += 1
+    return tries
+
+
+def schedule_retry(event, user, now=None):
+    """The call didn't reach the lead (No Answer / Voicemail): book the next try with `user`, unless they've had
+    MAX_TRIES in a row or another call is already booked. Posts a note in the chat either way. Returns the new
+    call, or None."""
+    now = now or timezone.now()
+    if not event.contact_id:
+        return None
+    contact, org = event.contact, event.organization
+    name = contact.first_name or contact_name(contact)
+    tries = tries_in_a_row(contact)
+    if not tries:
+        return None
+    if tries >= MAX_TRIES:
+        if event.conversation_id:
+            post_chat_note(event.conversation, f"📞 {tries} calls in a row didn't reach {name}, so no more automatic "
+                                               "tries. A text may get through.")
+        return None
+    booked = (CalendarEvent.objects.filter(contact=contact, kind=CalendarEvent.Kind.CALL,
+                                           status=CalendarEvent.Status.SCHEDULED, start_at__gt=now)
+              .exclude(pk=event.pk).exists())
+    if booked:
+        return None                                    # a call is already on the calendar
+    lead_tz = lead_timezone(contact, org)
+    start = callable_instead(now + RETRY_AFTER[tries - 1], lead_tz, org, now)
+    retry, _ = book_call(contact=contact, user=user, start=start, conversation=event.conversation,
+                         notes=f"Try {tries + 1} of {MAX_TRIES}: the last call was {event.call_stage or 'No Answer'}.")
+    if event.conversation_id:
+        post_chat_note(event.conversation,
+                       f"🔁 {event.call_stage or 'No Answer'}: try {tries + 1} of {MAX_TRIES} is booked for "
+                       f"{booking_summary(retry, lead_tz)}. A short text helps, e.g. \"Hi {name}, I just tried "
+                       "calling about your quote. When's a good time to talk?\"")
+    notify_call(retry, "booked", now)
+    return retry
+
+
 def escalate_missed_calls(now=None) -> int:
     """Owners/admins hear about a booked call (not a "call me now": those have their own alert) that nobody marked
     as called 10 minutes after its time: Called on the alert or in the chat, or Completed / Missed in the calendar.
@@ -1047,7 +1139,7 @@ def escalate_missed_calls(now=None) -> int:
                                                "and admins were alerted.")
         slack.notify(event.organization, "call_missed",
                      f"⚠️ Booked call not made: {contact_name(event.contact)}",
-                     [*_slack_call_lines(event), f"With {caller_name(event)} · nobody marked it as called"],
+                     [*_slack_call_lines(event), f"With {slack_caller(event)} · nobody marked it as called"],
                      event_url(event), "Open the chat")
         told += 1
     return told
@@ -1091,7 +1183,7 @@ def _escalate(event, now) -> bool:
         post_chat_note(event.conversation, f"🔥 Nobody has reached this hot lead {why}. Owners and admins were alerted.")
     slack.notify(event.organization, "hot_lead_waiting", f"🔥 Still waiting: nobody has reached {who} {why}",
                  [event.contact.phone if event.contact_id else "",
-                  f"Waiting for {caller_name(event)}" if event.user_id else "Nobody has taken it yet"],
+                  f"Waiting for {slack_caller(event)}" if event.user_id else "Nobody has taken it yet"],
                  event_url(event), "Open the chat")
     refresh_urgent(event.organization)
     return True

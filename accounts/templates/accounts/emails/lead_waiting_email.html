@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html>
+<head><meta charset="UTF-8"><title>{{ heading }} – SparkText</title></head>
+<body style="margin:0;padding:0;background:#f3f4f6;font-family:'Inter',system-ui,sans-serif;">
+  <table width="100%" cellpadding="0" cellspacing="0" style="background:#f3f4f6;padding:40px 16px;">
+    <tr><td align="center">
+      <table width="560" cellpadding="0" cellspacing="0" style="background:#ffffff;border-radius:12px;overflow:hidden;max-width:560px;width:100%;">
+        <tr>
+          <td style="background:#0D1117;padding:28px 40px;text-align:center;">
+            <a href="https://sparktext.si" target="_blank" style="text-decoration:none;display:inline-block;">
+              <img src="https://sparktext.si/static/img/logo-dark.png" alt="SparkText" width="160" height="32" style="display:block;border:0;outline:none;text-decoration:none;margin:0 auto;" />
+            </a>
+          </td>
+        </tr>
+        <tr>
+          <td style="padding:36px 40px;">
+            <h1 style="font-size:19px;font-weight:700;color:#0D1117;margin:0 0 14px;line-height:1.4;">{{ heading }}</h1>
+            {% for line in lines %}
+            <p style="font-size:15px;color:#4b5563;line-height:1.6;margin:0 0 10px;">{{ line }}</p>
+            {% endfor %}
+            <table cellpadding="0" cellspacing="0" style="margin-top:18px;">
+              <tr>
+                <td style="background:#4f46e5;border-radius:8px;">
+                  <a href="{{ url }}" style="display:inline-block;padding:12px 24px;color:#ffffff;font-weight:600;font-size:14px;text-decoration:none;">{{ button }}</a>
+                </td>
+              </tr>
+            </table>
+          </td>
+        </tr>
+        <tr>
+          <td style="background:#f9fafb;padding:18px 40px;border-top:1px solid #e5e7eb;">
+            <p style="font-size:12px;color:#9ca3af;margin:0;text-align:center;line-height:1.6;">
+              You get this because a lead is waiting for a reply in SparkText.<br>
+              <a href="{{ settings_url }}" style="color:#6b7280;">Turn these emails off</a> in My account.
+            </p>
+          </td>
+        </tr>
+      </table>
+    </td></tr>
+  </table>
+</body>
+</html>

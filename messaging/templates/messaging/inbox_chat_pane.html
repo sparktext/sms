@@ -268,6 +268,14 @@
               </span>
             {% endif %}
           </div>
+        {% elif msg.reaction %}
+          <!-- An iPhone reaction that came in as a text (Liked “…”): a small line, not a reply bubble -->
+          <div id="msg-{{ msg.id }}" data-msg-id="{{ msg.id }}" data-reaction-msg class="flex flex-col items-start">
+            <span class="inline-flex items-center max-w-md px-2.5 py-1 rounded-full text-[11px] text-gray-600 bg-white border border-gray-200/90 shadow-2xs" title="They texted: {{ msg.body }}">
+              <span class="truncate">{{ msg.reaction_text }}</span>
+            </span>
+            <span class="text-[10px] text-gray-400 mt-1 px-1">{{ msg.created_at|date:"M d, h:i A" }}</span>
+          </div>
         {% else %}
         <div id="msg-{{ msg.id }}" data-msg-id="{{ msg.id }}" data-translatable="1" class="flex flex-col {% if msg.direction == 'outbound' %}items-end{% else %}items-start{% endif %}">
 
@@ -283,6 +291,7 @@
             {% endif %}">
             <p class="whitespace-pre-wrap break-words">{{ msg.body }}</p>
           </div>
+          <span data-reaction-badge class="{% if not msg.reaction_badge %}hidden {% endif %}relative z-10 -mt-2 mx-3 px-1.5 py-0.5 rounded-full bg-white border border-gray-200 shadow-2xs text-xs leading-none" title="The lead reacted to this">{{ msg.reaction_badge }}</span>
 
           <!-- Meta: Timestamp and Delivery Ticks -->
           <div id="msg-status-{{ msg.id }}" class="flex items-center gap-1.5 text-[10px] text-gray-400 mt-1 px-1">

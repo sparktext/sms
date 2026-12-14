@@ -457,6 +457,7 @@ def _render_accept(request, invite, **extra):
         "invite": invite,
         "language_choices": LANGUAGE_CHOICES,
         "selected_languages": extra.pop("selected_languages", invite.languages),
+        "slack_connected": bool(invite.organization.slack_webhook_url),
     }
     context.update(extra)
     return render(request, "core/accept_invite.html", context)
@@ -538,13 +539,18 @@ def accept_invite(request, token):
         password = request.POST.get("password", "").strip()
         confirm_password = request.POST.get("confirm_password", "").strip()
         languages = clean_languages(request.POST.getlist("languages"))
+        from . import slack
+        slack_member_id, slack_error = slack.clean_member_id(request.POST.get("slack_member_id", ""))
         form = {"first_name": first_name, "last_name": last_name, "selected_languages": languages,
+                "slack_member_id": request.POST.get("slack_member_id", "").strip(),
                 "existing_account": bool(existing) and not rejoining, "rejoin_with_password": rejoin_with_password}
 
         if not first_name:
             return _render_accept(request, invite, error="Please enter your first name.", **form)
         if not languages:
             return _render_accept(request, invite, error="Choose at least one language you speak.", **form)
+        if slack_error:
+            return _render_accept(request, invite, error=slack_error, **form)
         if rejoin_with_password:
             tries_key = f"invite-rejoin-tries:{invite.id}"
             if cache.get(tries_key, 0) >= 5:
@@ -571,6 +577,8 @@ def accept_invite(request, token):
                 user.organization = invite.organization
                 user.role = joined_as
                 user.languages = languages
+                if slack_member_id:
+                    user.slack_member_id = slack_member_id
                 user.is_active = True
                 user.terms_accepted_at = timezone.now()
                 if rejoining and not rejoin_with_password:
@@ -585,6 +593,7 @@ def accept_invite(request, token):
                     organization=invite.organization,
                     role=joined_as,
                     languages=languages,
+                    slack_member_id=slack_member_id,
                     terms_accepted_at=timezone.now(),
                 )
 
@@ -945,6 +954,8 @@ def slack_settings(request):
             org.save(update_fields=["slack_webhook_url", "slack_last_error", "slack_last_ok_at"])
             messages.success(request, "Slack is disconnected. No more alerts will be posted.")
             return redirect("slack_settings")
+        if action == "save_people":
+            return _save_slack_member_ids(request, org)
         if action == "test":
             ok, error = slack.send_test(org)
             if ok:
@@ -965,6 +976,9 @@ def slack_settings(request):
         return redirect("slack_settings")
 
     chosen = slack.chosen_events(org)
+    people = list(User.objects.filter(organization=org, is_active=True).order_by("first_name", "email"))
+    for p in people:
+        p.can_edit_slack_id = _can_edit_member(request.user, p)
     return render(request, "core/slack_settings.html", {
         "org": org,
         "is_admin": is_admin,
@@ -972,4 +986,36 @@ def slack_settings(request):
         "connected": bool(org.slack_webhook_url),
         "masked_url": slack.masked(org.slack_webhook_url),
         "events": [{"key": k, "label": label, "on": k in chosen} for k, label, _ in slack.EVENTS],
+        "people": people,
+        "tagged": sum(1 for p in people if p.slack_member_id),
     })
+
+
+def _can_edit_member(editor, target) -> bool:
+    """Owner: anyone. Admin: agents and themselves (as for languages)."""
+    return is_owner(editor) or target.role == User.Role.AGENT or target.id == editor.id
+
+
+def _save_slack_member_ids(request, org):
+    """Settings → Slack → Tag your team: everyone's Slack member ID (optional) in one go."""
+    from . import slack
+    saved, problems = 0, []
+    for member in User.objects.filter(organization=org, is_active=True):
+        key = f"slack_member_id_{member.id}"
+        if key not in request.POST or not _can_edit_member(request.user, member):
+            continue
+        member_id, error = slack.clean_member_id(request.POST.get(key, ""))
+        if error:
+            problems.append(member.get_full_name() or member.email)
+            continue
+        if member_id != member.slack_member_id:
+            member.slack_member_id = member_id
+            member.save(update_fields=["slack_member_id"])
+            saved += 1
+    if problems:
+        messages.error(request, f"Not saved for {', '.join(problems)}: a Slack member ID looks like U024BE7LH. In "
+                                "Slack, open their profile, click ⋮ (More) and choose Copy member ID.")
+    if saved or not problems:
+        messages.success(request, "Saved. Slack alerts will @mention the people with a member ID."
+                         if saved else "Nothing changed.")
+    return redirect("slack_settings")

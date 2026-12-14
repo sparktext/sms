@@ -1880,6 +1880,17 @@
       return wrapper;
     }
 
+    // An iPhone reaction that came in as a text (Liked “…”): a small line, not a reply bubble
+    if (m.reaction) {
+      const wrapper = document.createElement("div");
+      wrapper.id = "msg-" + msgId;
+      wrapper.setAttribute("data-msg-id", msgId);
+      wrapper.setAttribute("data-reaction-msg", "");
+      wrapper.className = "flex flex-col items-start";
+      wrapper.innerHTML = `<span class="inline-flex items-center max-w-md px-2.5 py-1 rounded-full text-[11px] text-gray-600 bg-white border border-gray-200/90 shadow-2xs" title="They texted: ${escapeHtml(m.body || "")}"><span class="truncate">${escapeHtml(m.reaction_text || m.body || "")}</span></span><span class="text-[10px] text-gray-400 mt-1 px-1">${escapeHtml(m.created_at || "")}</span>`;
+      return wrapper;
+    }
+
     const isOutbound = m.direction === "outbound";
     const wrapper = document.createElement("div");
     wrapper.id = "msg-" + msgId;
@@ -1901,6 +1912,13 @@
     p.textContent = m.body;
     bubble.appendChild(p);
     wrapper.appendChild(bubble);
+
+    const badge = document.createElement("span");                 // the lead's 👍 on this message, if any
+    badge.setAttribute("data-reaction-badge", "");
+    badge.className = (m.reaction_badge ? "" : "hidden ") + "relative z-10 -mt-2 mx-3 px-1.5 py-0.5 rounded-full bg-white border border-gray-200 shadow-2xs text-xs leading-none";
+    badge.title = "The lead reacted to this";
+    badge.textContent = m.reaction_badge || "";
+    wrapper.appendChild(badge);
 
     const meta = document.createElement("div");
     meta.id = "msg-status-" + msgId;
@@ -1999,12 +2017,20 @@
 
     const wrapper = buildInboxMessageNode(m);
     chatWindow.appendChild(wrapper);
+    if (m.reaction && m.reaction_to_id) {                          // put (or take off) the 👍 on the message itself
+      const badge = document.querySelector(`#msg-${CSS.escape(String(m.reaction_to_id))} [data-reaction-badge]`);
+      if (badge) {
+        const removed = m.reaction.startsWith("-");
+        badge.textContent = removed ? "" : m.reaction;
+        badge.classList.toggle("hidden", removed);
+      }
+    }
     chatWindow.scrollTop = chatWindow.scrollHeight;
     scheduleChatTranslation();
 
     lastMsgId = Math.max(lastMsgId, parseInt(msgId, 10) || 0);
 
-    if (m.sender_type !== "system" && m.direction !== "outbound") {
+    if (m.sender_type !== "system" && m.direction !== "outbound" && !m.reaction) {     // no chime for a 👍
       const isNeedsHuman = isCurrentConversationNeedsHuman();
 
       // STRICT RULE: Notifications (sound, title flashing, desktop notification) ONLY for leads marked as needs_human!
