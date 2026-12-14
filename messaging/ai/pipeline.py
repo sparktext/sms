@@ -14,6 +14,8 @@ from contacts.models import Contact
 from messaging.models import AIAssistantConfig, AIJob, AIReply, Conversation, Message
 from messaging.routing import assign_qualified_lead
 from messaging.services import can_send_manual, send_message
+from messaging.will_call import ASKS_NUMBER, WILL_CALL, answer_hours, our_number, plain_quotes, ten_digits
+from messaging.will_call import intent as will_call_intent
 
 from . import get_ai_client
 from .prompt import _automation_section, build_conversation_messages, build_reply_prompt
@@ -565,6 +567,8 @@ def _asked_for_call_now(conversation, message) -> bool:
     text = ((message.body if message else "") or "").strip()
     if _declines_calls(text):
         return False                                   # "text me right now": not a phone call
+    if will_call_intent(text) and not _asks_for_call(text):
+        return False                                   # "can I call you right now?": they're calling us
     if not _wants_call_now(text):
         return _yes_to_call_now(conversation, message)
     if _CALL_WORD_RE.search(text):
@@ -1381,6 +1385,9 @@ def _plan_before_reply(client, conversation, trigger_message, read_memo):
         from scheduling.calls import lead_timezone
         org = conversation.organization
         return _call_now_plan(conversation, org, lead_timezone(conversation.contact, org), text, trigger_message.id)
+    theyll_call = _will_call_plan(conversation, trigger_message)
+    if theyll_call:
+        return theyll_call                              # "we'll call you": our number, nothing to book
     accepted = _accepted_call_offer(conversation, trigger_message)
     if accepted and _AFFIRM_RE.match(text) and not (
             re.search(r"\d", text) or _DAY_CUE_RE.search(text) or _AM_PM_CUE_RE.search(text) or _TIME_CUE_RE.search(text)):
@@ -1425,9 +1432,9 @@ _NO_CALL_RE = re.compile(
 _NO_CALL_NOW_RE = re.compile(
     r"\b((don'?t|dont|do\s+not)\s+(call|phone|ring)(\s+(me|us))?|no\s+(phone\s+)?calls?)\s+"
     r"(right\s+now|now|today|yet|at\s+work|at\s+my\s+job|until|till|before|while|during|when)\b", re.I)
-# "we'll call you", "I'll reach out when I'm ready": they want to make the call themselves
-_WILL_CALL_US_RE = re.compile(
-    r"\b(i|we)\s*('?ll|\s+will)\s+((call|phone|ring|contact)\s+(you|u|y'?all|back)|reach\s+out)\b|\b(stop|quit)\s+calling\b", re.I)
+# "stop calling", "I'll reach out when I'm ready" ("we'll call you" is will_call.intent)
+_STOP_CALLING_RE = re.compile(
+    r"\b(stop|quit)\s+calling\b|\b(i|we)\s*('?ll|\s+will)\s+(contact\s+(you|u|y'?all)|reach\s+out)\b", re.I)
 # "can we just text?", "texting is better", "I'd rather chat here"
 _PREFERS_TEXT_RE = re.compile(
     r"\btext(ing)?\s+(is|works|would\s+be)\s+(better|best|easier|fine|good|great)\b|"
@@ -1435,16 +1442,12 @@ _PREFERS_TEXT_RE = re.compile(
     re.I)
 
 
-def _plain_quotes(text: str) -> str:
-    """iPhones type don’t and I’m with a curly apostrophe."""
-    return (text or "").replace("’", "'").replace("‘", "'")
-
-
 def _declines_calls(text: str) -> bool:
     """The lead doesn't want a phone call at all: "text me", "don't call us, we'll call you". Not "don't call me
     right now" / "no calls at work", which only says when not to."""
-    text = _NO_CALL_NOW_RE.sub(" ", _plain_quotes(text))
-    return any(r.search(text) for r in (_NO_CALL_RE, _WILL_CALL_US_RE, _PREFERS_TEXT_RE))
+    text = _NO_CALL_NOW_RE.sub(" ", plain_quotes(text))
+    return (will_call_intent(text) == WILL_CALL
+            or any(r.search(text) for r in (_NO_CALL_RE, _STOP_CALLING_RE, _PREFERS_TEXT_RE)))
 
 
 # The lead can't talk at the moment: "No I am working", "I cannot be on a phone call at work", "driving", "busy"
@@ -1472,7 +1475,7 @@ BUSY_ASK_EVERY = timedelta(hours=24)
 
 def _busy_now(text: str) -> bool:
     """The lead can't talk right now, which isn't a no to a call."""
-    text = _plain_quotes(text)
+    text = plain_quotes(text)
     return bool(_BUSY_RE.search(text) or _NO_CALL_NOW_RE.search(text)) and not _NOT_JUST_BUSY_RE.search(text)
 
 
@@ -1490,14 +1493,71 @@ def _declined_calls_before(conversation, message) -> bool:
     return False
 
 
+def _not_a_fit(conversation) -> bool:
+    from .qualification import NOT_FIT, conversation_fit
+    config = AIAssistantConfig.objects.filter(organization=conversation.organization).first()
+    return bool(config) and conversation_fit(conversation, config)[0] == NOT_FIT
+
+
+def _will_call_plan(conversation, message):
+    """They'll call us, or ask for our number: the reply gives it, with the hours someone answers. No number on file:
+    never "give us a call"; someone who asked for it is handed to a person. None: not that, they want US to call, or
+    they're cancelling a booked call (its reply adds the number: _add_our_number)."""
+    from scheduling import calls
+    text = plain_quotes(message.body if message else "").strip()
+    said = will_call_intent(text)
+    if not said or _asks_for_call(text) or _not_a_fit(conversation):
+        return None
+    if _CANCEL_CALL_RE.search(text) and calls.upcoming_call(conversation=conversation) is not None:
+        return None
+    number = our_number(conversation)
+    if number:
+        hours = answer_hours(conversation)
+        example = (f"{'Sure! You can call' if said == ASKS_NUMBER else 'No problem! Call'} us at {number}"
+                   f"{', ' + hours if hours else ''}. We're happy to help!")
+        clocks = re.findall(r"\d{1,2}(?::\d{2})? [AP]M", hours)
+        squash = lambda t: re.sub(r"[\s.]", "", t).lower()                                   # noqa: E731
+        ours = ten_digits(number)
+        spec = {"instruction": f"{'They asked for a number to call' if said == ASKS_NUMBER else 'They said they will call us'}. "
+                               f"Be friendly about it and give them our number, {number}"
+                               f"{f', and when we answer: {hours}' if hours else ' (say no hours: you do not know them)'} (for example: \"{example}\"). Don't offer "
+                               "to call them and don't ask anything.",
+                "accept": lambda t: (ours in re.sub(r"\D", "", t) and "?" not in t
+                                     and all(squash(c) in squash(t) for c in clocks)
+                                     and not re.search(r"\bany\s?time\b", t, re.I) and not _CLAIMS_BOOKING_RE.search(t)),
+                "fallback": example, "proposal": None}
+        return {"action": "ask", "spec": spec}
+    no_number = lambda t: (not re.search(r"\b(call|ring|phone)\s+(us|me|our)\b|\bgive\s+(us|me)\s+a\s+(call|ring)\b", t, re.I)  # noqa: E731
+                           and "?" not in t)
+    if said == ASKS_NUMBER:
+        return {"action": "ask", "handoff": "Asked for a number to call, and none is set in Company Profile",
+                "spec": {"instruction": "They asked for a number to call, and you don't have it. Say a team member will "
+                                        "text them the best number to call. Don't make one up and don't ask anything.",
+                         "accept": lambda t: no_number(t) and "number" in t.lower() and "team" in t.lower(),
+                         "fallback": "Sure! A team member will text you the best number to call.", "proposal": None}}
+    return {"action": "ask",
+            "spec": {"instruction": "They said they will call us. Be friendly about it and say they can text here whenever "
+                                    "they're ready and our team will help. You have no phone number for them, so don't "
+                                    "tell them to call, and don't ask anything.",
+                     "accept": lambda t: no_number(t) and bool(re.search(r"\b(ready|text|here)\b", t, re.I)),
+                     "fallback": "No problem! Just text us here whenever you're ready and our team will be happy to help.",
+                     "proposal": None}}
+
+
+def _add_our_number(conversation, message, reply: str) -> str:
+    """"Cancel the call, I'll call you": the cancellation, plus the number to call."""
+    number = our_number(conversation) if will_call_intent(message.body if message else "") else ""
+    if not number or ten_digits(number) in re.sub(r"\D", "", reply or ""):
+        return reply
+    return f"{(reply or '').strip()} Our number is {number}."
+
+
 def _busy_plan(conversation, message, pending=None):
     """A lead who is only busy ("No I am working", "I can't be on a call at work") when we bring up a call gets one
     friendly try: it takes about 5 minutes, what time suits better? Gemma used to offer to keep texting instead,
     which let the lead go. None: not that, they don't want calls, a call is booked, or we already tried today."""
     from scheduling import calls
-
-    from .qualification import NOT_FIT, conversation_fit
-    text = _plain_quotes(message.body if message else "").strip()
+    text = plain_quotes(message.body if message else "").strip()
     busy = _busy_now(text)
     no_to_time = pending is not None and bool(re.search(r"[a-z]", text, re.I)) and bool(_NO_TO_TIME_RE.match(text))
     if not busy and not no_to_time:
@@ -1512,8 +1572,7 @@ def _busy_plan(conversation, message, pending=None):
     if AIReply.objects.filter(conversation=conversation, parsed_output__busy_call_ask=True,
                               created_at__gte=timezone.now() - BUSY_ASK_EVERY).exists():
         return None
-    config = AIAssistantConfig.objects.filter(organization=conversation.organization).first()
-    if config and conversation_fit(conversation, config)[0] == NOT_FIT:
+    if _not_a_fit(conversation):
         return None
     return {"action": "ask", "busy": True, "spec": _busy_spec(conversation, busy)}
 
@@ -1959,7 +2018,8 @@ def _gemma_rewrite(client, config, conversation, chat_messages, instruction: str
             data["reply"] = text
             _fit_length(client, config, data)
             text = (data.get("reply") or "").strip()
-            ok_content, _ = validate_reply_content(data, config, campaign=conversation.last_campaign)
+            ok_content, _ = validate_reply_content(data, config, campaign=conversation.last_campaign,
+                                                   our_phone=our_number(conversation))
             if text and ok_content and accept(text):
                 return text
             logger.info("Rewrite rejected for conversation %s: %r", conversation.id, text)
@@ -2259,7 +2319,8 @@ def _process_ai_job(job: AIJob) -> AIReply | None:
 
         # Step 4: Validate content in plain Python (an over-long reply is first shortened by Gemma)
         _fit_length(client, config, parsed_data)
-        is_valid, content_err = validate_reply_content(parsed_data, config, campaign=conversation.last_campaign)
+        is_valid, content_err = validate_reply_content(parsed_data, config, campaign=conversation.last_campaign,
+                                                       our_phone=our_number(conversation))
         if not is_valid:
             # Never leave the lead in silence ("can you guarantee my rate?" -> "We can't guarantee..." was blocked
             # and nothing went out): Gemma writes it once more without the blocked topic; if that fails too, a safe
@@ -2400,6 +2461,7 @@ def _process_ai_job(job: AIJob) -> AIReply | None:
         elif call_plan and call_plan["action"] == "cancel":
             if not written_for_plan:
                 reply_body = _call_cancel_reply(client, config, conversation, chat_messages, call_plan)
+            reply_body = _add_our_number(conversation, trigger_message, reply_body)
             parsed_data["final_reply"] = reply_body
         elif call_plan and call_plan["action"] == "ask":
             # A plain "yes" to our offer: nothing is booked yet. The reply asks "now, or another time?" (their "yes"
@@ -2413,7 +2475,10 @@ def _process_ai_job(job: AIJob) -> AIReply | None:
                 parsed_data["call_proposal"] = spec["proposal"].isoformat()
             if call_plan.get("busy"):
                 parsed_data["busy_call_ask"] = True        # (one try a day, see _busy_plan)
-            if conversation.status != Conversation.Status.NEEDS_HUMAN:
+            if call_plan.get("handoff"):
+                parsed_data["needs_human"] = True
+                parsed_data["handoff_reason"] = call_plan["handoff"]
+            elif conversation.status != Conversation.Status.NEEDS_HUMAN:
                 parsed_data["needs_human"] = False         # handed off with their answer (a time, or "now")
                 parsed_data["handoff_reason"] = None
         pending_time = None if call_plan else _pending_call_proposal(conversation)
@@ -2747,7 +2812,8 @@ def simulate_ai_reply(
             "model_name": model_name,
         }
 
-    is_valid, content_err = validate_reply_content(parsed_data, config, campaign=None)
+    is_valid, content_err = validate_reply_content(parsed_data, config, campaign=None,
+                                                   our_phone=our_number(dummy_conv))
     reply_body = (parsed_data.get("reply") or "").strip()
     collected = filter_collected_answers(parsed_data.get("collected", {}), config, campaign=None)
 

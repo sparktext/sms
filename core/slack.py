@@ -34,6 +34,7 @@ EVENTS = [
                          "handed the chat over (owner & admins)", True),
     ("quote_followup", "📄 A lead hasn't replied 2 days after their quote (the agent is told up to 3 times)", True),
     ("renewal_soon", "📅 A lead's current policy renews in 30 days (once per renewal)", True),
+    ("lead_will_call", "📞 A lead says they'll call you, or asks for your number (so the agent knows who's calling)", True),
     ("call_booked", "📅 A call was booked with a specific agent", False),
     ("opt_out", "🚫 A lead opted out of texts", False),
 ]

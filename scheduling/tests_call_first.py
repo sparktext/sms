@@ -122,8 +122,9 @@ class TryForACallTests(AgentHelpTestCase):
     def test_dont_call_us_is_respected(self):
         conv = self.conv("CA")
         self.ours(conv, "Just tell me your preferred time for a quick call.")
-        bye = "No problem at all! Just give us a call whenever you're ready and we'll be happy to help."
-        self.assertEqual(self.lead_says(conv, "Don't call us we'll call you !", reply=bye), bye)
+        reply = self.lead_says(conv, "Don't call us we'll call you !", reply=KEEP_TEXTING)
+        self.assertNotIn("5 minutes", reply)                             # (which number they get: tests_will_call.py)
+        self.assertNotIn("?", reply)
         later = "We do! Home and auto."
         self.assertEqual(self.lead_says(conv, "I'm at work, do you do home insurance? no call", reply=later), later)
         self.assertNotIn("busy_call_ask", self.last_output(conv))

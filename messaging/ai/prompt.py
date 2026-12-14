@@ -214,6 +214,24 @@ def _agent_help_line(conversation) -> str:
         return ""
 
 
+def _our_number_line(conversation) -> str:
+    """The number for a customer who wants to call us, or that we have none (Gemma must never say "give us a call"
+    without one). See messaging/will_call.py."""
+    try:
+        from messaging.will_call import answer_hours, our_number
+        number = our_number(conversation)
+        if not number:
+            return ("we have none to give. If they say they'll call us, say (in the language they texted in) they can text "
+                    "here whenever they're ready; never tell them to call.")
+        hours = answer_hours(conversation)
+        return (f"{number}{f' (answered {hours})' if hours else ''}. Give it, with "
+                f"{'those hours' if hours else 'no hours (we do not know when it is answered)'}, when they say "
+                "they'll call us or ask for a number, in the language they texted in. Never give another number, and "
+                "don't bring it up otherwise.")
+    except Exception:
+        return ""
+
+
 AUTOMATION_CONTEXT_DAYS = 14
 
 
@@ -303,7 +321,7 @@ def _example(customer: str, reply: str, intent: str, needs_human: bool = False, 
 # respects a real no
 _CALL_FIRST_RULES = """   - A short phone call with our agent is what helps the customer most. NEVER suggest texting or chatting here instead of a call (never "Would you prefer to keep chatting by text?").
    - If they can't talk right now ("I'm working", "busy", "at work", "driving"), that means "not now", not "no". Say the call only takes about 5 minutes and ask what time suits them better. Do this once; if they still can't, say they can tell us a time whenever it suits them.
-   - If they clearly don't want a call ("don't call me", "we'll call you", "text only"), accept it in 1 friendly sentence and don't bring up a call again unless they do.
+   - If they clearly don't want a call ("don't call me", "we'll call you", "text only"), accept it in 1 friendly sentence and don't offer to call them again unless they bring it up. If they said they'll call us, give them "Our phone number" from CUSTOMER CONTEXT.
 """
 
 
@@ -669,6 +687,9 @@ CUSTOMER CONTEXT:
     agent_help = _agent_help_line(conversation) if mode != "not_fit" else ""
     if agent_help:
         customer_section += f"- If they need an agent: {agent_help}\n"
+    our_number = _our_number_line(conversation)
+    if our_number:
+        customer_section += f"- Our phone number: {our_number}\n"
     customer_section += _identity_line(config, conversation)
     if getattr(conversation, "after_hours_cover", False):
         # An agent took this chat over; the lead texted outside working hours, so Gemma answers this one reply
