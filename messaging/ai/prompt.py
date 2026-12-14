@@ -298,6 +298,15 @@ def _example(customer: str, reply: str, intent: str, needs_human: bool = False, 
             f'"needs_human": {"true" if needs_human else "false"}, "handoff_reason": {reason}}}')
 
 
+# A call sells more than a text chat, where the lead can leave at any moment: Gemma never offers texting as the way
+# out, tries once more when they're only busy (code does this for the usual wordings: pipeline._busy_plan), and
+# respects a real no
+_CALL_FIRST_RULES = """   - A short phone call with our agent is what helps the customer most. NEVER suggest texting or chatting here instead of a call (never "Would you prefer to keep chatting by text?").
+   - If they can't talk right now ("I'm working", "busy", "at work", "driving"), that means "not now", not "no". Say the call only takes about 5 minutes and ask what time suits them better. Do this once; if they still can't, say they can tell us a time whenever it suits them.
+   - If they clearly don't want a call ("don't call me", "we'll call you", "text only"), accept it in 1 friendly sentence and don't bring up a call again unless they do.
+"""
+
+
 def _rules_section(mode: str, non_latin: bool, with_collected: bool = True) -> str:
     """
     The fixed rules and examples, trimmed to what this conversation needs. `mode`:
@@ -374,10 +383,10 @@ def _rules_section(mode: str, non_latin: bool, with_collected: bool = True) -> s
              + (", collecting qualification answers" if qualify else "") + """).
    - When the customer needs a sales agent (e.g. specific pricing, custom quotes, detailed rates, underwriting, policy binding), says yes to seeing options or a quote, or asks to speak with someone:
      Answer what you can, then ask WHEN our agent should call, exactly as "If they need an agent" under CUSTOMER CONTEXT says. Never just say an agent will reach out.
-     If they'd rather keep it to text (e.g. "just text me"), don't offer a call: say a licensed agent will follow up with them here by text.
+     If they ask to keep it to text (e.g. "just text me"), don't offer a call: say a licensed agent will follow up with them here by text.
      Set "needs_human": true and provide "handoff_reason": "Question requires sales agent assistance".
    - If the customer agrees to a call from an agent: confirm it in 1 short sentence (repeat their time if they gave one), set "needs_human": true and "handoff_reason": "Wants a call - best time: <their time, or 'not given'>".
-   - Once a conversation is marked as "needs_human", it MUST STAY in "needs_human" status. If the customer sends a follow-up question (e.g. office hours, address), answer directly in 1 short sentence and keep "needs_human": true so the lead remains in the agent review queue until an agent manually resolves it.
+""" + (_CALL_FIRST_RULES if mode != "not_fit" else "") + """   - Once a conversation is marked as "needs_human", it MUST STAY in "needs_human" status. If the customer sends a follow-up question (e.g. office hours, address), answer directly in 1 short sentence and keep "needs_human": true so the lead remains in the agent review queue until an agent manually resolves it.
 """,
              """9. MULTILINGUAL & NATURAL LANGUAGE MATCHING:
    - You are completely multilingual and fluent in all languages, including Hindi (हिन्दी & Hinglish), Chinese (中文), Spanish (Español), etc.
@@ -834,7 +843,9 @@ LEAD DETAILS (everything we already know about this customer from their lead for
                     "- If the customer agrees or says yes (e.g. 'yes', 'sure', 'yep', 'please', 'connect me', 'sounds good', 'okay', 'yeah', 'call me', 'text me'):\n"
                     "  Confirm the call in 1 short friendly sentence, repeating their time if they gave one (e.g. 'Perfect, an agent will call you around 3pm!').\n"
                     "  Set 'needs_human': true and 'handoff_reason': 'Wants a call - best time: <their time, or not given>'. Do not ask for anything else.\n"
-                    "- If the customer declines (e.g. 'no', 'not yet', 'no thanks', 'just looking'):\n"
+                    "- If they're only busy (e.g. 'I'm working', 'not now', 'at work'): say the call only takes about 5 minutes and ask what time\n"
+                    "  suits them better. Once only, and never offer to text instead. Keep 'needs_human': false.\n"
+                    "- If the customer declines (e.g. 'no', 'not yet', 'no thanks', 'just looking', 'don't call me'):\n"
                     "  Acknowledge politely in 1 short sentence ('No problem at all! Let us know if you need anything else.') and keep 'needs_human': false.\n"
                     "- If the customer asks another general question:\n"
                     "  Answer directly based on business knowledge and keep 'needs_human': false.\n"
