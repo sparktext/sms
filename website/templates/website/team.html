@@ -1,0 +1,96 @@
+{% extends "website/base.html" %}
+{% load static %}
+
+{% block title %}Our Team — SparkText{% endblock %}
+{% block meta_description %}Meet the people building SparkText: co-founder Rizwan Shaikh, and co-founder and Chief Product Officer Ranjit Nirmale.{% endblock %}
+
+{% block nav_team %}nav-active{% endblock %}
+
+{% block content %}
+
+<!-- ═══════════════════════════ HERO ═══════════════════════════ -->
+<section class="relative bg-white pt-24 pb-28 sm:pt-32 sm:pb-36 subtle-dots overflow-hidden" aria-label="Team hero">
+  <div class="relative max-w-4xl mx-auto px-4 sm:px-6 lg:px-8 text-center">
+    <span class="fade-in inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full border border-gray-200 bg-gray-50/80 text-xs font-medium tracking-wide text-gray-600 mb-8">
+      Our team
+    </span>
+    <h1 class="fade-in-2 text-4xl sm:text-5xl lg:text-6xl font-light tracking-tight text-gray-950 leading-tight">
+      The people behind<br><span class="font-medium text-gray-950">SparkText</span>
+    </h1>
+  </div>
+</section>
+
+
+<!-- ═══════════════════════════ PEOPLE ═══════════════════════════ -->
+<section class="py-24 sm:py-32 bg-gray-50 border-y border-gray-100" aria-label="Team members">
+  <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+    <div class="grid grid-cols-1 lg:grid-cols-2 gap-6 lg:gap-8">
+
+      <article id="team-rizwan-shaikh" class="bg-white border border-gray-200/80 rounded-2xl p-8 sm:p-9 shadow-xs">
+        <div class="flex flex-col sm:flex-row sm:items-center gap-6 mb-8">
+          <img src="{% static 'img/team/rizwan-shaikh.jpg' %}" alt="Rizwan Shaikh" width="144" height="144"
+            class="w-36 h-36 rounded-2xl object-cover shrink-0">
+          <div>
+            <h2 class="text-2xl font-medium tracking-tight text-gray-950 mb-1">Rizwan Shaikh</h2>
+            <p class="text-sm font-medium text-blue-600 mb-1">Co-founder</p>
+            <p class="text-sm font-light text-gray-500">San Francisco Bay Area</p>
+          </div>
+        </div>
+        <div class="space-y-5 text-base font-light text-gray-600 leading-relaxed">
+          <p>
+            Rizwan Shaikh is a co-founder of SparkText and an insurance agency owner focused on customer growth and
+            acquisition. Since June 2024, he has been President of Pacific Haven Insurance Solutions, leading the
+            agency&rsquo;s growth and the work of acquiring new customers.
+          </p>
+          <p>
+            Previously, he worked as a Continuous Improvement Engineer at FreshRealm and Blue Apron, focused on process
+            and operations optimization. A Lean Six Sigma Black Belt, he earned a Master&rsquo;s degree in Industrial
+            Technology from CSU Fresno and a BE in Mechanical Engineering from the University of Mumbai. His background
+            connects customer growth with the operational discipline behind it.
+          </p>
+        </div>
+      </article>
+
+      <article id="team-ranjit-nirmale" class="bg-white border border-gray-200/80 rounded-2xl p-8 sm:p-9 shadow-xs">
+        <div class="flex flex-col sm:flex-row sm:items-center gap-6 mb-8">
+          <img src="{% static 'img/team/ranjit-nirmale.jpg' %}" alt="Ranjit Nirmale" width="144" height="144"
+            class="w-36 h-36 rounded-2xl object-cover shrink-0">
+          <div>
+            <h2 class="text-2xl font-medium tracking-tight text-gray-950 mb-1">Ranjit Nirmale</h2>
+            <p class="text-sm font-medium text-blue-600 mb-1">Co-founder &amp; Chief Product Officer</p>
+            <p class="text-sm font-light text-gray-500">San Jose, California</p>
+          </div>
+        </div>
+        <div class="space-y-5 text-base font-light text-gray-600 leading-relaxed">
+          <p>
+            Ranjit joins SparkText as Co-founder and Chief Product Officer, after working with the founding team in the
+            background for the past year. The build has just kicked off, and he is building it with the engineering team.
+          </p>
+          <p>
+            He has spent 25 years in product design and UX, starting in enterprise software at SAP, CA Technologies, and
+            Dell EMC, then building design organizations and products at Visa, PayPal, and Meta. Most of that work has
+            addressed the same problem SparkText faces: taking something complex and fragmented, and making it simple
+            enough that people can actually use it, and trust it.
+          </p>
+        </div>
+      </article>
+
+    </div>
+  </div>
+</section>
+
+
+<!-- ═══════════════════════════ CONTACT CTA ═══════════════════════════ -->
+<section class="py-32 sm:py-40 bg-white text-center" aria-label="Contact CTA">
+  <div class="max-w-2xl mx-auto px-4 sm:px-6 lg:px-8">
+    <h2 class="text-3xl sm:text-4xl font-light tracking-tight text-gray-950 mb-8">
+      Want to talk to us?
+    </h2>
+    <a href="/contact/" id="team-contact-btn"
+      class="inline-flex items-center px-6 py-3 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-medium text-sm shadow-xs transition-colors">
+      Get in touch &rarr;
+    </a>
+  </div>
+</section>
+
+{% endblock %}

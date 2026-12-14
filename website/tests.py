@@ -1,2 +1,16 @@
+from django.contrib.staticfiles import finders
+from django.test import TestCase
 
-# Create your tests here.
+
+class TeamPageTests(TestCase):
+    def test_both_founders_with_their_photos(self):
+        html = self.client.get("/team/").content.decode()
+        for name, role, photo in (("Rizwan Shaikh", "Co-founder", "rizwan-shaikh"),
+                                  ("Ranjit Nirmale", "Co-founder &amp; Chief Product Officer", "ranjit-nirmale")):
+            self.assertIn(f">{name}</h2>", html)
+            self.assertIn(f">{role}</p>", html)
+            self.assertIn(f"img/team/{photo}", html)
+            self.assertIsNotNone(finders.find(f"img/team/{photo}.jpg"))
+
+    def test_linked_from_every_page(self):
+        self.assertEqual(self.client.get("/about/").content.decode().count('href="/team/"'), 3)   # menu, phone, footer
