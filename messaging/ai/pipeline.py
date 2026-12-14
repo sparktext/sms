@@ -149,6 +149,11 @@ def _trigger_handoff(
 
         # Slack: a chat that needs a person (calls have their own alerts)
         if not (reason or "").startswith(("Wants a call", "🔥")):
+            try:                                 # reminders until a person answers (messaging/reply_watch.py)
+                from messaging.reply_watch import on_handoff
+                on_handoff(conversation)
+            except Exception as exc:
+                logger.warning("Handoff reminders not started for conversation %s: %s", conversation.id, exc)
             from core import slack
             agent = conversation.assigned_to
             slack.notify(conversation.organization, "needs_human",

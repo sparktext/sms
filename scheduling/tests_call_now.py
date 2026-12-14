@@ -352,7 +352,9 @@ class HotLeadTests(TeamCallTestCase):
         self.client.force_login(self.agent2)
         self.assertEqual(self.client.post(f"/calls/hot/{event.id}/answer/").status_code, 200)
         r = self.client.post(f"/calls/{event.id}/outcome/", {"stage": "No Answer"})
-        self.assertEqual(r.json(), {"status": "success", "stage": "No Answer", "chat_url": f"/inbox/{conv.id}/"})
+        retry = CalendarEvent.objects.filter(conversation=conv).exclude(pk=event.pk).get()   # the next try is booked
+        self.assertEqual(r.json(), {"status": "success", "stage": "No Answer", "retry_id": retry.id,
+                                    "chat_url": f"/inbox/{conv.id}/"})
         event.refresh_from_db()
         conv.contact.refresh_from_db()
         self.assertEqual(conv.contact.custom_fields["stage"], "No Answer")

@@ -247,3 +247,75 @@ class RunTogetherRelativeTimesTests(TestCase):
         for text in ("can you schedule it for afteran hour", "inan hour", "afteran hour pls"):
             self.assertEqual(_relative_delay(text), timedelta(hours=1), text)
         self.assertIsNone(_relative_delay("whatever works"))
+
+
+class AgentCallRemindersTests(ClockTestCase):
+    """The agent's own nudge 5 minutes after a call's time, and the next try after No Answer / Voicemail."""
+    def booked(self, minutes_ago, **extra):
+        conv = self.conv("CA", assigned=self.agent)
+        event, _ = calls.book_call(contact=conv.contact, user=self.agent, conversation=conv,
+                                   start=timezone.now() - timedelta(minutes=minutes_ago))
+        if extra:
+            CalendarEvent.objects.filter(pk=event.pk).update(**extra)
+            event.refresh_from_db()
+        return conv, event
+
+    def alerts(self, stage):
+        return [(uid, p["reminder"]) for uid, p in self.sent
+                if p.get("event") == "call_reminder" and p["reminder"]["stage"] == stage]
+
+    def test_did_you_make_this_call_goes_to_the_agent_5_minutes_after(self):
+        self.booked(minutes_ago=4)
+        self.assertEqual(calls.remind_unmarked_calls(), 0)              # not yet
+        conv, event = self.booked(minutes_ago=6)
+        send_due_reminders()                                             # the worker's loop runs it
+        [(uid, alert)] = self.alerts("unmarked")
+        self.assertEqual((uid, alert["event_id"], alert["title"]), (self.agent.id, event.id,
+                                                                     "📞 Did you make this call?"))
+        self.assertIn("Mark it as called", alert["body"])
+        self.assertEqual(calls.remind_unmarked_calls(), 0)               # once per call
+        calls.book_call(contact=conv.contact, user=self.agent, conversation=conv, event=event,
+                        start=timezone.now() - timedelta(minutes=7))     # moved: asked again for the new time
+        self.assertEqual(calls.remind_unmarked_calls(), 1)
+
+    def test_calls_marked_done_urgent_or_old_are_left_alone(self):
+        self.booked(minutes_ago=8, answered_at=timezone.now())
+        self.booked(minutes_ago=8, status=CalendarEvent.Status.COMPLETED)
+        self.booked(minutes_ago=8, urgent=True)                          # "call me now" has its own alerts
+        self.booked(minutes_ago=120)                                     # long past
+        self.assertEqual(calls.remind_unmarked_calls(), 0)
+
+    def outcome(self, event, stage):
+        self.client.force_login(self.agent)
+        r = self.client.post(f"/calls/{event.id}/outcome/", {"stage": stage})
+        self.assertEqual(r.status_code, 200, r.content)
+        return r.json()
+
+    def notes(self, conv):
+        return list(Message.objects.filter(conversation=conv, sender_type=Message.SenderType.SYSTEM)
+                    .values_list("body", flat=True))
+
+    def test_no_answer_books_the_next_try_up_to_three(self):
+        conv, first = self.booked(minutes_ago=1)
+        retry_id = self.outcome(first, "No Answer")["retry_id"]
+        second = CalendarEvent.objects.get(pk=retry_id)
+        self.assertEqual((second.user, second.contact, second.conversation, second.status),
+                         (self.agent, conv.contact, conv, CalendarEvent.Status.SCHEDULED))
+        self.assertGreaterEqual(second.start_at, timezone.now() + timedelta(hours=2) - timedelta(minutes=1))
+        self.assertTrue(calls.can_call_at(second.start_at, calls.lead_timezone(conv.contact, self.org), self.org))
+        self.assertTrue(any("try 2 of 3 is booked" in n and "just tried calling" in n for n in self.notes(conv)))
+        self.assertTrue(self.alerts("booked"))                           # the agent sees it on their screen
+
+        third = CalendarEvent.objects.get(pk=self.outcome(second, "Voicemail")["retry_id"])
+        self.assertGreater(third.start_at, timezone.now() + timedelta(hours=20))        # the next day
+        self.assertIsNone(self.outcome(third, "No Answer")["retry_id"])                 # three in a row: stop
+        self.assertTrue(any("3 calls in a row didn't reach" in n for n in self.notes(conv)))
+
+    def test_no_retry_when_they_talked_or_a_call_is_already_booked(self):
+        conv, event = self.booked(minutes_ago=1)
+        self.assertIsNone(self.outcome(event, "Talked")["retry_id"])
+        conv, event = self.booked(minutes_ago=1)
+        calls.book_call(contact=conv.contact, user=self.agent, conversation=conv,
+                        start=timezone.now() + timedelta(days=1))           # already on the calendar
+        self.assertIsNone(self.outcome(event, "No Answer")["retry_id"])
+        self.assertEqual(CalendarEvent.objects.filter(contact=conv.contact).count(), 2)

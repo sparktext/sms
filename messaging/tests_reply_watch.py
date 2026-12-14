@@ -18,7 +18,7 @@ from messaging.services import send_message
 
 
 @override_settings(MESSAGING_PROVIDER="fake", AI_CLIENT="fake")
-class ReplyRemindersTests(TestCase):
+class ReminderBase(TestCase):
     def setUp(self):
         FakeAIClient.reset()
         self.org = Organization.objects.create(name="Watch Org", slug="watch-org",
@@ -62,6 +62,8 @@ class ReplyRemindersTests(TestCase):
         self.slacked.clear()
         return reply_watch.send_due_reply_reminders(at)
 
+
+class ReplyRemindersTests(ReminderBase):
     @patch("messaging.reply_watch.in_working_hours", return_value=True)
     def test_reminders_at_5_7_9_then_owner_and_admins_at_11(self, _):
         self.take_over()
@@ -111,8 +113,8 @@ class ReplyRemindersTests(TestCase):
         self.assertIsNone(self.conv.awaiting_reply_since)
 
     def test_a_text_just_before_closing_gets_the_full_schedule_after_opening(self):
-        """4:58 PM text, office 9-5: nothing overnight, then 5, 7, 9 min reminders and owner/admins at 11 from 9 AM
-        (it used to fire everything at once at 9:00 and escalate at 9:06)."""
+        """4:58 PM text, office 9-5: nothing overnight; at 9 AM the morning list, then 5, 7, 9 min reminders and
+        owner/admins at 11 from 9 AM (it used to fire everything at once at 9:00 and escalate at 9:06)."""
         from datetime import datetime, time
         from zoneinfo import ZoneInfo
         Organization.objects.filter(pk=self.org.pk).update(timezone="America/Los_Angeles", call_start=time(9),
@@ -127,8 +129,11 @@ class ReplyRemindersTests(TestCase):
         self.assertIsNotNone(self.conv.awaiting_reply_since)                     # in hours: the clock started
         self.assertEqual(self.tick(tue(17, 10)), 0)                              # closed: held
         self.assertEqual(self.tick(wed(3, 0)), 0)
-        self.assertEqual(self.tick(wed(9, 0, 10)), 0)                            # opened: clock restarts at 9:00
-        self.conv.refresh_from_db()
+        self.assertEqual(self.tick(wed(9, 0, 10)), 1)                            # opened: the morning list
+        self.assertEqual([(uid, p["reminder"]["stage"]) for uid, p in self.pushed], [(self.agent.id, "overnight")])
+        self.assertEqual(self.pushed[0][1]["reminder"]["title"], "🌅 1 lead waited for you overnight")
+        self.assertEqual(self.tick(wed(9, 1)), 0)                                # ...once
+        self.conv.refresh_from_db()                                              # and the clock restarts at 9:00
         self.assertEqual(self.conv.awaiting_reply_since, wed(9, 0))
         self.assertEqual(self.tick(wed(9, 4)), 0)
         for minute in (5, 7, 9):
@@ -165,7 +170,8 @@ class ReplyRemindersTests(TestCase):
         self.take_over()
         with patch("messaging.reply_watch.in_working_hours", return_value=False):
             msg = self.lead_says("are you there?", timezone.now())
-            self.assertIsNone(self.conv.awaiting_reply_since)                        # no reminders after hours
+            self.assertIsNotNone(self.conv.awaiting_reply_since)    # waits for opening (the agent follows up then)
+            self.assertEqual(self.tick(timezone.now() + timedelta(hours=1)), 0)     # ...nothing after hours
             FakeAIClient.push_response({"reply": "We're closed now; Xander will follow up when we open!",
                                         "intent": "answer", "collected": {}, "needs_human": False,
                                         "handoff_reason": None, "checks": {}})
@@ -262,3 +268,123 @@ class NoSecondCallAfterTheyWereReachedTests(TestCase):
             self.assertFalse(self.wanted(text), text)
         for text in ("sorry I missed your call", "thanks! can you call me again tomorrow?", "please call me"):
             self.assertTrue(self.wanted(text), text)
+
+
+class HandoffRemindersTests(ReminderBase):
+    """Gemma handed the chat to a person and nobody has answered the lead: 5, 15, 30 min, then owner/admins at 60."""
+    def setUp(self):
+        super().setUp()
+        self.t0 = timezone.now().replace(microsecond=0)
+        User.objects.filter(organization=self.org).update(is_available_for_leads=False)
+        self.hours = patch("messaging.reply_watch.in_working_hours", return_value=True)
+        self.hours.start()
+        self.addCleanup(lambda: self.hours.stop() if self.hours_on else None)
+        self.hours_on = True
+
+    def hand_off(self, assigned=None):
+        Conversation.objects.filter(pk=self.conv.pk).update(status=Conversation.Status.NEEDS_HUMAN,
+                                                            assigned_to=assigned, handoff_reason="Wants a quote")
+        self.conv.refresh_from_db()
+        reply_watch.on_handoff(self.conv, self.t0)
+        self.conv.refresh_from_db()
+
+    def at(self, minutes, seconds=0):
+        return self.t0 + timedelta(minutes=minutes, seconds=seconds)
+
+    def test_the_agent_at_5_15_and_30_then_owner_and_admins_at_60(self):
+        self.hand_off(assigned=self.agent)
+        self.assertEqual(self.conv.awaiting_kind, "handoff")
+        self.assertEqual(self.tick(self.at(4)), 0)
+        for minute in (5, 15, 30):
+            self.assertEqual(self.tick(self.at(minute)), 1, minute)
+            self.assertEqual([uid for uid, _ in self.pushed], [self.agent.id])
+            self.assertEqual(self.pushed[0][1]["reminder"]["title"], "⚠️ Christopher Lewis is waiting for you")
+            self.assertEqual(self.slacked[0][0], "reply_waiting")
+            self.assertEqual(self.tick(self.at(minute, 30)), 0)
+        self.assertEqual(self.tick(self.at(59)), 0)
+        self.assertEqual(self.tick(self.at(60)), 1)
+        self.assertEqual(sorted(uid for uid, _ in self.pushed), sorted([self.owner.id, self.admin.id]))
+        self.assertIn("waited 60 min for a person · assigned to Xander", self.pushed[0][1]["reminder"]["title"])
+        self.assertEqual(self.slacked[0][0], "reply_unanswered")
+        self.assertEqual(self.tick(self.at(90)), 0)                              # once
+
+    def test_nobody_has_it_everyone_available_is_reminded(self):
+        # Manual Team Queue (or everyone was full): the chat waits unassigned for someone to pick it up
+        User.objects.filter(pk__in=[self.agent.pk, self.admin.pk]).update(is_available_for_leads=True)
+        self.hand_off(assigned=None)
+        self.assertEqual(self.tick(self.at(5)), 1)
+        self.assertEqual(sorted(uid for uid, _ in self.pushed), sorted([self.agent.id, self.admin.id]))
+        self.assertEqual(self.pushed[0][1]["reminder"]["title"],
+                         "⚠️ Christopher Lewis needs a person · nobody has picked it up")
+        User.objects.filter(organization=self.org).update(is_available_for_leads=False)
+        self.assertEqual(self.tick(self.at(15)), 1)                             # nobody Available: the whole team
+        self.assertEqual(len(self.pushed), 3)
+        Conversation.objects.filter(pk=self.conv.pk).update(assigned_to=self.agent)   # someone picks it up
+        self.assertEqual(self.tick(self.at(30)), 1)
+        self.assertEqual([uid for uid, _ in self.pushed], [self.agent.id])
+
+    def test_a_new_text_from_the_lead_reminds_right_away(self):
+        self.hand_off(assigned=self.agent)
+        self.lead_says("hello??", self.at(2))
+        Conversation.objects.filter(pk=self.conv.pk).update(last_inbound_at=self.at(2))
+        self.assertEqual(self.tick(self.at(2, 5)), 1)
+        self.assertEqual(self.pushed[0][1]["reminder"]["title"],
+                         "💬 Christopher Lewis texted again and is still waiting for a person")
+        self.assertEqual(self.pushed[0][1]["reminder"]["body"], "hello??")
+        self.assertEqual(self.tick(self.at(2, 10)), 0)                          # once per new text
+        self.assertEqual(self.tick(self.at(5)), 1)                              # the schedule carries on
+
+    def test_a_reply_resolving_or_closing_stops_them(self):
+        self.hand_off(assigned=self.agent)
+        send_message(self.conv, "Hi Christopher, Xander here!", user=self.agent)
+        self.conv.refresh_from_db()
+        self.assertIsNone(self.conv.awaiting_reply_since)
+        self.assertEqual(self.tick(self.at(5)), 0)
+        for status in (Conversation.Status.OPEN, Conversation.Status.CLOSED):   # resolved / closed without a reply
+            Conversation.objects.filter(pk=self.conv.pk).update(awaiting_reply_since=None)
+            self.hand_off(assigned=self.agent)
+            Conversation.objects.filter(pk=self.conv.pk).update(status=status)
+            self.assertEqual(self.tick(self.at(5)), 0, status)
+            self.conv.refresh_from_db()
+            self.assertIsNone(self.conv.awaiting_reply_since, status)
+
+    def test_gemma_handing_over_starts_it_but_not_for_a_call(self):
+        Organization.objects.filter(pk=self.org.pk).update(lead_routing_strategy="disabled")   # Manual Team Queue
+        for reason, started in (("Customer is upset and wants a manager", True),
+                                ("Wants a call - best time: not given", False)):
+            Conversation.objects.filter(pk=self.conv.pk).update(status="open", awaiting_reply_since=None,
+                                                                awaiting_kind="reply")
+            self.conv.refresh_from_db()
+            msg = self.lead_says("how much for 2 cars?", timezone.now())
+            FakeAIClient.push_response({"reply": "Let me get an agent for you.", "intent": "handoff", "collected": {},
+                                        "needs_human": True, "handoff_reason": reason, "checks": {}})
+            process_ai_job(AIJob.objects.create(conversation=self.conv, trigger_message=msg, status="pending",
+                                                run_after=timezone.now()))
+            self.conv.refresh_from_db()
+            self.assertEqual(self.conv.status, "needs_human", reason)
+            self.assertIsNone(self.conv.assigned_to)                             # manual queue: unassigned
+            self.assertEqual((self.conv.awaiting_reply_since is not None, self.conv.awaiting_kind),
+                             (started, "handoff" if started else "reply"), reason)
+
+    def test_overnight_chats_come_as_one_list_per_person(self):
+        from datetime import datetime, time
+        from zoneinfo import ZoneInfo
+        self.hours.stop()                                                        # the real office hours
+        self.hours_on = False
+        Organization.objects.filter(pk=self.org.pk).update(timezone="America/Los_Angeles", call_start=time(9),
+                                                           call_end=time(17), call_days=[0, 1, 2, 3, 4])
+        la = ZoneInfo("America/Los_Angeles")
+        self.t0 = datetime(2026, 12, 8, 22, 0, tzinfo=la)                       # Tue 10 PM: closed
+        self.hand_off(assigned=self.agent)
+        other = Contact.objects.create(organization=self.org, phone="+14155550902", first_name="Maria")
+        conv2 = Conversation.objects.create(organization=self.org, contact=other, phone_number=self.conv.phone_number,
+                                            status=Conversation.Status.NEEDS_HUMAN, assigned_to=self.agent)
+        reply_watch.on_handoff(conv2, self.t0 + timedelta(hours=2))
+        self.assertEqual(self.tick(datetime(2026, 12, 9, 6, 0, tzinfo=la)), 0)   # still closed
+        self.assertEqual(self.tick(datetime(2026, 12, 9, 9, 0, 20, tzinfo=la)), 1)
+        item = self.pushed[0][1]["reminder"]
+        self.assertEqual((self.pushed[0][0], item["stage"], item["title"]),
+                         (self.agent.id, "overnight", "🌅 2 leads waited for you overnight"))
+        self.assertEqual(item["body"], "Christopher Lewis, Maria")
+        self.assertEqual(self.tick(datetime(2026, 12, 9, 9, 4, tzinfo=la)), 0)
+        self.assertEqual(self.tick(datetime(2026, 12, 9, 9, 5, tzinfo=la)), 2)  # then each, counted from 9:00
