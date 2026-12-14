@@ -30,14 +30,14 @@ class LeadRemindersBase(TestCase):
                                               role=User.Role.AGENT, first_name="Xander", last_name="Smith")
         self.phone = PhoneNumber.objects.create(organization=self.org, e164="+14155550800", is_active=True)
         self.lead = self.new_lead("Anna", "Gil", "+14155550801")
-        self.pushed, self.slacked = [], []
+        self.pushed, self.slacked, self.links = [], [], []
         hours = patch("messaging.reply_watch.in_working_hours", return_value=True)
         self.hours = hours.start()
         self.addCleanup(hours.stop)
         for p in (patch("messaging.ws_broadcast.broadcast_user_event",
                         side_effect=lambda uid, payload: self.pushed.append((uid, payload["reminder"]))),
-                  patch.object(slack, "notify", side_effect=lambda org, key, title, lines=(), *a, **k:
-                               self.slacked.append((key, title, list(lines))))):
+                  patch.object(slack, "notify", side_effect=lambda org, key, title, lines=(), link="", label="", **k:
+                               self.slacked.append((key, title, list(lines))) or self.links.append((link, label)))):
             p.start()
             self.addCleanup(p.stop)
 
@@ -55,6 +55,7 @@ class LeadRemindersBase(TestCase):
     def tick(self, at):
         self.pushed.clear()
         self.slacked.clear()
+        self.links.clear()
         return reminders.send_due_lead_reminders(at)
 
     def titles(self, user=None):
@@ -123,6 +124,7 @@ class QuoteFollowUpTests(LeadRemindersBase):
         [(uid, item)] = self.pushed
         self.assertEqual(item["title"], "📄 2 quotes are waiting on a reply")
         self.assertEqual(item["body"], "Bo Lee (3 days), Anna Gil (2 days)")      # longest-waiting first
+        self.assertEqual(self.links, [("/inbox/", "Open the inbox")])                # several: the inbox
         self.assertTrue(item["url"].startswith("/inbox/"))
         bell = reminders.bell_items_for(self.agent, T0 + timedelta(days=2, hours=1))
         self.assertEqual(sorted(i["title"] for i in bell), ["📄 Anna Gil hasn't replied since the quote (2 days)",
@@ -177,8 +179,10 @@ class RenewalTests(LeadRemindersBase):
         self.renews(30)
         self.tick(T0)
         self.assertEqual(self.titles(self.agent), ["📅 Shen Zhang's policy renews Jan 6 (in 30 days)"])
-        self.assertEqual(self.slacked[0][:2], ("renewal_soon", "📅 1 policy renews in the next 30 days: a good time "
-                                                               "to reach out"))
+        self.assertEqual(self.slacked, [("renewal_soon", "📅 1 policy renews in the next 30 days: a good time to "
+                                                          "reach out", ["Xander Smith: Shen Zhang (Jan 6, in 30 days)"])])
+        chat = Conversation.objects.get(contact__first_name="Shen").id
+        self.assertEqual(self.links, [(f"/inbox/{chat}/", "Open the chat")])         # one lead: its chat
         self.tick(T0 + timedelta(hours=1))
         self.tick(T0 + timedelta(days=5))
         self.assertEqual(self.pushed, [])

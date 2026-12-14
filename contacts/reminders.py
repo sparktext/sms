@@ -219,20 +219,26 @@ def _push(user, item) -> None:
 
 
 def _slack(org, kind, due) -> None:
-    """One message for the channel: each agent (an @mention when tagged) and their leads."""
+    """One message for the channel: each agent (an @mention when tagged) and their leads. One lead: a button to its
+    chat; several: to the inbox."""
     from core import slack
     by_agent: dict[str, list] = {}
     for contact, agent, note, _ in due:
         who = slack.person(agent) if agent else "Owners & admins (nobody else has these)"
-        by_agent.setdefault(who, []).append(f"{_name(contact)} ({note})")
+        when = note.replace(" (", ", ").removesuffix(")")               # "Jan 16 (in 30 days)" -> "Jan 16, in 30 days"
+        by_agent.setdefault(who, []).append(f"{_name(contact)} ({when})")
     lines = [f"{who}: {', '.join(names[:10])}" + (f" and {len(names) - 10} more" if len(names) > 10 else "")
              for who, names in sorted(by_agent.items(), key=lambda kv: kv[0].startswith("Owners"))]
     n = len(due)
+    link, label = (_lead_url(due[0][0]), "Open the chat") if n == 1 else ("/inbox/", "Open the inbox")
+    if link.startswith("/contacts/"):
+        label = "Open the lead"
     if kind == "quote":
-        slack.notify(org, "quote_followup", f"📄 {n} quote{'' if n == 1 else 's'} waiting on a reply", lines)
+        slack.notify(org, "quote_followup", f"📄 {n} quote{'' if n == 1 else 's'} waiting on a reply", lines,
+                     link, label)
     else:
         slack.notify(org, "renewal_soon", f"📅 {n} {'policy renews' if n == 1 else 'policies renew'} in the next "
-                                          f"{RENEWAL_AHEAD} days: a good time to reach out", lines)
+                                          f"{RENEWAL_AHEAD} days: a good time to reach out", lines, link, label)
 
 
 def _send(org, kind, due, now) -> int:
