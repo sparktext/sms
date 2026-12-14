@@ -11,6 +11,7 @@ class TeamPageTests(TestCase):
             self.assertIn(f">{role}</p>", html)
             self.assertIn(f"img/team/{photo}", html)
             self.assertIsNotNone(finders.find(f"img/team/{photo}.jpg"))
+        self.assertLess(html.index("Ranjit Nirmale</h2>"), html.index("Rizwan Shaikh</h2>"))
 
     def test_linked_from_every_page(self):
         self.assertEqual(self.client.get("/about/").content.decode().count('href="/team/"'), 3)   # menu, phone, footer
