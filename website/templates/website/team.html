@@ -9,7 +9,7 @@
 {% block content %}
 
 <!-- ═══════════════════════════ HERO ═══════════════════════════ -->
-<section class="relative bg-white pt-24 pb-28 sm:pt-32 sm:pb-36 subtle-dots overflow-hidden" aria-label="Team hero">
+<section class="relative bg-white pt-20 pb-20 sm:pt-28 sm:pb-24 subtle-dots overflow-hidden" aria-label="Team hero">
   <div class="relative max-w-4xl mx-auto px-4 sm:px-6 lg:px-8 text-center">
     <span class="fade-in inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full border border-gray-200 bg-gray-50/80 text-xs font-medium tracking-wide text-gray-600 mb-8">
       Our team
@@ -22,56 +22,60 @@
 
 
 <!-- ═══════════════════════════ PEOPLE ═══════════════════════════ -->
-<section class="py-24 sm:py-32 bg-gray-50 border-y border-gray-100" aria-label="Team members">
-  <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-    <div class="grid grid-cols-1 lg:grid-cols-2 gap-6 lg:gap-8">
+<section class="py-20 sm:py-28 bg-gray-50 border-y border-gray-100" aria-label="Team members">
+  <div class="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8">
+    <div class="space-y-24 sm:space-y-32">
 
-      <article id="team-rizwan-shaikh" class="bg-white border border-gray-200/80 rounded-2xl p-8 sm:p-9 shadow-xs">
-        <div class="flex flex-col sm:flex-row sm:items-center gap-6 mb-8">
-          <img src="{% static 'img/team/rizwan-shaikh.jpg' %}" alt="Rizwan Shaikh" width="144" height="144"
-            class="w-36 h-36 rounded-2xl object-cover shrink-0">
-          <div>
-            <h2 class="text-2xl font-medium tracking-tight text-gray-950 mb-1">Rizwan Shaikh</h2>
-            <p class="text-sm font-medium text-blue-600 mb-1">Co-founder</p>
-            <p class="text-sm font-light text-gray-500">San Francisco Bay Area</p>
-          </div>
+      <article id="team-rizwan-shaikh" class="flex flex-col md:flex-row gap-10 md:gap-12 lg:gap-16">
+        <div class="w-full max-w-[330px] md:w-64 lg:w-[330px] shrink-0">
+          <img src="{% static 'img/team/rizwan-shaikh.jpg' %}" alt="Rizwan Shaikh" width="330" height="429"
+            class="w-full h-auto rounded-2xl shadow-xl shadow-blue-900/10">
+          <p class="hidden md:block mt-6 text-xl font-semibold text-gray-950">Rizwan Shaikh</p>
+          <p class="hidden md:block mt-1 text-base font-normal text-gray-800">Co-founder, SparkText</p>
+          <p class="mt-4 md:mt-1 text-sm font-normal text-gray-500">San Francisco Bay Area</p>
         </div>
-        <div class="space-y-5 text-base font-light text-gray-600 leading-relaxed">
-          <p>
-            Rizwan Shaikh is a co-founder of SparkText and an insurance agency owner focused on customer growth and
-            acquisition. Since June 2024, he has been President of Pacific Haven Insurance Solutions, leading the
-            agency&rsquo;s growth and the work of acquiring new customers.
-          </p>
-          <p>
-            Previously, he worked as a Continuous Improvement Engineer at FreshRealm and Blue Apron, focused on process
-            and operations optimization. A Lean Six Sigma Black Belt, he earned a Master&rsquo;s degree in Industrial
-            Technology from CSU Fresno and a BE in Mechanical Engineering from the University of Mumbai. His background
-            connects customer growth with the operational discipline behind it.
-          </p>
+        <div class="max-w-2xl">
+          <p class="text-sm font-semibold uppercase tracking-widest text-blue-600 mb-4">Co-founder &middot; SparkText</p>
+          <h2 class="text-4xl sm:text-5xl lg:text-6xl font-semibold tracking-tight text-gray-950 mb-8">Rizwan Shaikh</h2>
+          <div class="space-y-5 text-base lg:text-lg font-normal text-gray-700 leading-relaxed">
+            <p>
+              Rizwan Shaikh is a co-founder of SparkText and an insurance agency owner focused on customer growth and
+              acquisition. Since June 2024, he has been President of Pacific Haven Insurance Solutions, leading the
+              agency&rsquo;s growth and the work of acquiring new customers.
+            </p>
+            <p>
+              Previously, he worked as a Continuous Improvement Engineer at FreshRealm and Blue Apron, focused on process
+              and operations optimization. A Lean Six Sigma Black Belt, he earned a Master&rsquo;s degree in Industrial
+              Technology from CSU Fresno and a BE in Mechanical Engineering from the University of Mumbai. His background
+              connects customer growth with the operational discipline behind it.
+            </p>
+          </div>
         </div>
       </article>
 
-      <article id="team-ranjit-nirmale" class="bg-white border border-gray-200/80 rounded-2xl p-8 sm:p-9 shadow-xs">
-        <div class="flex flex-col sm:flex-row sm:items-center gap-6 mb-8">
-          <img src="{% static 'img/team/ranjit-nirmale.jpg' %}" alt="Ranjit Nirmale" width="144" height="144"
-            class="w-36 h-36 rounded-2xl object-cover shrink-0">
-          <div>
-            <h2 class="text-2xl font-medium tracking-tight text-gray-950 mb-1">Ranjit Nirmale</h2>
-            <p class="text-sm font-medium text-blue-600 mb-1">Co-founder &amp; Chief Product Officer</p>
-            <p class="text-sm font-light text-gray-500">San Jose, California</p>
-          </div>
+      <article id="team-ranjit-nirmale" class="flex flex-col md:flex-row gap-10 md:gap-12 lg:gap-16">
+        <div class="w-full max-w-[330px] md:w-64 lg:w-[330px] shrink-0">
+          <img src="{% static 'img/team/ranjit-nirmale.jpg' %}" alt="Ranjit Nirmale" width="330" height="429"
+            class="w-full h-auto rounded-2xl shadow-xl shadow-blue-900/10">
+          <p class="hidden md:block mt-6 text-xl font-semibold text-gray-950">Ranjit Nirmale</p>
+          <p class="hidden md:block mt-1 text-base font-normal text-gray-800">Co-founder and Chief Product Officer, SparkText</p>
+          <p class="mt-4 md:mt-1 text-sm font-normal text-gray-500">San Jose, California</p>
         </div>
-        <div class="space-y-5 text-base font-light text-gray-600 leading-relaxed">
-          <p>
-            Ranjit joins SparkText as Co-founder and Chief Product Officer, after working with the founding team in the
-            background for the past year. The build has just kicked off, and he is building it with the engineering team.
-          </p>
-          <p>
-            He has spent 25 years in product design and UX, starting in enterprise software at SAP, CA Technologies, and
-            Dell EMC, then building design organizations and products at Visa, PayPal, and Meta. Most of that work has
-            addressed the same problem SparkText faces: taking something complex and fragmented, and making it simple
-            enough that people can actually use it, and trust it.
-          </p>
+        <div class="max-w-2xl">
+          <p class="text-sm font-semibold uppercase tracking-widest text-blue-600 mb-4">Co-founder &amp; CPO &middot; SparkText</p>
+          <h2 class="text-4xl sm:text-5xl lg:text-6xl font-semibold tracking-tight text-gray-950 mb-8">Ranjit Nirmale</h2>
+          <div class="space-y-5 text-base lg:text-lg font-normal text-gray-700 leading-relaxed">
+            <p>
+              Ranjit joins SparkText as Co-founder and Chief Product Officer, after working with the founding team in the
+              background for the past year. The build has just kicked off, and he is building it with the engineering team.
+            </p>
+            <p>
+              He has spent 25 years in product design and UX, starting in enterprise software at SAP, CA Technologies, and
+              Dell EMC, then building design organizations and products at Visa, PayPal, and Meta. Most of that work has
+              addressed the same problem SparkText faces: taking something complex and fragmented, and making it simple
+              enough that people can actually use it, and trust it.
+            </p>
+          </div>
         </div>
       </article>
 
