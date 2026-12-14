@@ -12,7 +12,14 @@ A lead waiting for a person. Two kinds (Conversation.awaiting_kind):
   full), to everyone available to pick it up. At 60 minutes the owner and admins are alerted.
 - The lead texts again meanwhile: a reminder right away.
 
-Both: held outside working hours; at opening each person gets one list of what waited overnight, and the clock
+"unanswered": the lead texted and nobody answers it automatically: the AI Assistant is on Suggest (drafts only) or
+Off, and nobody has taken the chat over. Same as a hand-off: 5, 15 and 30 minutes to whoever last texted them, or the
+chat's agent, or everyone available; a new text reminds right away; owner and admins at 60 minutes.
+
+All: the first reminder (and the owner/admin alert, and the morning list) also goes to each person's email, unless
+they turned that off in My account.
+
+All: held outside working hours; at opening each person gets one list of what waited overnight, and the clock
 counts from opening. Everything stops as soon as someone replies to the lead (or the chat is closed or resolved, or
 the AI is resumed).
 """
@@ -28,7 +35,7 @@ REMINDER_GAP = timedelta(minutes=2)
 REMINDERS = 3                                     # at 5, 7 and 9 minutes; then owner/admins at 11
 HANDOFF_REMINDERS = (timedelta(minutes=5), timedelta(minutes=15), timedelta(minutes=30))
 HANDOFF_ESCALATE = timedelta(minutes=60)          # still nobody: owner/admins
-REPLY, HANDOFF = "reply", "handoff"
+REPLY, HANDOFF, UNANSWERED = "reply", "handoff", "unanswered"
 
 
 def taken_over(conversation) -> bool:
@@ -87,6 +94,12 @@ def gemma_covers(conversation, moment=None) -> bool:
     return taken_over(conversation) and not in_working_hours(conversation.organization, moment)
 
 
+def nobody_answers(conversation) -> bool:
+    """Nobody replies to this lead by themselves: the AI Assistant is on Suggest (drafts only) or Off here."""
+    from .models import AIAssistantConfig
+    return conversation.get_effective_ai_mode() in (AIAssistantConfig.Mode.SUGGEST, AIAssistantConfig.Mode.OFF)
+
+
 def on_lead_reply(conversation, message) -> None:
     """A lead texted in. A taken-over chat starts the agent's 5-minute clock (outside working hours it waits for
     opening time: Gemma told them the agent will follow up then). A handed-off chat nobody has answered starts its
@@ -96,6 +109,8 @@ def on_lead_reply(conversation, message) -> None:
         kind = REPLY
     elif conversation.status == Conversation.Status.NEEDS_HUMAN:
         kind = HANDOFF
+    elif nobody_answers(conversation):
+        kind = UNANSWERED
     else:
         return
     _start(conversation, message.created_at, kind)
@@ -147,6 +162,8 @@ def recipients(conversation) -> list:
             return [agent]
         return pool_recipients(org) or _bosses(org)
     agent = takeover_agent(conversation)
+    if conversation.awaiting_kind == UNANSWERED:
+        return [agent] if agent else (pool_recipients(org) or _bosses(org))
     return [agent] if agent else _bosses(org)
 
 
@@ -174,6 +191,15 @@ def reminder_item(conversation, stage: str, now=None, variant: str = "") -> dict
             title = (f"⚠️ {name} is waiting for you" if agent
                      else f"⚠️ {name} needs a person · nobody has picked it up")
         body = body or (conversation.handoff_reason or "")
+    elif conversation.awaiting_kind == UNANSWERED:
+        agent = takeover_agent(conversation)
+        if escalated:
+            title = (f"🚨 {name} has waited {waited} min with no reply · "
+                     + (f"{agent.first_name or agent.email}'s chat" if agent else "nobody has picked it up"))
+        elif variant == "again":
+            title = f"💬 {name} texted again and is still waiting for a reply"
+        else:
+            title = f"💬 {name} texted and is waiting for a reply" + ("" if agent else " · nobody has picked it up")
     else:
         agent = takeover_agent(conversation)
         title = (f"🚨 {name} has waited {waited} min with no reply"
@@ -197,10 +223,26 @@ def _push(users, item) -> None:
             logger.warning("Reminder for user %s not pushed: %s", user.id, exc)
 
 
+def _email(users, item, conversation) -> None:
+    """The same reminder by email, so it isn't missed away from the screen."""
+    from accounts.email_service import send_lead_waiting_email
+    phone = conversation.contact.phone
+    lines = [f"They texted: “{item['body']}”" if item["body"] else "", f"{item['when_text']} · {phone}",
+             conversation.organization.name]
+    for user in users:
+        try:
+            send_lead_waiting_email(user, item["title"], item["title"], lines, item["url"])
+        except Exception as exc:
+            logger.warning("Waiting-lead email for user %s failed: %s", user.id, exc)
+
+
 def _notify(conversation, users, stage: str, now, variant: str = "") -> None:
     from core import slack
     item = reminder_item(conversation, stage, now, variant)
     _push(users, item)
+    # Email: the first reminder of each wait, and the owner/admin alert (not every repeat)
+    if stage == "reply_escalated" or (not variant and conversation.reply_reminders_sent == 1):
+        _email(users, item, conversation)
     waited = _minutes(conversation.awaiting_reply_since, now)
     name = slack.lead_name(conversation.contact)
     lines = [item["body"]] if item["body"] else []
@@ -216,6 +258,18 @@ def _notify(conversation, users, stage: str, now, variant: str = "") -> None:
             again = "texted again and " if variant == "again" else ""
             slack.notify(conversation.organization, "reply_waiting",
                          f"⚠️ {who}: {name} {again}is waiting for a person ({waited} min)", lines, url, "Open the chat")
+        return
+    if conversation.awaiting_kind == UNANSWERED:
+        agent = takeover_agent(conversation)
+        who = slack.person(agent) if agent else "Nobody has picked it up"
+        if stage == "reply_escalated":
+            slack.notify(conversation.organization, "reply_unanswered",
+                         f"🚨 {name} has waited {waited} min and nobody has replied ({who})", lines, url,
+                         "Open the chat")
+        else:
+            again = "texted again and " if variant == "again" else ""
+            slack.notify(conversation.organization, "reply_waiting",
+                         f"💬 {who}: {name} {again}is waiting for a reply ({waited} min)", lines, url, "Open the chat")
         return
     agent = takeover_agent(conversation)
     who = slack.person(agent) if agent else "the team"
@@ -235,6 +289,10 @@ def _still_waiting(conv) -> bool:
     if conv.awaiting_kind == HANDOFF:
         # resolved (set back to Open, or the AI resumed), or someone took it over (the reply clock takes over then)
         return conv.status == Conversation.Status.NEEDS_HUMAN and not taken_over(conv)
+    if conv.awaiting_kind == UNANSWERED:
+        # until someone (or Gemma, switched back on) texts them
+        return not conv.messages.filter(direction="outbound", sender_type__in=["human", "ai"],
+                                        created_at__gt=conv.awaiting_reply_since).exists()
     return taken_over(conv)                           # the AI took the chat back
 
 
@@ -256,8 +314,18 @@ def _send_overnight(overnight: dict, now) -> int:
     """At opening: one list per person of the leads that waited overnight (instead of a pile of separate alerts)."""
     from core import slack
     sent, by_org = 0, {}
+    from accounts.email_service import send_lead_waiting_email
     for user, convs in overnight.values():
-        _push([user], _overnight_item(user, convs, now))
+        item = _overnight_item(user, convs, now)
+        _push([user], item)
+        try:
+            send_lead_waiting_email(user, item["title"], item["title"],
+                                    [f"{_lead_name(c.contact)}: “{_last_text(c)[:140]}”" if _last_text(c)
+                                     else _lead_name(c.contact) for c in convs[:15]]
+                                    + ([f"…and {len(convs) - 15} more"] if len(convs) > 15 else []),
+                                    item["url"], "Open the chat" if len(convs) == 1 else "Open the inbox")
+        except Exception as exc:
+            logger.warning("Overnight email for user %s failed: %s", user.id, exc)
         sent += 1
         for c in convs:
             by_org.setdefault(c.organization_id, (c.organization, {}))[1][c.id] = c
@@ -305,7 +373,8 @@ def send_due_reply_reminders(now=None) -> int:
                 for user in recipients(conv):
                     overnight.setdefault(user.id, (user, []))[1].append(conv)
                 continue
-            sent += _handoff_step(conv, now) if conv.awaiting_kind == HANDOFF else _reply_step(conv, now, _bosses)
+            sent += (_handoff_step(conv, now) if conv.awaiting_kind in (HANDOFF, UNANSWERED)
+                     else _reply_step(conv, now, _bosses))
         except Exception as exc:
             logger.exception("Reply reminder for conversation %s failed: %s", conv.pk, exc)
     if overnight:

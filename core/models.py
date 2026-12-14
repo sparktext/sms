@@ -240,6 +240,8 @@ class User(AbstractUser):
     languages = models.JSONField(default=list, blank=True)
     # Optional: their Slack member ID (e.g. U024BE7LH), so Slack alerts @mention them instead of writing their name
     slack_member_id = models.CharField(max_length=24, blank=True, default="")
+    # Email me when a lead is waiting for my reply (the first reminder, the owner/admin alert, the morning list)
+    email_waiting_leads = models.BooleanField(default=True, db_default=True)
 
     USERNAME_FIELD = "email"
     REQUIRED_FIELDS = []

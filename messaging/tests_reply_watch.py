@@ -392,3 +392,90 @@ class HandoffRemindersTests(ReminderBase):
                                                ["Xander: Christopher Lewis, Maria"]))
         self.assertEqual(self.tick(datetime(2026, 12, 9, 9, 4, tzinfo=la)), 0)
         self.assertEqual(self.tick(datetime(2026, 12, 9, 9, 5, tzinfo=la)), 2)  # then each, counted from 9:00
+
+
+class UnansweredRemindersTests(ReminderBase):
+    """AI Assistant on Suggest (drafts only) or Off: a lead's text nobody answers gets the 5/15/30-minute reminders,
+    and the first one (and the owner/admin alert) goes to each person's email too."""
+
+    def setUp(self):
+        super().setUp()
+        AIAssistantConfig.objects.filter(organization=self.org).update(mode="suggest")
+        self.conv.organization.refresh_from_db()
+        self.conv = Conversation.objects.select_related("organization__ai_config").get(pk=self.conv.pk)
+
+    @patch("messaging.reply_watch.in_working_hours", return_value=True)
+    def test_suggest_mode_text_reminds_everyone_available_then_owner_and_admins(self, _):
+        from django.core import mail
+        t0 = timezone.now() - timedelta(hours=2)
+        self.lead_says("Hi, how much for full coverage?", t0)
+        self.assertEqual(self.conv.awaiting_kind, reply_watch.UNANSWERED)
+        mail.outbox.clear()
+        self.tick(t0 + timedelta(minutes=4))
+        self.assertEqual(self.pushed, [])
+        self.tick(t0 + timedelta(minutes=5))
+        told = {uid for uid, _ in self.pushed}
+        self.assertIn(self.agent.id, told)                                   # nobody has it: everyone available
+        self.assertEqual(self.pushed[0][1]["reminder"]["title"],
+                         "💬 Christopher Lewis texted and is waiting for a reply · nobody has picked it up")
+        self.assertEqual(self.slacked[0][1], "💬 Nobody has picked it up: Christopher Lewis is waiting for a reply "
+                                             "(5 min)")
+        self.assertEqual(sorted(m.to[0] for m in mail.outbox), sorted(
+            User.objects.filter(organization=self.org, is_available_for_leads=True).values_list("email", flat=True)))
+        self.assertIn("They texted: “Hi, how much for full coverage?”", mail.outbox[0].body)
+        self.assertIn(f"/inbox/{self.conv.id}/", mail.outbox[0].body)
+        mail.outbox.clear()
+        self.tick(t0 + timedelta(minutes=15))
+        self.assertTrue(self.pushed)
+        self.assertEqual(mail.outbox, [])                                    # repeats: no more emails
+        self.tick(t0 + timedelta(minutes=30))
+        self.tick(t0 + timedelta(minutes=60))
+        self.assertEqual({uid for uid, _ in self.pushed}, {self.owner.id, self.admin.id})
+        self.assertEqual(sorted(m.to[0] for m in mail.outbox), ["a@watch.test", "o@watch.test"])
+        self.assertIn("has waited 60 min with no reply", mail.outbox[0].subject)
+
+    @patch("messaging.reply_watch.in_working_hours", return_value=True)
+    def test_off_mode_goes_to_whoever_texted_them_and_a_reply_stops_it(self, _):
+        AIAssistantConfig.objects.filter(organization=self.org).update(mode="off")
+        self.conv = Conversation.objects.select_related("organization__ai_config").get(pk=self.conv.pk)
+        t0 = timezone.now() - timedelta(hours=1)
+        first = send_message(self.conv, "Hi Christopher, Xander here.", user=self.agent)
+        Message.objects.filter(pk=first.pk).update(created_at=t0 - timedelta(minutes=10))     # before their text
+        self.lead_says("ok what do you need", t0)
+        self.tick(t0 + timedelta(minutes=5))
+        self.assertEqual({uid for uid, _ in self.pushed}, {self.agent.id})
+        self.assertEqual(self.pushed[0][1]["reminder"]["title"], "💬 Christopher Lewis texted and is waiting for a reply")
+        send_message(self.conv, "Just your date of birth please", user=self.agent)
+        self.tick(t0 + timedelta(minutes=15))
+        self.assertEqual(self.pushed, [])
+        self.conv.refresh_from_db()
+        self.assertIsNone(self.conv.awaiting_reply_since)
+
+    def test_gemma_answering_needs_no_reminder(self):
+        AIAssistantConfig.objects.filter(organization=self.org).update(mode="auto")
+        self.conv = Conversation.objects.select_related("organization__ai_config").get(pk=self.conv.pk)
+        self.lead_says("Hi", timezone.now())
+        self.assertIsNone(self.conv.awaiting_reply_since)
+
+    @patch("messaging.reply_watch.in_working_hours", return_value=True)
+    def test_no_email_for_someone_who_turned_it_off(self, _):
+        from django.core import mail
+        User.objects.filter(organization=self.org).update(email_waiting_leads=False)
+        t0 = timezone.now() - timedelta(hours=1)
+        self.lead_says("Hello?", t0)
+        mail.outbox.clear()
+        self.tick(t0 + timedelta(minutes=5))
+        self.assertTrue(self.pushed)
+        self.assertEqual(mail.outbox, [])
+
+    def test_my_account_switch(self):
+        self.client.force_login(self.agent)
+        page = self.client.get("/accounts/settings/account/").content.decode()
+        self.assertIn("Email me when a lead is waiting for my reply", page)
+        self.client.post("/accounts/settings/account/", {"action": "update_profile", "email_waiting_leads_shown": "1"})
+        self.agent.refresh_from_db()
+        self.assertFalse(self.agent.email_waiting_leads)
+        self.client.post("/accounts/settings/account/", {"action": "update_profile", "email_waiting_leads_shown": "1",
+                                                         "email_waiting_leads": "on"})
+        self.agent.refresh_from_db()
+        self.assertTrue(self.agent.email_waiting_leads)

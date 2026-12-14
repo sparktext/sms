@@ -1,0 +1,9 @@
+{% autoescape off %}{{ heading }}
+{% for line in lines %}
+{{ line }}{% endfor %}
+
+{{ button }}: {{ url }}
+
+---
+You get this because a lead is waiting for a reply in SparkText.
+Turn these emails off in My account: {{ settings_url }}{% endautoescape %}

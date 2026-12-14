@@ -223,3 +223,42 @@ def send_rejoin_password_email(user, org_name: str, reset_url: str) -> None:
             logger.warning("Could not send rejoin password email: %s", exc)
 
     threading.Thread(target=_dispatch, daemon=True).start()
+
+
+def _app_url(path: str) -> str:
+    base = ""
+    try:
+        from messaging.utils import get_public_base_url
+        base = (get_public_base_url() or "").rstrip("/")
+    except Exception:
+        pass
+    if not base:
+        base = getattr(settings, "PUBLIC_BASE_URL", "").rstrip("/") or (
+            "http://127.0.0.1:8000" if settings.DEBUG else "https://app.sparktext.si")
+    return f"{base}{path}"
+
+
+def send_lead_waiting_email(user, subject: str, heading: str, lines=(), path: str = "/inbox/",
+                            button: str = "Open the chat") -> bool:
+    """A lead is waiting for a reply (messaging/reply_watch.py): the same reminder by email, so it isn't missed
+    away from the screen. Skipped when the person turned these off (My account). Background thread (inline under
+    tests); never raises. Returns whether it was sent off."""
+    import threading
+    if not getattr(user, "email", "") or not getattr(user, "email_waiting_leads", True) or not user.is_active:
+        return False
+    context = {"user": user, "heading": heading, "lines": [line for line in lines if line],
+               "url": _app_url(path), "button": button, "settings_url": _app_url("/accounts/settings/account/")}
+
+    def _dispatch():
+        try:
+            _send_email_now(email_type="lead_waiting", to_address=user.email, subject=subject[:150],
+                            html_template="accounts/emails/lead_waiting_email.html",
+                            txt_template="accounts/emails/lead_waiting_email.txt", context=context, user=user)
+        except Exception as exc:
+            logger.warning("Could not send lead waiting email to user %s: %s", user.pk, exc)
+
+    if getattr(settings, "TESTING", False):
+        _dispatch()
+    else:
+        threading.Thread(target=_dispatch, daemon=True, name="lead-waiting-email").start()
+    return True

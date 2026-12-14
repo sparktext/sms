@@ -30,6 +30,17 @@
       <label>Company</label>
       <input type="text" name="company" value="{{ profile.company }}" placeholder="Acme Corp" class="auth-input">
     </div>
+    {% if user.organization_id %}
+    <div class="form-group">
+      <input type="hidden" name="email_waiting_leads_shown" value="1">
+      <label style="display:flex;align-items:flex-start;gap:8px;font-weight:500;cursor:pointer;">
+        <input type="checkbox" name="email_waiting_leads" {% if user.email_waiting_leads %}checked{% endif %} style="width:auto;margin-top:3px;">
+        <span>Email me when a lead is waiting for my reply
+          <span style="display:block;font-size:0.75rem;color:#9ca3af;font-weight:400;">The first reminder for each chat, and one list in the morning of leads who texted overnight. Sent to {{ user.email }}.</span>
+        </span>
+      </label>
+    </div>
+    {% endif %}
     {% if slack_connected %}
     <div class="form-group">
       <label for="id_slack_member_id">Slack member ID <span style="font-weight:400;color:#9ca3af;">(optional)</span></label>
