@@ -501,6 +501,7 @@ def lot_report(campaign, day: date) -> dict | None:
     Day 4...), how many were stopped (replied, opted out, called...) or aren't due yet, their replies and opt-outs,
     and what the lot cost: in all, per lead and per text sent."""
     from django.db.models import Count
+
     from messaging import billing
 
     from . import followups as fu
