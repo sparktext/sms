@@ -140,6 +140,10 @@ class Conversation(models.Model):
     reply_reminders_sent = models.PositiveSmallIntegerField(default=0, db_default=0)
     reply_last_reminder_at = models.DateTimeField(null=True, blank=True)
     reply_escalated_at = models.DateTimeField(null=True, blank=True)
+    # The lead asked for a call we couldn't make (a weekend, after hours, a closed day, nobody free) and Gemma suggested
+    # another time: if no call is booked within 30 minutes, Slack is told (scheduling/call_asks.py). Cleared then.
+    call_ask_at = models.DateTimeField(null=True, blank=True, db_index=True)
+    call_ask_note = models.CharField(max_length=500, blank=True, default="", db_default="")
     last_campaign = models.ForeignKey(
         "campaigns.Campaign",
         on_delete=models.SET_NULL,

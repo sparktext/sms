@@ -238,6 +238,9 @@ class SlackMemberIdTests(TestCase):
         html = self.client.get("/settings/slack/").content.decode()
         self.assertIn("Tag your team", html)
         self.assertIn("0 of 3 tagged", html)
+        # Each row holds its hidden (screen-reader) label: unheld, the labels sat below the app and made the whole
+        # page scroll, leaving a blank strip under the sidebar
+        self.assertEqual(html.count('<div class="relative px-5 py-2.5'), 3)
         self.client.post("/settings/slack/", {"action": "save_people", f"slack_member_id_{self.agent.id}": "u024be7lh",
                                               f"slack_member_id_{self.admin.id}": "not an id",
                                               f"slack_member_id_{self.owner.id}": ""})

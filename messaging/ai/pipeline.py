@@ -1851,6 +1851,11 @@ def _apply_call_plan(conversation, plan):
         return None
     if plan["action"] == "note" or (plan["action"] == "confirm" and plan.get("note")):
         calls.post_chat_note(conversation, plan["note"])         # (a suggested time instead: tell the team why)
+        try:                                       # a time we couldn't call: Slack, if nothing's booked in 30 min
+            from scheduling.call_asks import remember
+            remember(conversation, plan)
+        except Exception as exc:
+            logger.warning("Couldn't note the call request for conversation %s: %s", conversation.id, exc)
         return None
     if plan["action"] == "cancel":
         event = plan["existing"]
