@@ -7,7 +7,15 @@ from unittest.mock import patch
 from django.test import SimpleTestCase
 from django.utils import timezone
 
-from messaging.ai.pipeline import _busy_now, _declines_calls, _offers_texting, _settle_what_they_said
+from messaging.ai.pipeline import (
+    TEXT_ONLY_REASON,
+    TEXT_PUSH_FALLBACK,
+    _busy_now,
+    _declines_calls,
+    _offers_texting,
+    _settle_what_they_said,
+    _wants_text_instead,
+)
 from messaging.ai.prompt import build_system_prompt
 from messaging.models import AIReply, Conversation
 from scheduling.models import CalendarEvent
@@ -35,6 +43,14 @@ class WordingTests(SimpleTestCase):
             self.assertTrue(_declines_calls(text), text)
         for text in ("call me at 5", "I will call my insurance first", "yes", "what does it cost"):
             self.assertFalse(_declines_calls(text), text)
+
+    def test_text_only_is_not_a_flat_no(self):
+        for text in ("text only", "Text only in outside d country", "I'd rather text", "can we just text?",
+                     "just text me the price", "texting is better for me", "email only"):
+            self.assertTrue(_wants_text_instead(text), text)
+        for text in ("no calls please, text me", "don't call me", "Don't call us we'll call you !", "stop calling",
+                     "I'll reach out when I'm ready, text me", "call me at 5"):
+            self.assertFalse(_wants_text_instead(text), text)
 
     def test_spotting_an_offer_to_text(self):
         for text in (KEEP_TEXTING, "Want to keep texting?", "We can go over it by text if that's easier!",
@@ -129,11 +145,13 @@ class TryForACallTests(AgentHelpTestCase):
         self.assertEqual(self.lead_says(conv, "I'm at work, do you do home insurance? no call", reply=later), later)
         self.assertNotIn("busy_call_ask", self.last_output(conv))
 
-    def test_a_lead_who_asked_for_text_can_have_it(self):
+    def test_a_lead_who_asked_for_text_gets_one_try_for_a_call(self):
         conv = self.conv("CA")
         self.ours(conv, NINE_AM)
         ok = "Sure, we can keep it to text! What would you like to know?"
-        self.assertEqual(self.lead_says(conv, "I'd rather text", reply=ok), ok)
+        self.tries_again(self.lead_says(conv, "I'd rather text", reply=ok))
+        self.assertEqual(conv.status, Conversation.Status.OPEN)
+        self.assertTrue(self.last_output(conv)["text_only_call_ask"])
 
     def test_busy_about_something_else_is_left_to_gemma(self):
         conv = self.conv("CA")
@@ -152,3 +170,77 @@ class TryForACallTests(AgentHelpTestCase):
         conv = self.conv("CA")
         prompt = build_system_prompt(self.config, conv)
         self.assertIn("NEVER suggest texting", prompt)
+
+
+GELBERTO_OFFER = "Got it! We can definitely help with coverage for those. Want an agent to call with some options?"
+FOLLOW_UP = "No problem! A licensed agent will follow up with you in a few minutes."
+
+
+@patch("scheduling.calls.can_call_now", return_value=(True, ""))
+class TextOnlyTests(AgentHelpTestCase):
+    """"Text only": one try for a quick call; still text, and a licensed agent follows up in a few minutes (no word
+    about texting). A flat "no calls" isn't pushed."""
+
+    def test_text_only_gets_one_try_then_an_agent_follows_up(self, _):
+        conv = self.conv("CA")
+        self.ours(conv, GELBERTO_OFFER)
+        gave_in = "I understand! A licensed agent will follow up with you right here by text with your options."
+        reply = self.lead_says(conv, "Text only in outside d country", reply=gave_in, needs_human=True,
+                               reason="Question requires sales agent assistance")
+        self.assertEqual(reply, TEXT_PUSH_FALLBACK)
+        self.assertEqual(conv.status, Conversation.Status.OPEN)
+        reply = self.lead_says(conv, "no text only", reply=gave_in)
+        self.assertEqual(reply, FOLLOW_UP)
+        self.assertEqual((conv.status, conv.handoff_reason), (Conversation.Status.NEEDS_HUMAN, TEXT_ONLY_REASON))
+        self.ours(conv, "Thanks! Do you have any other questions?")   # no second try, even after another call talk
+        self.ours(conv, "Want an agent to call you?")
+        self.assertEqual(self.lead_says(conv, "text only", reply=gave_in), FOLLOW_UP)
+
+    def test_a_follow_up_that_says_how_is_rewritten(self, _):
+        conv = self.conv("CA")
+        self.ours(conv, GELBERTO_OFFER)
+        self.lead_says(conv, "text only")
+        reply = self.lead_says(conv, "text only", reply="Got it, a licensed agent will text you in a few minutes!")
+        self.assertEqual(reply, FOLLOW_UP)
+
+    def test_yes_after_the_try_asks_when(self, _):
+        conv = self.conv("CA")
+        self.ours(conv, GELBERTO_OFFER)
+        self.lead_says(conv, "can we just text?")
+        reply = self.lead_says(conv, "ok sure", reply="Great!")
+        self.assertIn("call", reply.lower())
+        self.assertIn("?", reply)
+        self.assertNotEqual(conv.status, Conversation.Status.NEEDS_HUMAN)
+
+    def test_no_calls_is_not_pushed(self, _):
+        conv = self.conv("CA")
+        self.ours(conv, GELBERTO_OFFER)
+        self.assertEqual(self.lead_says(conv, "no calls please", reply="No problem!"), FOLLOW_UP)
+        self.assertEqual(conv.status, Conversation.Status.NEEDS_HUMAN)
+        self.assertNotIn("text_only_call_ask", self.last_output(conv))
+
+    def test_text_only_said_earlier_is_not_pushed(self, _):
+        conv = self.conv("CA")
+        self.ours(conv, "Hi! Thanks for your interest.")
+        self.lead_says(conv, "text only pls", reply="Sure thing!")
+        self.ours(conv, GELBERTO_OFFER)
+        self.assertEqual(self.lead_says(conv, "I said text only", reply="Sure!"), FOLLOW_UP)
+
+    def test_left_alone(self, _):
+        conv = self.conv("CA")
+        self.ours(conv, GELBERTO_OFFER)
+        self.assertEqual(self.lead_says(conv, "not interested, text only", reply="No problem!"), "No problem!")
+        conv = self.conv("CA")
+        self.ours(conv, GELBERTO_OFFER)
+        ok = "Sounds good, talk soon!"
+        self.assertEqual(self.lead_says(conv, "I'll reach out when I'm ready", reply=ok), ok)
+        conv = self.conv("CA")                          # no call came up: Gemma answers as usual
+        self.ours(conv, "Thanks! What ZIP code are you in?")
+        self.assertEqual(self.lead_says(conv, "90210, text only", reply="Thanks!"), "Thanks!")
+
+    def test_nobody_working_says_soon(self, can_now):
+        can_now.return_value = (False, "our office is closed today")
+        conv = self.conv("CA")
+        self.ours(conv, GELBERTO_OFFER)
+        self.assertEqual(self.lead_says(conv, "no calls", reply="No problem!"),
+                         "No problem! A licensed agent will follow up with you soon.")

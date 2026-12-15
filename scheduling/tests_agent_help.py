@@ -10,6 +10,8 @@ from messaging.ai.fake_client import FakeAIClient
 from messaging.ai.pipeline import (
     _AGENT_HELP_REASON_RE,
     _NOT_AGENT_HELP_RE,
+    TEXT_ONLY_REASON,
+    TEXT_PUSH_FALLBACK,
     _offers_call_now,
     _yes_to_call_now,
     process_ai_job,
@@ -23,6 +25,7 @@ from scheduling.tests_team_calendar import TeamCallTestCase
 
 DEAD_END = "Our agent will connect with you shortly to assist with that!"
 SALES = "Question requires sales agent assistance"
+FOLLOW_UP = "No problem! A licensed agent will follow up with you in a few minutes."
 CALL_NOW_OR_LATER = "A licensed agent can go over that with you! Want them to call you now, or is another time better?"
 
 
@@ -158,15 +161,21 @@ class StillHandedOffTests(AgentHelpTestCase):
                                         reason="Customer expressed frustration"), sorry)
         self.assertEqual(conv.status, Conversation.Status.NEEDS_HUMAN)
 
-    def test_a_lead_who_wants_to_text_is_not_pushed_to_a_call(self, _):
+    def test_a_lead_who_wants_to_text_gets_one_try_for_a_call(self, _):
         conv = self.conv("CA")
-        self.assertEqual(self.lead_says(conv, "just text me the price please", reply=DEAD_END, needs_human=True,
-                                        reason=SALES), DEAD_END)
-        self.assertEqual(conv.status, Conversation.Status.NEEDS_HUMAN)
+        reply = self.lead_says(conv, "just text me the price please", reply=DEAD_END, needs_human=True, reason=SALES)
+        self.assertEqual(reply, TEXT_PUSH_FALLBACK)
+        self.assertEqual(conv.status, Conversation.Status.OPEN)       # handed off with their answer
+        self.assertTrue(self.last_output(conv)["text_only_call_ask"])
+        reply = self.lead_says(conv, "text only please", reply=DEAD_END, needs_human=True, reason=SALES)
+        self.assertEqual(reply, FOLLOW_UP)
+        self.assertEqual((conv.status, conv.handoff_reason), (Conversation.Status.NEEDS_HUMAN, TEXT_ONLY_REASON))
+
+    def test_no_calls_is_not_pushed(self, _):
         conv = self.conv("CA")                         # Gemma offered a call anyway: that's taken out
         reply = self.lead_says(conv, "no calls please, just text me the price", reply=CALL_NOW_OR_LATER,
                                needs_human=True, reason=SALES)
-        self.assertEqual(reply, "No problem! A licensed agent will follow up with you here by text.")
+        self.assertEqual(reply, FOLLOW_UP)
         self.assertEqual(conv.status, Conversation.Status.NEEDS_HUMAN)
 
     def test_no_calls_text_me_is_handed_off_by_text_even_if_gemma_didnt_flag_it(self, _):
@@ -174,9 +183,8 @@ class StillHandedOffTests(AgentHelpTestCase):
         self.ours(conv, "We offer home, auto and commercial insurance. Want to see some options?")
         reply = self.lead_says(conv, "yes but no calls please, text me",
                                reply="Hey Alex! Want a licensed agent to call you with options? What time works?")
-        self.assertEqual(reply, "No problem! A licensed agent will follow up with you here by text.")
-        self.assertEqual((conv.status, conv.handoff_reason),
-                         (Conversation.Status.NEEDS_HUMAN, "Wants to be contacted by text, not a call"))
+        self.assertEqual(reply, FOLLOW_UP)
+        self.assertEqual((conv.status, conv.handoff_reason), (Conversation.Status.NEEDS_HUMAN, TEXT_ONLY_REASON))
         self.assertFalse(CalendarEvent.objects.filter(conversation=conv).exists())
 
     def test_not_asked_again_right_after_a_call_offer(self, _):
