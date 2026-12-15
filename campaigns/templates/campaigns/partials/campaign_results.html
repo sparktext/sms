@@ -52,6 +52,8 @@
   </div>
   {% else %}
 
+  {% include "campaigns/partials/campaign_cost.html" with cost=results.cost %}
+
   <!-- What the leads did -->
   <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
     <button type="button" data-cr-people-btn="positive" aria-expanded="false" class="cr-tile text-left bg-white rounded-2xl border border-gray-200 shadow-2xs p-4 hover:border-gray-300 transition" title="Replied with anything other than STOP within {{ window_days }} days of a text, and didn't opt out. Click to see who and what they said.">
@@ -182,9 +184,9 @@
     <p class="text-[11px] text-gray-500 mt-0.5 mb-3">The first send and each follow-up day; every text gets credit for the replies it got.</p>
     <div class="overflow-x-auto">
       <table class="w-full text-xs">
-        {% include "campaigns/partials/analytics_head.html" with first="Text" %}
+        {% include "campaigns/partials/analytics_head.html" with first="Text" cost=True %}
         <tbody class="divide-y divide-gray-50">
-          {% for r in results.days %}<tr><td class="py-2 px-3 font-semibold text-gray-900">{{ r.label }}</td>{% include "campaigns/partials/analytics_cells.html" %}</tr>{% endfor %}
+          {% for r in results.days %}<tr><td class="py-2 px-3 font-semibold text-gray-900">{{ r.label }}</td>{% include "campaigns/partials/analytics_cells.html" %}{% if r.cost %}<td class="py-2.5 px-3 text-right tabular-nums text-gray-700">${{ r.cost.total|floatformat:3 }}</td><td class="py-2.5 px-3 text-right tabular-nums text-gray-500">${{ r.cost.per_text|floatformat:4 }}</td>{% else %}<td></td><td></td>{% endif %}</tr>{% endfor %}
         </tbody>
       </table>
     </div>

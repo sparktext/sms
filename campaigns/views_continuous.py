@@ -380,9 +380,18 @@ def _followup_summary(campaign) -> dict:
             "when": f"{_hour_label(campaign.followup_hour or fu.DEFAULT_HOUR)}, {zone}"}
 
 
+def _lots_context(request, campaign) -> dict:
+    """Owner only: the Lots section (leads grouped by the day of their first text), opened on every lot."""
+    if not request.user.is_owner:
+        return {}
+    from . import analytics as an
+    return {"show_lots": True, "lots": an.continuous_lots(campaign)}
+
+
 def render_continuous_detail(request, campaign):
     from .views import _results_context
     return render(request, "campaigns/continuous_detail.html", {
+        **_lots_context(request, campaign),
         "campaign": campaign,
         "window_label": send_window.window_label(campaign),
         "followups": _followup_summary(campaign),
@@ -489,6 +498,32 @@ def live_snapshot(campaign, period: str = "today") -> dict:
 def continuous_live(request, campaign_id):
     campaign = get_object_or_404(Campaign, id=campaign_id, organization=_org(request), kind=Campaign.Kind.CONTINUOUS)
     return JsonResponse({"status": "success", **live_snapshot(campaign, request.GET.get("period", "today"))})
+
+
+@login_required
+@require_GET
+@never_cache
+@manager_required
+def continuous_lot(request, campaign_id):
+    """Owner only: one lot of a continuous campaign (?lot=YYYY-MM-DD), or every lot side by side (?lot=all)."""
+    from datetime import date
+
+    from . import analytics as an
+    if not request.user.is_owner:
+        raise PermissionDenied("Only the owner can see what campaigns cost.")
+    campaign = get_object_or_404(Campaign, id=campaign_id, organization=_org(request), kind=Campaign.Kind.CONTINUOUS)
+    key = request.GET.get("lot", "all")
+    if key == "all":
+        return render(request, "campaigns/partials/lot_overview.html",
+                      {"campaign": campaign, "overview": an.lots_overview(campaign)})
+    try:
+        day = date.fromisoformat(key)
+    except ValueError:
+        return _error("Pick a lot from the list.")
+    report = an.lot_report(campaign, day)
+    if report is None:
+        return _error("No lead got their first text on that day.", status=404)
+    return render(request, "campaigns/partials/lot_report.html", {"campaign": campaign, "report": report})
 
 
 @login_required

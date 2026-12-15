@@ -1,0 +1,33 @@
+{# Owner only: what a campaign (or one lot of it) cost. Context: cost (messaging.billing.recipient_costs), per_lead (optional: overrides cost.per_lead), leads (optional: overrides cost.leads), note (optional) #}
+{% if cost and cost.texts %}
+{% with lead_count=leads|default:cost.leads lead_cost=per_lead|default:cost.per_lead %}
+<section class="bg-white rounded-2xl border border-gray-200 shadow-2xs p-4 sm:p-5" aria-label="What it cost">
+  <div class="flex flex-wrap items-baseline justify-between gap-2">
+    <h3 class="text-sm font-bold text-gray-900">What it cost</h3>
+    <p class="text-[11px] text-gray-500">{{ note|default:"First send and every follow-up day" }}</p>
+  </div>
+  {% if cost.pending == cost.texts %}
+  <p class="mt-3 text-xs text-gray-500">Not priced yet: Twilio prices each text a few minutes after it goes out. {{ cost.texts }} text{{ cost.texts|pluralize }} waiting for a price.</p>
+  {% else %}
+  <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 mt-3">
+    <div class="rounded-xl bg-gray-50 px-4 py-3" title="Twilio's price for each text, plus the carrier fees (estimated per segment)">
+      <div class="text-[11px] font-semibold uppercase tracking-wide text-gray-400">Total cost</div>
+      <div data-cost="total" class="text-2xl font-bold text-gray-900 tabular-nums mt-1">${{ cost.total|floatformat:2 }}</div>
+      <div class="text-[11px] text-gray-500 mt-0.5 tabular-nums">${{ cost.cost|floatformat:3 }} texts + ${{ cost.carrier_fees|floatformat:3 }} carrier fees</div>
+    </div>
+    <div class="rounded-xl bg-gray-50 px-4 py-3" title="Total cost ÷ the leads texted">
+      <div class="text-[11px] font-semibold uppercase tracking-wide text-gray-400">Cost per lead</div>
+      <div data-cost="per-lead" class="text-2xl font-bold text-gray-900 tabular-nums mt-1">${{ lead_cost|floatformat:3 }}</div>
+      <div class="text-[11px] text-gray-500 mt-0.5 tabular-nums">{{ lead_count }} lead{{ lead_count|pluralize }} texted</div>
+    </div>
+    <div class="rounded-xl bg-gray-50 px-4 py-3" title="Total cost ÷ the texts sent">
+      <div class="text-[11px] font-semibold uppercase tracking-wide text-gray-400">Cost per text sent</div>
+      <div data-cost="per-text" class="text-2xl font-bold text-gray-900 tabular-nums mt-1">${{ cost.per_text|floatformat:4 }}</div>
+      <div class="text-[11px] text-gray-500 mt-0.5 tabular-nums">{{ cost.texts }} text{{ cost.texts|pluralize }} · {{ cost.segments }} segment{{ cost.segments|pluralize }}</div>
+    </div>
+  </div>
+  {% if cost.pending %}<p class="mt-2 text-[11px] text-amber-700">{{ cost.pending }} text{{ cost.pending|pluralize }} not priced by Twilio yet: the totals will go up a little.</p>{% endif %}
+  {% endif %}
+</section>
+{% endwith %}
+{% endif %}

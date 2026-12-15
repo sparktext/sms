@@ -24,7 +24,7 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 
-from django.db.models import Count, Q, Sum
+from django.db.models import Count, Max, Min, Q, Sum
 from django.db.models.functions import Coalesce, TruncDate
 from django.utils import timezone
 
@@ -424,6 +424,26 @@ def campaign_costs(org, start: date | None = None, end: date | None = None) -> l
                     "followups": camp.followup_runs.exists()})
     out.sort(key=lambda r: -r["total"])
     return out
+
+
+def recipient_costs(qs, rate: Decimal | None = None) -> dict:
+    """What some campaign texts (CampaignRecipient rows) cost: Twilio's price for each text plus the estimated
+    carrier fees for its segments. Leads = the different people texted; per_text = cost per text sent.
+    Without a rate, the carrier fee rate of the days these texts went out (else all time) is used."""
+    texts = qs.filter(message__isnull=False)
+    out = texts.aggregate(texts=Count("id"), leads=Count("contact", distinct=True), cost=Sum("message__price"),
+                          pending=Count("id", filter=Q(message__price__isnull=True)),
+                          segments=Sum(Coalesce("message__num_segments", 1)))
+    if rate is None:
+        span = texts.aggregate(first=Min("message__created_at"), last=Max("message__created_at"))
+        rate = carrier_rate(_day(span["first"]), _day(span["last"])) if span["first"] else ZERO
+    cost = out["cost"] or ZERO
+    fees = rate * (out["segments"] or 0)
+    total = cost + fees
+    return {"texts": out["texts"], "leads": out["leads"], "segments": out["segments"] or 0, "cost": cost,
+            "carrier_fees": fees, "total": total, "pending": out["pending"], "rate": rate,
+            "per_lead": (total / out["leads"]) if out["leads"] else ZERO,
+            "per_text": (total / out["texts"]) if out["texts"] else ZERO}
 
 
 def campaign_totals(org, start: date | None = None, end: date | None = None) -> dict:

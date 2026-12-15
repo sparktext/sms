@@ -119,6 +119,63 @@
     {% include "campaigns/partials/campaign_results.html" %}
   {% endif %}
 
+  {% if show_lots %}
+  <!-- Lots: the leads first texted on the same day, followed through their follow-ups, with what they cost -->
+  <section class="bg-white rounded-2xl border border-gray-200 shadow-2xs p-4 sm:p-5" id="lots">
+    <div class="flex flex-wrap items-start justify-between gap-3">
+      <div>
+        <h3 class="text-sm font-bold text-gray-900">Lots</h3>
+        <p class="text-[11px] text-gray-500 mt-0.5">Leads grouped by the day they got their first text, followed through each follow-up day.</p>
+      </div>
+      {% if lots %}
+      <div>
+        <label for="lot-pick" class="sr-only">Lot</label>
+        <select id="lot-pick" class="text-xs font-medium text-gray-700 bg-gray-50 border border-gray-200 rounded-lg px-2.5 py-1.5 focus:outline-none focus:ring-2 focus:ring-brand-500/20 cursor-pointer max-w-full">
+          <option value="all">All lots</option>
+          {% for lot in lots reversed %}<option value="{{ lot.key }}">{{ lot.label }}</option>{% endfor %}
+        </select>
+      </div>
+      {% endif %}
+    </div>
+    <div id="lot-body" class="mt-4" aria-live="polite" data-url="{% url 'campaigns:continuous_lot' campaign.id %}">
+      {% if lots %}<p class="text-xs text-gray-400 py-4 text-center">Loading…</p>
+      {% else %}<p class="text-xs text-gray-500 py-4 text-center">No lots yet: a lot starts on the day its leads get their first text.</p>{% endif %}
+    </div>
+  </section>
+  <script>
+  (function () {
+    const pick = document.getElementById("lot-pick");
+    const body = document.getElementById("lot-body");
+    if (!pick || !body) return;
+    let asked = 0;
+    async function load(key) {
+      const mine = ++asked;
+      body.setAttribute("aria-busy", "true");
+      body.style.opacity = "0.5";
+      try {
+        const res = await fetch(body.dataset.url + "?lot=" + encodeURIComponent(key), {headers: {"X-Requested-With": "XMLHttpRequest"}});
+        const html = (res.headers.get("content-type") || "").includes("json")
+          ? `<p class="text-xs text-rose-600 py-4 text-center">${((await res.json()).message || "Couldn't load this lot.").replace(/</g, "&lt;")}</p>`
+          : await res.text();
+        if (mine === asked) body.innerHTML = html;
+      } catch (e) {
+        if (mine === asked) body.innerHTML = '<p class="text-xs text-rose-600 py-4 text-center">Couldn\'t load this lot. Check your connection and pick it again.</p>';
+      } finally {
+        if (mine === asked) { body.style.opacity = ""; body.removeAttribute("aria-busy"); }
+      }
+    }
+    pick.addEventListener("change", () => load(pick.value));
+    body.addEventListener("click", (e) => {              // a row of the overview opens its lot
+      const row = e.target.closest("[data-lot-open]");
+      if (!row) return;
+      pick.value = row.dataset.lotOpen;
+      load(pick.value);
+    });
+    load(pick.value);
+  })();
+  </script>
+  {% endif %}
+
   <!-- Lanes: queue -> sent -->
   <div class="grid grid-cols-2 gap-3 items-stretch">
     <section class="bg-white rounded-2xl border border-gray-200 shadow-2xs flex flex-col min-w-0">

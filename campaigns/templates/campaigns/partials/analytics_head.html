@@ -1,9 +1,10 @@
-{# Column headings matching partials/analytics_cells.html. Context: first (the first column's heading) #}
+{# Column headings matching partials/analytics_cells.html. Context: first (the first column's heading), cost (adds Cost and Per text) #}
 <thead>
   <tr class="text-[11px] font-semibold uppercase tracking-wide text-gray-400 border-b border-gray-100">
     <th class="py-2 px-3 text-left">{{ first }}</th>
     <th class="py-2 px-3 text-right">Texts</th>
     <th class="py-2 px-3 text-right" title="Replied with anything other than STOP within {{ window_days }} days, and didn't opt out">Replies</th>
     <th class="py-2 px-3 text-right">Opted out</th>
+    {% if cost %}<th class="py-2 px-3 text-right">Cost</th><th class="py-2 px-3 text-right">Per text</th>{% endif %}
   </tr>
 </thead>
