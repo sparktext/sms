@@ -1388,6 +1388,9 @@ def _plan_before_reply(client, conversation, trigger_message, read_memo):
     theyll_call = _will_call_plan(conversation, trigger_message)
     if theyll_call:
         return theyll_call                              # "we'll call you": our number, nothing to book
+    text_only = _text_only_plan(conversation, trigger_message)
+    if text_only:
+        return text_only                                # "text only": one try for a call, then an agent follows up
     accepted = _accepted_call_offer(conversation, trigger_message)
     if accepted and _AFFIRM_RE.match(text) and not (
             re.search(r"\d", text) or _DAY_CUE_RE.search(text) or _AM_PM_CUE_RE.search(text) or _TIME_CUE_RE.search(text)):
@@ -1421,11 +1424,15 @@ _NOT_AGENT_HELP_RE = re.compile(
     r"frustrat|angry|upset|complain|rude|abus|insult|threat|inject|ignore|manipulat|safety|blocked|error|offline|"
     r"await|waiting|\bwhile\b|\bqueue\b|\breview|\balready\b|follow.?up|opt.?out|\bstop\b|legal|lawsuit|\bcalls?\b|"
     r"best time", re.I)
-# The lead doesn't want a phone call: "text me", "no calls", "just email", "don't call me"
-_NO_CALL_RE = re.compile(
+# The lead would rather text: "text me", "text only", "just email", "by text"
+_TEXT_INSTEAD_RE = re.compile(
     r"\b(text|txt|email|e-mail)\s+(me|only)\b|\b(just|only|prefer|rather)\s+(by\s+)?(text|txt|email)\b|"
-    r"\bno\s+(phone\s+)?calls?\b|\b(don'?t|dont|do\s+not|no\s+need\s+to)\s+(call|phone|ring)\b|"
     r"\b(by|via|over)\s+(text|email)\b", re.I)
+# The lead says no to calls outright: "no calls", "don't call me"
+_NO_CALLS_RE = re.compile(
+    r"\bno\s+(phone\s+)?calls?\b|\b(don'?t|dont|do\s+not|no\s+need\s+to)\s+(call|phone|ring)\b", re.I)
+# The lead doesn't want a phone call: "text me", "no calls", "just email", "don't call me"
+_NO_CALL_RE = re.compile(f"{_TEXT_INSTEAD_RE.pattern}|{_NO_CALLS_RE.pattern}", re.I)
 
 
 # "don't call me right now", "no calls at work": not now, rather than never
@@ -1479,12 +1486,23 @@ def _busy_now(text: str) -> bool:
     return bool(_BUSY_RE.search(text) or _NO_CALL_NOW_RE.search(text)) and not _NOT_JUST_BUSY_RE.search(text)
 
 
-def _declined_calls_before(conversation, message) -> bool:
-    """They told us earlier in this chat (last 30 days) not to call, and haven't asked for a call since."""
+def _wants_text_instead(text: str) -> bool:
+    """They'd rather text ("text only", "can we just text?"), without a flat no to calls ("no calls", "don't call
+    me"), saying they'll call us, or saying they'll reach out themselves."""
+    text = _NO_CALL_NOW_RE.sub(" ", plain_quotes(text))
+    return (bool(_TEXT_INSTEAD_RE.search(text) or _PREFERS_TEXT_RE.search(text))
+            and not _NO_CALLS_RE.search(text) and not _STOP_CALLING_RE.search(text) and not will_call_intent(text))
+
+
+def _declined_calls_before(conversation, message, include_this: bool = True) -> bool:
+    """They told us earlier in this chat (last 30 days) not to call, and haven't asked for a call since.
+    `include_this=False`: only what they said before `message`."""
     texts = Message.objects.filter(conversation=conversation, direction=Message.Direction.INBOUND,
                                    created_at__gte=timezone.now() - timedelta(days=30))
     if message is not None and getattr(message, "created_at", None):
         texts = texts.filter(created_at__lte=message.created_at)
+    if not include_this and message is not None and message.pk:
+        texts = texts.exclude(pk=message.pk)
     for body in texts.order_by("-created_at").values_list("body", flat=True)[:30]:
         if _declines_calls(body):
             return True
@@ -1604,6 +1622,58 @@ def _busy_spec(conversation, busy: bool) -> dict[str, Any]:
             "proposal": None}
 
 
+def _pushed_for_call_over_text(conversation) -> bool:
+    """We already said once in this chat that a call only takes about 5 minutes, after they asked to text."""
+    return AIReply.objects.filter(conversation=conversation, parsed_output__text_only_call_ask=True).exists()
+
+
+def _text_push_due(conversation, message) -> bool:
+    """"Text only" for the first time: worth one try for a call (it takes about 5 minutes). Not for a flat "no
+    calls" / "don't call me", nor after they turned calls down earlier, nor once we've tried."""
+    text = plain_quotes(message.body if message else "")
+    return (_wants_text_instead(text) and not _NOT_JUST_BUSY_RE.search(text)
+            and not _pushed_for_call_over_text(conversation)
+            and not _declined_calls_before(conversation, message, include_this=False))
+
+
+def _text_only_plan(conversation, message):
+    """"Text only in outside d country" after we offered a call: the first time, one try ("a call only takes about 5
+    minutes, what time works?"); after that, or after a flat "no calls", a licensed agent follows up in a few minutes
+    (and the chat goes to an agent). None: not that, not interested, they'll call us / reach out themselves, a call
+    is booked, or a call never came up."""
+    from scheduling import calls
+    text = plain_quotes(message.body if message else "").strip()
+    if not _declines_calls(text) or will_call_intent(text) or _STOP_CALLING_RE.search(text):
+        return None
+    if _NOT_JUST_BUSY_RE.search(text) or _asks_for_call(text):
+        return None
+    last = _last_outbound_text(conversation, message)
+    if not (_pending_call_proposal(conversation) is not None or _is_call_offer(last)
+            or _AGENT_OFFER_RE.search(last) or re.search(r"\bcall\b", last, re.I)):
+        return None
+    if calls.upcoming_call(conversation=conversation) is not None or _not_a_fit(conversation):
+        return None
+    if _text_push_due(conversation, message):
+        return {"action": "ask", "text_push": True, "spec": TEXT_PUSH_SPEC}
+    return {"action": "ask", "spec": _text_only_spec(conversation), "handoff": TEXT_ONLY_REASON}
+
+
+# They'd rather text: one try for a call before an agent takes it from there
+TEXT_PUSH_FALLBACK = ("Totally understand! A quick call with our licensed agent only takes about 5 minutes and gets "
+                      "you the best options. What time works for you?")
+TEXT_PUSH_SPEC = {
+    "instruction": "They asked to keep this to text. Be understanding in a word or two, then say a call with our "
+                   "licensed agent only takes about 5 minutes and gets them the best options, and ask what time works "
+                   f"for a quick call (for example: \"{TEXT_PUSH_FALLBACK}\"). Don't offer to text or chat instead, "
+                   "don't suggest a call right now, and don't say anything is booked.",
+    "accept": lambda t: ("?" in t and bool(re.search(r"\bcall\b", t, re.I)) and "agent" in t.lower()
+                         and bool(re.search(r"\b(5|five)\b", t, re.I)) and not _offers_texting(t)
+                         and not _offers_call_now(t) and not _CLAIMS_BOOKING_RE.search(t)),
+    "fallback": TEXT_PUSH_FALLBACK,
+    "proposal": None,
+}
+
+
 # Gemma offering to text instead of a call: "Would you prefer to keep chatting here via text instead?"
 _OFFERS_TEXTING_RE = re.compile(
     r"\b(keep|continue|prefer|rather|stick|stay|chat(ting)?|talk|help|go\s+over|do|handle|discuss|answer)\b[^.?!]{0,50}"
@@ -1655,14 +1725,26 @@ def _agent_help_kind(conversation, config, trigger_message, parsed_data) -> str 
     return "call" if conversation_fit(conversation, config)[0] != NOT_FIT else None
 
 
-# The reply for a lead who'd rather text: an agent follows up here, no call offered
-_TEXT_ONLY_SPEC = {
-    "instruction": "They'd rather keep this to text, so don't offer or mention a phone call. Say a licensed agent will "
-                   "follow up with them here by text.",
-    "accept": lambda t: not re.search(r"\bcall", t, re.I) and bool(re.search(r"\b(agents?|team|someone)\b", t, re.I)),
-    "fallback": "No problem! A licensed agent will follow up with you here by text.",
-    "proposal": None,
-}
+TEXT_ONLY_REASON = "Wants to be contacted by text, not a call"
+# "by text", "chat here": the follow-up reply doesn't say how the agent follows up
+_SAYS_HOW_RE = re.compile(r"\b(text(s|ing)?|txt|sms|chat(ting)?|messag\w*|here)\b", re.I)
+
+
+def _text_only_spec(conversation) -> dict[str, Any]:
+    """The reply for a lead who still wants text (or said no calls): a licensed agent follows up in a few minutes
+    (soon, when nobody on the team is working right now). No call offered, and nothing about texting or chatting."""
+    from scheduling import calls
+    can_now = calls.can_call_now(conversation.organization,
+                                 calls.lead_timezone(conversation.contact, conversation.organization))[0]
+    when = "in a few minutes" if can_now else "soon"
+    said_when = (lambda t: bool(re.search(r"\bfew\s+minutes\b", t, re.I))) if can_now else (  # noqa: E731
+        lambda t: not re.search(r"\bminutes?\b", t, re.I))
+    return {"instruction": "They don't want a phone call, so don't offer or mention one. Say a licensed agent will "
+                           f"follow up with them {when}. Don't say how (don't mention texting, chatting or messages).",
+            "accept": lambda t: (not re.search(r"\bcall", t, re.I) and bool(re.search(r"\bagents?\b", t, re.I))
+                                 and not _SAYS_HOW_RE.search(t) and said_when(t)),
+            "fallback": f"No problem! A licensed agent will follow up with you {when}.",
+            "proposal": None}
 
 
 def _agent_help_spec(conversation, said_yes: bool = False) -> dict[str, Any] | None:
@@ -1769,6 +1851,11 @@ def _apply_call_plan(conversation, plan):
         return None
     if plan["action"] == "note" or (plan["action"] == "confirm" and plan.get("note")):
         calls.post_chat_note(conversation, plan["note"])         # (a suggested time instead: tell the team why)
+        try:                                       # a time we couldn't call: Slack, if nothing's booked in 30 min
+            from scheduling.call_asks import remember
+            remember(conversation, plan)
+        except Exception as exc:
+            logger.warning("Couldn't note the call request for conversation %s: %s", conversation.id, exc)
         return None
     if plan["action"] == "cancel":
         event = plan["existing"]
@@ -2475,6 +2562,8 @@ def _process_ai_job(job: AIJob) -> AIReply | None:
                 parsed_data["call_proposal"] = spec["proposal"].isoformat()
             if call_plan.get("busy"):
                 parsed_data["busy_call_ask"] = True        # (one try a day, see _busy_plan)
+            if call_plan.get("text_push"):
+                parsed_data["text_only_call_ask"] = True   # (one try per chat, see _text_push_due)
             if call_plan.get("handoff"):
                 parsed_data["needs_human"] = True
                 parsed_data["handoff_reason"] = call_plan["handoff"]
@@ -2544,8 +2633,12 @@ def _process_ai_job(job: AIJob) -> AIReply | None:
                 help_kind = _agent_help_kind(conversation, config, trigger_message, parsed_data)
                 if help_kind is None and _declines_calls(trigger_message.body) and _is_call_offer(reply_body):
                     help_kind = "text"                 # "no calls, text me" and Gemma offered a call anyway
+                if help_kind == "text" and _text_push_due(conversation, trigger_message) \
+                        and not _not_a_fit(conversation):
+                    help_kind = "push"                 # "just text me": one try for a call first
                 help_spec = (_agent_help_spec(conversation) if help_kind == "call" else
-                             _TEXT_ONLY_SPEC if help_kind == "text" else None)
+                             TEXT_PUSH_SPEC if help_kind == "push" else
+                             _text_only_spec(conversation) if help_kind == "text" else None)
             except Exception as exc:
                 logger.exception("Agent help step failed for conversation %s: %s", conversation.id, exc)
             if help_spec:
@@ -2556,12 +2649,14 @@ def _process_ai_job(job: AIJob) -> AIReply | None:
                     parsed_data["final_reply"] = reply_body
                 if help_spec["proposal"] is not None:
                     parsed_data["call_proposal"] = help_spec["proposal"].isoformat()
-                if help_kind == "call" and conversation.status != Conversation.Status.NEEDS_HUMAN:
+                if help_kind == "push":
+                    parsed_data["text_only_call_ask"] = True    # (one try per chat, see _text_push_due)
+                if help_kind in ("call", "push") and conversation.status != Conversation.Status.NEEDS_HUMAN:
                     parsed_data["needs_human"] = False      # handed off with their answer (a time, or "now")
                     parsed_data["handoff_reason"] = None
                 elif help_kind == "text" and not parsed_data.get("needs_human"):
-                    parsed_data["needs_human"] = True       # an agent follows up by text, as the reply says
-                    parsed_data["handoff_reason"] = "Wants to be contacted by text, not a call"
+                    parsed_data["needs_human"] = True       # an agent follows up, as the reply says
+                    parsed_data["handoff_reason"] = TEXT_ONLY_REASON
 
         # A call sells more than a text chat, so Gemma never offers texting as the way out of one. A lead who asked
         # for text (now or earlier) still gets it.

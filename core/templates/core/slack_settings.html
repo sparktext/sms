@@ -148,7 +148,7 @@
     </div>
     <div class="divide-y divide-gray-100">
       {% for p in people %}
-      <div class="px-5 py-2.5 flex flex-wrap items-center gap-3 text-xs">
+      <div class="relative px-5 py-2.5 flex flex-wrap items-center gap-3 text-xs">
         <div class="flex-1 min-w-48">
           <div class="font-semibold text-gray-900">{{ p.get_full_name|default:p.email }}{% if p.id == request.user.id %} <span class="px-1.5 rounded text-[10px] font-semibold bg-gray-100 text-gray-600">You</span>{% endif %}</div>
           <div class="text-[11px] text-gray-400">{{ p.get_role_display }}{% if p.get_full_name %} · {{ p.email }}{% endif %}</div>
