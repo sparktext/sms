@@ -48,8 +48,8 @@ def _is_keyword(body: str, kinds: tuple[str, ...]) -> bool:
     return classify_keyword(body) in kinds
 
 
-def outcomes(org, campaign_ids) -> list[Outcome]:
-    """One Outcome per text these campaigns sent (not failed, not skipped)."""
+def outcomes(org, campaign_ids, contact_ids=None) -> list[Outcome]:
+    """One Outcome per text these campaigns sent (not failed, not skipped); only to these leads, when given."""
     from compliance.models import OptOut
     from contacts.models import Contact
     from messaging.models import Message
@@ -59,8 +59,10 @@ def outcomes(org, campaign_ids) -> list[Outcome]:
     S = CampaignRecipient.Status
     sent = CampaignRecipient.objects.filter(campaign__organization=org, sent_at__isnull=False,
                                             status__in=[S.SENT, S.DELIVERED])
-    rows = list(sent.filter(campaign_id__in=list(campaign_ids))
-                .values("campaign__followup_day", "contact_id", "sent_at", "status"))
+    mine = sent.filter(campaign_id__in=list(campaign_ids))
+    if contact_ids is not None:
+        mine = mine.filter(contact_id__in=list(contact_ids))
+    rows = list(mine.values("campaign__followup_day", "contact_id", "sent_at", "status"))
     if not rows:
         return []
     contact_ids = {r["contact_id"] for r in rows}
@@ -382,8 +384,11 @@ def campaign_report(campaign) -> dict | None:
     zone = ZoneInfo(org_timezone(org))
     days = by_day(items)
     total = summarize(items)
+    cost, day_costs = campaign_cost(campaign, ids)
+    for d in days:
+        d["cost"] = day_costs.get(d["key"])
     return {
-        "total": total, "days": days if len(days) > 1 else [],
+        "total": total, "days": days if len(days) > 1 else [], "cost": cost,
         "leads": len(first_text),
         "positive_leads": len(events["positive"]), "booked_leads": len(events["booked"]),
         "gemma_booked_leads": len(events["by_gemma"]), "opted_out_leads": len(events["opted_out"]),
@@ -397,3 +402,147 @@ def campaign_report(campaign) -> dict | None:
         "chart_days": CHART_DAYS, "breakdown": _breakdown(len(first_text), events),
         "colors": {key: colour for key, _, colour in SERIES},
     }
+
+
+# ---------------------------------------------------------------------------
+# What a campaign cost, and a continuous campaign's lots
+# ---------------------------------------------------------------------------
+
+def campaign_cost(campaign, ids=None) -> tuple[dict, dict[int, dict]]:
+    """(the whole campaign, each text by follow-up day): total cost, cost per lead, cost per text sent.
+    Twilio's price for each text plus the estimated carrier fees (messaging.billing.recipient_costs)."""
+    from messaging import billing
+
+    from .models import Campaign, CampaignRecipient
+    ids = ids or [campaign.id]
+    recips = CampaignRecipient.objects.filter(campaign_id__in=ids)
+    total = billing.recipient_costs(recips)
+    days = {}
+    for cid, day in Campaign.objects.filter(id__in=ids).values_list("id", "followup_day"):
+        days[day or 0] = billing.recipient_costs(recips.filter(campaign_id=cid), rate=total["rate"])
+    return total, days
+
+
+def _zone(org) -> ZoneInfo:
+    from core.timezones import org_timezone
+    return ZoneInfo(org_timezone(org))
+
+
+def _first_sends(campaign):
+    """A continuous campaign's first texts that reached a lead (sent or delivered): the leads of its lots."""
+    from .followups import first_texted
+    return first_texted(campaign).filter(sent_at__isnull=False)
+
+
+def continuous_lots(campaign) -> list[dict]:
+    """A continuous campaign's lots: its leads grouped by the day (workspace time) they got the first text.
+    Lot 1 is the first day. Each: number, day, leads."""
+    from django.db.models import Count
+    from django.db.models.functions import TruncDate
+    rows = (_first_sends(campaign).annotate(d=TruncDate("sent_at", tzinfo=_zone(campaign.organization)))
+            .order_by().values("d").annotate(n=Count("id")).order_by("d"))
+    out = []
+    for i, r in enumerate(rows):
+        d, n = r["d"], r["n"]
+        out.append({"number": i + 1, "day": d, "key": d.isoformat(), "leads": n,
+                    "label": f"Lot {i + 1} · {d:%a, %b} {d.day}, {d.year} · {n} lead{'s' if n != 1 else ''}"})
+    return out
+
+
+def _lot_of(campaign) -> dict[int, date]:
+    """Each lead of a continuous campaign: the day (workspace time) of their first text."""
+    zone = _zone(campaign.organization)
+    return {cid: at.astimezone(zone).date() for cid, at in _first_sends(campaign).values_list("contact_id", "sent_at")}
+
+
+def _sequence(campaign) -> tuple[list[int], list]:
+    """The campaign's id and its follow-up days' ids, and its follow-up steps (enabled, or that already sent)."""
+    from django.db.models import Q
+    steps = list(campaign.followups.filter(Q(enabled=True) | Q(run__isnull=False)).select_related("run")
+                 .order_by("day", "position"))
+    return [campaign.id] + [s.run_id for s in steps if s.run_id], steps
+
+
+def lots_overview(campaign) -> dict:
+    """Every lot side by side: leads, texts sent (first send and follow-ups), what they cost."""
+    from messaging import billing
+
+    from .models import CampaignRecipient
+    lots = continuous_lots(campaign)
+    if not lots:
+        return {"lots": [], "total": None}
+    lot_of = _lot_of(campaign)
+    ids, _steps = _sequence(campaign)
+    recips = CampaignRecipient.objects.filter(campaign_id__in=ids, contact_id__in=list(lot_of))
+    total = billing.recipient_costs(recips)
+    rate = total["rate"]
+    sums: dict[date, dict] = defaultdict(lambda: {"texts": 0, "cost": billing.ZERO, "segments": 0, "pending": 0})
+    for cid, price, segments in recips.filter(message__isnull=False).values_list(
+            "contact_id", "message__price", "message__num_segments"):
+        row = sums[lot_of[cid]]
+        row["texts"] += 1
+        row["segments"] += segments or 1
+        if price is None:
+            row["pending"] += 1
+        else:
+            row["cost"] += price
+    out = []
+    for lot in lots:
+        s = sums[lot["day"]]
+        cost = s["cost"] + rate * s["segments"]
+        out.append({**lot, "texts": s["texts"], "total": cost, "pending": s["pending"],
+                    "per_lead": cost / lot["leads"] if lot["leads"] else billing.ZERO,
+                    "per_text": cost / s["texts"] if s["texts"] else billing.ZERO})
+    return {"lots": list(reversed(out)), "total": total}
+
+
+def lot_report(campaign, day: date) -> dict | None:
+    """One lot (the leads first texted on `day`): how many got each text of the sequence (first send, Day 1,
+    Day 4...), how many were stopped (replied, opted out, called...) or aren't due yet, their replies and opt-outs,
+    and what the lot cost: in all, per lead and per text sent."""
+    from django.db.models import Count
+    from messaging import billing
+
+    from . import followups as fu
+    from .models import CampaignRecipient
+    lot = next((x for x in continuous_lots(campaign) if x["day"] == day), None)
+    if lot is None:
+        return None
+    zone = _zone(campaign.organization)
+    lo = datetime.combine(day, datetime.min.time(), tzinfo=zone)
+    hi = datetime.combine(day + timedelta(days=1), datetime.min.time(), tzinfo=zone)
+    leads = set(_first_sends(campaign).filter(sent_at__gte=lo, sent_at__lt=hi).values_list("contact_id", flat=True))
+    ids, steps = _sequence(campaign)
+    S = CampaignRecipient.Status
+    # The first send's texts that day (a failed one too: it was sent, and may cost), the follow-ups to its leads
+    first = CampaignRecipient.objects.filter(campaign=campaign, sent_at__gte=lo, sent_at__lt=hi)
+    total = billing.recipient_costs(first | CampaignRecipient.objects.filter(campaign_id__in=ids[1:],
+                                                                             contact_id__in=leads))
+    replies = {d["key"]: d for d in by_day(outcomes(campaign.organization, ids, contact_ids=leads))}
+    weekdays = fu.followup_weekdays(campaign)
+    today = datetime.now(zone).date()
+
+    def row(label, key, qs, due=None):
+        counts = dict(qs.order_by().values("status").annotate(n=Count("id")).values_list("status", "n"))
+        reasons = (qs.filter(status=S.SKIPPED).exclude(skip_reason="").order_by().values("skip_reason")
+                   .annotate(n=Count("id")).order_by("-n")[:4])
+        sent = counts.get(S.SENT, 0) + counts.get(S.DELIVERED, 0)
+        stopped = counts.get(S.SKIPPED, 0)
+        later = 0 if key == 0 else max(0, len(leads) - sum(counts.values()))
+        r = replies.get(key) or {}
+        return {"label": label, "key": key, "sent": sent, "delivered": counts.get(S.DELIVERED, 0),
+                "failed": counts.get(S.FAILED, 0),
+                "waiting": counts.get(S.PENDING, 0) + counts.get(S.QUEUED, 0), "stopped": stopped,
+                "stopped_why": "; ".join(f"{x['skip_reason']} ({x['n']})" for x in reasons),
+                "later": later, "due": due, "due_passed": bool(due and due <= today),
+                "pct": _pct(sent, len(leads)), "replies": r.get("positive", 0), "opted_out": r.get("opted_out", 0),
+                "cost": billing.recipient_costs(qs, rate=total["rate"])}
+
+    rows = [row("First send", 0, first)]
+    for step in steps:
+        qs = CampaignRecipient.objects.filter(campaign_id=step.run_id, contact_id__in=leads) if step.run_id \
+            else CampaignRecipient.objects.none()
+        rows.append(row(f"Day {step.day}", step.day, qs,
+                        due=fu.next_workday(day + timedelta(days=step.day), weekdays)))
+    return {"lot": lot, "leads": len(leads), "rows": rows, "cost": total,
+            "per_lead": total["total"] / len(leads) if leads else billing.ZERO}

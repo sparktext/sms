@@ -1,0 +1,34 @@
+{# Owner only: every lot of a continuous campaign side by side (campaigns.analytics.lots_overview). Context: campaign, overview #}
+{% if not overview.lots %}
+<p class="text-xs text-gray-500 py-4 text-center">No lots yet: a lot starts on the day its leads get their first text.</p>
+{% else %}
+{% include "campaigns/partials/campaign_cost.html" with cost=overview.total note="Every lot together" %}
+<div class="overflow-x-auto mt-4">
+  <table class="w-full text-xs">
+    <thead>
+      <tr class="text-[11px] font-semibold uppercase tracking-wide text-gray-400 border-b border-gray-100">
+        <th class="py-2 px-3 text-left">Lot</th>
+        <th class="py-2 px-3 text-left">First send</th>
+        <th class="py-2 px-3 text-right">Leads</th>
+        <th class="py-2 px-3 text-right" title="First send and follow-ups">Texts sent</th>
+        <th class="py-2 px-3 text-right">Total cost</th>
+        <th class="py-2 px-3 text-right">Per lead</th>
+        <th class="py-2 px-3 text-right">Per text</th>
+      </tr>
+    </thead>
+    <tbody class="divide-y divide-gray-50">
+      {% for lot in overview.lots %}
+      <tr class="hover:bg-gray-50 cursor-pointer" data-lot-open="{{ lot.key }}" title="Open Lot {{ lot.number }}">
+        <td class="py-2.5 px-3 font-semibold text-brand-700">Lot {{ lot.number }}</td>
+        <td class="py-2.5 px-3 text-gray-700">{{ lot.day|date:"D, M j, Y" }}</td>
+        <td class="py-2.5 px-3 text-right tabular-nums text-gray-900">{{ lot.leads }}</td>
+        <td class="py-2.5 px-3 text-right tabular-nums text-gray-700">{{ lot.texts }}</td>
+        <td class="py-2.5 px-3 text-right tabular-nums font-semibold text-gray-900">${{ lot.total|floatformat:2 }}{% if lot.pending %}<span class="text-amber-600" title="{{ lot.pending }} text{{ lot.pending|pluralize }} not priced by Twilio yet">*</span>{% endif %}</td>
+        <td class="py-2.5 px-3 text-right tabular-nums text-gray-700">${{ lot.per_lead|floatformat:3 }}</td>
+        <td class="py-2.5 px-3 text-right tabular-nums text-gray-500">${{ lot.per_text|floatformat:4 }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endif %}

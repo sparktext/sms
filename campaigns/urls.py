@@ -30,6 +30,7 @@ urlpatterns = [
     path("campaigns/sources/<int:source_id>/status/", views_continuous.source_status, name="source_status"),
     path("campaigns/sources/<int:source_id>/age/", views_continuous.source_age, name="source_age"),
     path("campaigns/<int:campaign_id>/live/", views_continuous.continuous_live, name="continuous_live"),
+    path("campaigns/<int:campaign_id>/lots/", views_continuous.continuous_lot, name="continuous_lot"),
     path("campaigns/<int:campaign_id>/continuous-action/", views_continuous.continuous_action,
          name="continuous_action"),
     path("campaigns/test-send/", views.campaign_test_send, name="test_send"),
