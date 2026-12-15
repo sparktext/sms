@@ -85,93 +85,72 @@
       <span class="font-bold text-gray-900">Follow-ups</span>
       <span class="text-gray-500">{% if followups.running %}on · {{ followups.when }}{% else %}stopped{% endif %}</span>
     </div>
-    <div class="flex flex-wrap gap-1.5 flex-1">
-      {% for st in followups.steps %}
-      {% if st.run_id %}
-      <a href="{% url 'campaigns:detail' st.run_id %}" class="px-2 py-1 rounded-lg border border-gray-200 bg-gray-50 hover:bg-white text-[11px] font-semibold text-gray-700">Day {{ st.day }} · {{ st.sent }} sent{% if st.waiting %}, {{ st.waiting }} waiting{% endif %}</a>
-      {% else %}
-      <span class="px-2 py-1 rounded-lg border border-gray-100 text-[11px] font-semibold text-gray-400" title="Nobody has reached this day yet">Day {{ st.day }}</span>
-      {% endif %}
-      {% endfor %}
-    </div>
+    <div class="text-xs text-gray-500 flex-1">Days {% for st in followups.steps %}{{ st.day }}{% if not forloop.last %}, {% endif %}{% endfor %} after each lead's first text</div>
     {% if followups.running %}
     <button type="button" onclick="stopFollowups()" class="px-3 py-1.5 text-[11px] font-semibold text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 rounded-lg cursor-pointer">Stop follow-ups</button>
     {% endif %}
   </div>
   {% endif %}
 
-  <!-- Stats: queue is right now; the rest are for the chosen dates -->
-  <div class="bg-white rounded-2xl border border-gray-200 shadow-2xs flex flex-wrap items-stretch divide-x divide-gray-100">
-    <div class="flex-1 min-w-[88px] px-4 py-3"><div class="text-[10px] font-semibold uppercase tracking-wide text-gray-400">In queue</div><div id="s-queue" class="text-lg font-bold text-gray-900 tabular-nums leading-tight mt-0.5">0</div></div>
-    <div class="flex-1 min-w-[88px] px-4 py-3{% if not request.user.is_owner %} hidden{% endif %}"><div class="text-[10px] font-semibold uppercase tracking-wide text-gray-400">Sent</div><div id="s-sent" class="text-lg font-bold text-brand-600 tabular-nums leading-tight mt-0.5">0</div></div>
-    <div class="flex-1 min-w-[88px] px-4 py-3{% if not request.user.is_owner %} hidden{% endif %}"><div class="text-[10px] font-semibold uppercase tracking-wide text-gray-400">Delivered</div><div id="s-delivered" class="text-lg font-bold text-emerald-600 tabular-nums leading-tight mt-0.5">0</div></div>
-    <div class="flex-1 min-w-[88px] px-4 py-3{% if not request.user.is_owner %} hidden{% endif %}"><div class="text-[10px] font-semibold uppercase tracking-wide text-gray-400">Failed</div><div id="s-failed" class="text-lg font-bold text-rose-600 tabular-nums leading-tight mt-0.5">0</div></div>
-    <div class="flex-1 min-w-[88px] px-4 py-3{% if not request.user.is_owner %} hidden{% endif %}"><div class="text-[10px] font-semibold uppercase tracking-wide text-gray-400">Skipped</div><div id="s-skipped" class="text-lg font-bold text-gray-500 tabular-nums leading-tight mt-0.5">0</div></div>
-    <div class="flex items-center px-3 py-2{% if not request.user.is_owner %} hidden{% endif %}">{# numbers: owner only #}
-      <label for="period" class="sr-only">Dates</label>
-      <select id="period" onchange="changePeriod()" class="text-xs font-medium text-gray-700 bg-gray-50 border border-gray-200 rounded-lg px-2.5 py-1.5 focus:outline-none focus:ring-2 focus:ring-brand-500/20 cursor-pointer">
-        {% for key, label in periods %}<option value="{{ key }}">{{ label }}</option>{% endfor %}
-      </select>
-    </div>
-  </div>
-
   {% if show_analytics %}
-    {% include "campaigns/partials/campaign_results.html" %}
-  {% endif %}
-
-  {% if show_lots %}
-  <!-- Lots: the leads first texted on the same day, followed through their follow-ups, with what they cost -->
-  <section class="bg-white rounded-2xl border border-gray-200 shadow-2xs p-4 sm:p-5" id="lots">
-    <div class="flex flex-wrap items-start justify-between gap-3">
-      <div>
-        <h3 class="text-sm font-bold text-gray-900">Lots</h3>
-        <p class="text-[11px] text-gray-500 mt-0.5">Leads grouped by the day they got their first text, followed through each follow-up day.</p>
-      </div>
+  <!-- Results: every lot, or one lot (the leads first texted on the same day) -->
+  <section id="results" class="space-y-3">
+    <div class="flex flex-wrap items-center justify-between gap-2">
+      <h2 class="text-sm font-bold text-gray-900">Results</h2>
       {% if lots %}
-      <div>
-        <label for="lot-pick" class="sr-only">Lot</label>
-        <select id="lot-pick" class="text-xs font-medium text-gray-700 bg-gray-50 border border-gray-200 rounded-lg px-2.5 py-1.5 focus:outline-none focus:ring-2 focus:ring-brand-500/20 cursor-pointer max-w-full">
+      <div class="flex items-center gap-2">
+        <label for="lot-pick" class="text-[11px] font-semibold text-gray-500">Show</label>
+        <select id="lot-pick" class="text-xs font-medium text-gray-700 bg-white border border-gray-200 rounded-lg px-2.5 py-1.5 focus:outline-none focus:ring-2 focus:ring-brand-500/20 cursor-pointer max-w-full">
           <option value="all">All lots</option>
           {% for lot in lots reversed %}<option value="{{ lot.key }}">{{ lot.label }}</option>{% endfor %}
         </select>
       </div>
       {% endif %}
     </div>
-    <div id="lot-body" class="mt-4" aria-live="polite" data-url="{% url 'campaigns:continuous_lot' campaign.id %}">
-      {% if lots %}<p class="text-xs text-gray-400 py-4 text-center">Loading…</p>
-      {% else %}<p class="text-xs text-gray-500 py-4 text-center">No lots yet: a lot starts on the day its leads get their first text.</p>{% endif %}
+    <div id="results-body" aria-live="polite" data-url="{% url 'campaigns:continuous_lot' campaign.id %}">
+      {% include "campaigns/partials/campaign_results.html" %}
     </div>
   </section>
   <script>
   (function () {
     const pick = document.getElementById("lot-pick");
-    const body = document.getElementById("lot-body");
+    const body = document.getElementById("results-body");
     if (!pick || !body) return;
     let asked = 0;
+    function runScripts(root) {                 // scripts put in with innerHTML don't run: swap in fresh ones
+      root.querySelectorAll("script[src]").forEach((old) => {
+        const s = document.createElement("script");
+        s.src = old.src;
+        old.replaceWith(s);
+      });
+    }
     async function load(key) {
       const mine = ++asked;
       body.setAttribute("aria-busy", "true");
       body.style.opacity = "0.5";
       try {
         const res = await fetch(body.dataset.url + "?lot=" + encodeURIComponent(key), {headers: {"X-Requested-With": "XMLHttpRequest"}});
-        const html = (res.headers.get("content-type") || "").includes("json")
-          ? `<p class="text-xs text-rose-600 py-4 text-center">${((await res.json()).message || "Couldn't load this lot.").replace(/</g, "&lt;")}</p>`
-          : await res.text();
-        if (mine === asked) body.innerHTML = html;
+        if (!res.ok) throw new Error(String(res.status));
+        const html = await res.text();
+        if (mine !== asked) return;
+        body.innerHTML = html;
+        runScripts(body);
       } catch (e) {
-        if (mine === asked) body.innerHTML = '<p class="text-xs text-rose-600 py-4 text-center">Couldn\'t load this lot. Check your connection and pick it again.</p>';
+        if (mine === asked && window.showAppToast) window.showAppToast("Couldn't load that lot. Try again.", "error");
       } finally {
         if (mine === asked) { body.style.opacity = ""; body.removeAttribute("aria-busy"); }
       }
     }
     pick.addEventListener("change", () => load(pick.value));
-    body.addEventListener("click", (e) => {              // a row of the overview opens its lot
+    function openRow(e) {                        // a row of the "Each lot" table shows only that lot
       const row = e.target.closest("[data-lot-open]");
-      if (!row) return;
+      if (!row || (e.type === "keydown" && e.key !== "Enter")) return;
       pick.value = row.dataset.lotOpen;
       load(pick.value);
-    });
-    load(pick.value);
+      document.getElementById("results").scrollIntoView({behavior: "smooth", block: "start"});
+    }
+    body.addEventListener("click", openRow);
+    body.addEventListener("keydown", openRow);
   })();
   </script>
   {% endif %}
@@ -374,7 +353,7 @@
     $("q-hint").textContent = s === "sending" ? "Texted in order" : (s === "scheduled" ? "Held until it starts" : "Held until you press Start");
   }
   function setStats(d) {
-    const set = (id, v) => { if (v !== undefined && v !== null) $(id).textContent = Number(v).toLocaleString(); };
+    const set = (id, v) => { if (v !== undefined && v !== null && $(id)) $(id).textContent = Number(v).toLocaleString(); };
     set("s-sent", d.sent_count); set("s-delivered", d.delivered_count);
     set("s-failed", d.failed_count); set("s-skipped", d.skipped_count);
     if (d.queue_count !== undefined) set("s-queue", d.queue_count);
@@ -498,7 +477,6 @@
     refreshEmpty();
   }
 
-  window.changePeriod = function () { period = $("period").value; poll(); };
   let soonTimer = null;
   const pollSoon = () => { clearTimeout(soonTimer); soonTimer = setTimeout(poll, 800); };
 
@@ -523,7 +501,6 @@
       if (p.event !== "campaign_progress") return;
       if (p.status && p.status !== status) setStatus(p.status);
       (p.recipients || []).forEach(r => applyRecipient(r, true));
-      $("s-queue").textContent = $("lane-queue").querySelectorAll("li[data-rid]").length.toLocaleString();
       pollSoon();                                  // the numbers are per date range: ask the server
     };
     ws.onclose = () => { ws = null; setTimeout(connect, wsRetry); wsRetry = Math.min(wsRetry * 2, 30000); };
