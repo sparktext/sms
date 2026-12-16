@@ -39,6 +39,7 @@ def render_campaign_message(
     auto_append_opt_out: bool = True,
     business_name: str | None = None,
     today=None,
+    opt_out_seen: bool | None = None,
 ) -> str:
     """
     Renders message template with personalized contact attributes.
@@ -95,9 +96,11 @@ def render_campaign_message(
     from .vehicles import tidy_spacing
     rendered = tidy_spacing(re.sub(r"\{\{\s*[\w\.\-_]+\s*\}\}", "", rendered))
 
-    # Append TCPA opt-out disclosure if missing
+    # The opt-out line, only for a lead who has never had it from us (once they know how to stop, it isn't repeated)
     if auto_append_opt_out:
-        rendered = with_opt_out(rendered)
+        seen = opt_out_seen if opt_out_seen is not None else bool(saw_opt_out([getattr(contact, "pk", None)], organization))
+        if not seen:
+            rendered = with_opt_out(rendered)
 
     return rendered.strip()
 
@@ -180,6 +183,23 @@ def strip_opt_out(text: str) -> str:
     return re.sub(r"[ \t]+(\n|$)", r"\1", out).strip()
 
 
+# Texts the lead got (or is about to): a failed one never reached them
+_REACHED = ("queued", "sending", "sent", "delivered")
+
+
+def saw_opt_out(contact_ids, organization) -> set:
+    """Which of these leads have already had a text from us saying how to opt out ("Reply STOP to opt out"):
+    those never get the line again."""
+    from messaging.models import Message
+    ids = [i for i in contact_ids if i]
+    if not ids:
+        return set()
+    texts = (Message.objects.filter(organization=organization, direction=Message.Direction.OUTBOUND,
+                                    status__in=_REACHED, conversation__contact_id__in=ids, body__icontains="stop")
+             .values_list("conversation__contact_id", "body"))
+    return {cid for cid, body in texts.iterator(chunk_size=2000) if has_opt_out(body)}
+
+
 def with_opt_out(text: str) -> str:
     """The text with the opt-out line at the end (once)."""
     text = (text or "").rstrip()
@@ -240,6 +260,7 @@ def build_campaign_recipients(campaign: Campaign) -> tuple[int, int]:
     skipped_count = 0
 
     business_name = business_name_of(campaign.organization)          # once, not once per lead
+    seen = saw_opt_out(list(contacts.values_list("id", flat=True)), campaign.organization)    # one query, not one per lead
     for contact in contacts.iterator(chunk_size=1000):
         is_opted_in = can_send_marketing(contact)
         personalized = render_campaign_message(
@@ -247,6 +268,7 @@ def build_campaign_recipients(campaign: Campaign) -> tuple[int, int]:
             contact=contact,
             organization=campaign.organization,
             business_name=business_name,
+            opt_out_seen=contact.pk in seen,
         )
 
         if not is_opted_in:

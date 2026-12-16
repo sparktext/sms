@@ -482,8 +482,8 @@
     {% for tag in lead_merge_tags %}"{{ tag.key|escapejs }}": "{{ tag.sample|escapejs }}",{% endfor %}
   };
 
-  // The opt-out line isn't in the text box: it's added when the text goes out (same rule as campaigns/services.py),
-  // so the preview shows it and the count includes it.
+  // The opt-out line isn't in the text box: it's added when the text goes out to a lead who never had it from us
+  // (campaigns/services.py), so the count includes it (the most a text can be).
   const OPT_OUT_RE = /[ \t]*(?:\b(?:reply|text|txt)\s+)?\bSTOP\b\s*(?:to|=)\s*(?:opt[\s-]?out|unsubscribe|stop|end|cancel|quit)\b[.!]?/i;
   function withOptOut(t) {
     t = (t || "").replace(/\s+$/, "");

@@ -296,7 +296,7 @@ def spread(items: list[CampaignRecipient]) -> None:
 def build_followup_run(root, step, now=None) -> Campaign:
     """Today's follow-up: a campaign with the first campaign's leads that are still silent."""
 
-    from .services import business_name_of, render_campaign_message
+    from .services import business_name_of, render_campaign_message, saw_opt_out
     now = now or timezone.now()
     hour = root.followup_hour or DEFAULT_HOUR
     with transaction.atomic():
@@ -316,6 +316,7 @@ def build_followup_run(root, step, now=None) -> Campaign:
         step.save(update_fields=["run"])
 
         business = business_name_of(root.organization)
+        seen = saw_opt_out(list(first_texted(root).values_list("contact_id", flat=True)), root.organization)
         rows, pending = [], []
         for first in first_texted(root).select_related("contact").order_by("id"):
             contact = first.contact
@@ -325,7 +326,8 @@ def build_followup_run(root, step, now=None) -> Campaign:
             while end <= now:                                   # this hour already passed there: next day
                 start, end = start + timedelta(days=1), end + timedelta(days=1)
             body = render_campaign_message(step.message_template, contact, root.organization,
-                                           business_name=business, today=start.astimezone(ZoneInfo(zone)).date())
+                                           business_name=business, today=start.astimezone(ZoneInfo(zone)).date(),
+                                           opt_out_seen=contact.pk in seen)
             reason = stop_reason(contact, root, on=send_day)
             r = CampaignRecipient(campaign=run, contact=contact, personalized_body=body)
             if reason:
@@ -406,7 +408,7 @@ def _step_run(root, step) -> Campaign:
 def queue_continuous_step(root, step, now=None) -> int:
     """Add to this follow-up day the leads of the continuous campaign whose first text was `step.day` days ago.
     Returns how many were lined up to be texted."""
-    from .services import business_name_of, refresh_campaign_counts, render_campaign_message
+    from .services import business_name_of, refresh_campaign_counts, render_campaign_message, saw_opt_out
     now = now or timezone.now()
     hour = root.followup_hour or DEFAULT_HOUR
     weekdays = followup_weekdays(root)
@@ -423,6 +425,7 @@ def queue_continuous_step(root, step, now=None) -> int:
         run.message_template = step.message_template
         run.save(update_fields=["message_template"])
     business = business_name_of(root.organization)
+    seen = saw_opt_out(list(firsts.values_list("contact_id", flat=True)), root.organization)
     rows, pending = [], []
     for first in firsts:
         contact = first.contact
@@ -434,7 +437,8 @@ def queue_continuous_step(root, step, now=None) -> int:
             continue                                            # not their day yet
         start, end = next_slot(zone, send_day, hour, now, weekdays)   # hour passed there: next working day
         body = render_campaign_message(step.message_template, contact, root.organization,
-                                       business_name=business, today=start.astimezone(ZoneInfo(zone)).date())
+                                       business_name=business, today=start.astimezone(ZoneInfo(zone)).date(),
+                                       opt_out_seen=contact.pk in seen)
         r = CampaignRecipient(campaign=run, contact=contact, personalized_body=body)
         reason = stop_reason(contact, root, on=send_day)
         if not reason and workdays_between(send_day, today_there, weekdays) > MAX_ROLL_DAYS:
