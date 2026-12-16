@@ -980,6 +980,9 @@ def _plan_call(client, conversation, trigger_message, parsed_data, read_memo=Non
     delay = _relative_delay(text)
     if delay is not None:
         return _relative_plan(conversation, org, lead_tz, text, delay)              # "in 20 min": now + 20 min
+    if pending is not None and not _says_yes(text) and not _names_a_time(text) and (
+            "?" in text or _QUOTE_FIRST_RE.search(plain_quotes(text))):
+        return None        # "If the quote sounds correct we talk?" isn't a yes to our 9 AM (it booked it, live)
     if pending is not None and _AFFIRM_RE.match(text) and not (
             re.search(r"\d", text) or _DAY_CUE_RE.search(text) or _AM_PM_CUE_RE.search(text)):
         # A plain "yes" to the time we suggested: book exactly that (no need for the model to read anything)
@@ -1374,6 +1377,150 @@ def _asks_for_call(text: str) -> bool:
     return bool(_ASKS_FOR_CALL_RE.search(text or "")) and not _NO_CALL_RE.search(text or "")
 
 
+# "if the quote sounds right we talk", "send me the quote first", "quote first then we talk": they want the quote before
+# a call. Only a licensed agent can go over a quote, so that's what the call is for. Never a yes to a time.
+_QUOTE_FIRST_RE = re.compile(
+    r"(?<!what )\bif\b|\bunless\b|\bdepends\b|\bthen\s+(we|i|u)\s*('?ll|\s+will|\s+can|\s+could)?\s*(talk|speak|chat|call)\b|"
+    r"\b(quote|price|prices|pricing|rates?|numbers?|cost)\b[^.?!]{0,30}\bfirst\b|"
+    r"\bfirst\b[^.?!]{0,30}\b(quote|price|pricing|rates?|cost)\b|"
+    r"\b(send|show|give|text|email)\s+(me\s+)?(the\s+|my\s+|a\s+)?(quote|price|pricing|rates?|numbers?)\b", re.I)
+_QUOTE_WORD_RE = re.compile(r"\b(quote|price|prices|pricing|rates?|cost)\b", re.I)
+# Just "?" / "huh" / "what do you mean": our last text confused them
+_CONFUSED_RE = re.compile(r"^\W*(\?+|huh|what|wdym|what do (you|u) mean|i'?m confused|confused)\W*$", re.I)
+QUOTE_NEEDS_AGENT = "Only a licensed agent can go over your quote, and it takes about 5 minutes on a quick call."
+
+
+def _names_a_time(text: str) -> bool:
+    return bool(re.search(r"\d", text or "") or _DAY_CUE_RE.search(text or "") or _TIME_CUE_RE.search(text or "")
+                or _AM_PM_CUE_RE.search(text or ""))
+
+
+def _says_yes(text: str) -> bool:
+    return bool(_AFFIRM_RE.match(text or "") or _GO_AHEAD_RE.match(text or ""))
+
+
+def _wants_quote_first(text: str) -> bool:
+    """A condition or the quote before any call ("if the quote sounds right we talk?"), with no time named. A yes
+    with an "if" ("sure, if it's quick") is still a yes, unless it's about the quote or price."""
+    text = plain_quotes(text or "")
+    if not _QUOTE_FIRST_RE.search(text) or _names_a_time(text):
+        return False
+    return not _says_yes(text) or bool(_QUOTE_WORD_RE.search(text))
+
+
+def _about_a_call(conversation, message) -> bool:
+    last = _last_outbound_text(conversation, message)
+    return (_pending_call_proposal(conversation) is not None or _is_call_offer(last) or _asks_call_time(last)
+            or bool(_AGENT_OFFER_RE.search(last)) or bool(re.search(r"\bcall\b", last, re.I)))
+
+
+def _when_spec(conversation, lead_in: str, why: str = "") -> dict[str, Any] | None:
+    """Ask for the call at the time already offered (or the earliest one / "now, or another time?"), or point to the
+    call already booked. None while a "call me now" is ringing."""
+    from scheduling import calls
+    opts = calls.call_options(conversation)
+    booked, lead_tz = opts["booked"], opts["lead_tz"]
+    lead = f"{lead_in} " if lead_in else ""
+    no_booking = lambda t: not _CLAIMS_BOOKING_RE.search(t) and not _offers_texting(t)          # noqa: E731
+    if booked is not None:
+        if booked.urgent:
+            return None
+        when = calls.proposal_text(booked.start_at, lead_tz)
+        return {"instruction": f"{why} Their call with our licensed agent is already set for {when} (their own time): "
+                               "say the agent will go over their quote with them then. Say the day and the time with "
+                               "AM or PM. Don't say anything was changed and don't mention a price.",
+                "accept": lambda t: (_mentions_call_time(t, booked.start_at, lead_tz)
+                                     and not re.search(r"\b(updated|moved|changed|rescheduled|cancel+ed)\b", t, re.I)),
+                "fallback": f"Your licensed agent will go over your quote with you on your call at {when}.",
+                "proposal": None}
+    moment = _pending_call_proposal(conversation) or (None if opts["can_now"] else opts["next"])
+    if moment is None:
+        return {"instruction": f"{why} Ask if they'd like our agent to call them now or at another time. Don't say "
+                               "anything is booked and don't mention a price.",
+                "accept": lambda t: _offers_call_now(t) and "agent" in t.lower() and no_booking(t),
+                "fallback": f"{lead}Want our agent to call you now, or is another time better?",
+                "proposal": None}
+    when = calls.proposal_text(moment, lead_tz)
+    return {"instruction": f"{why} Ask if {when} (their own time) works for a quick call with our agent, or if another "
+                           "time is better. Say the day and the time with AM or PM. Don't say it's booked and don't "
+                           "mention a price.",
+            "accept": lambda t: ("?" in t and "agent" in t.lower() and _mentions_call_time(t, moment, lead_tz)
+                                 and no_booking(t)),
+            "fallback": f"{lead}Would {when} work for a quick call with our agent, or is another time better?",
+            "proposal": moment}
+
+
+def _quote_first_plan(conversation, message):
+    """"If the quote sounds right we talk?" / "send me the quote first": only a licensed agent can go over a quote,
+    so: that's what the ~5 minute call is for, and the time already offered (or the earliest) is asked again. Never
+    booked on this text. None: not that, no time named, or a call never came up."""
+    text = (message.body if message else "") or ""
+    if not _wants_quote_first(text) or not _about_a_call(conversation, message) or _not_a_fit(conversation):
+        return None
+    spec = _when_spec(conversation, QUOTE_NEEDS_AGENT,
+                      why=("They want to see their quote before agreeing to a call. Say only a licensed agent can go "
+                           "over their quote, and it takes about 5 minutes on a quick call (if they asked something "
+                           "you can answer from the business knowledge, answer it in a few words first)."))
+    if spec and "already set" not in spec["instruction"]:          # (a booked call: the agent goes over it then)
+        spec = {**spec, "accept": lambda t, a=spec["accept"]: a(t) and "licensed" in t.lower()}
+    return {"action": "ask", "spec": spec} if spec else None
+
+
+# "I see", "got it", "thanks": they took note, nothing asked (an "ok" / "yes please" to our offer is a yes, not this)
+_JUST_NOTED_RE = re.compile(
+    r"^\W*((oh|ah|ahh|ok|okay)\W*)*(i\s+see|got\s+it|gotcha|noted|understood|makes\s+sense|i\s+understand|hmm+|"
+    r"thanks?|thank\s+(you|u)|thx|ty|cool|nice)\W*$", re.I)
+
+
+def _asks_something(text: str) -> bool:
+    """Not just taking note ("I see", "got it", "thanks"): a question, a request or a yes to our offer."""
+    return not _JUST_NOTED_RE.match((text or "").strip())
+
+
+def _time_offered_in(conversation, reply: str):
+    """The call time our reply asks about, when it's the earliest one we can call ("Would 9 AM tomorrow (Wed, Dec 16)
+    work for a quick call with our agent?"), else None."""
+    from scheduling import calls
+    if "?" not in (reply or "") or not re.search(r"\bcall\b", reply or "", re.I) or _CLAIMS_BOOKED_RE.search(reply):
+        return None
+    opts = calls.call_options(conversation)
+    if opts["booked"] is not None or opts["next"] is None:
+        return None
+    return opts["next"] if _mentions_call_time(reply, opts["next"], opts["lead_tz"]) else None
+
+
+def _confused_plan(conversation, message):
+    """Just "?" right after we booked a call or suggested a time: say it again plainly (it once got "Got any questions
+    on your mind?" right after a call the lead hadn't asked for was booked). None: not that."""
+    from scheduling import calls
+    text = (message.body if message else "") or ""
+    if not _CONFUSED_RE.match(text):
+        return None
+    last = _last_outbound_text(conversation, message)
+    booked = calls.upcoming_call(conversation=conversation)
+    just_booked = booked is not None and bool(_CLAIMS_BOOKED_RE.search(last))
+    if not just_booked and _pending_call_proposal(conversation) is None:
+        return None
+    sorry = "Sorry if that was unclear!"
+    if just_booked:
+        if booked.urgent:
+            return None
+        lead_tz = calls.lead_timezone(conversation.contact, conversation.organization)
+        when = calls.proposal_text(booked.start_at, lead_tz)
+        spec = {"instruction": f"Our last text confused them. Say it plainly: we set up a quick call with our licensed "
+                               f"agent for {when} (their own time) to go over their quote, and ask if that time works "
+                               "or another time is better. Say the day and the time with AM or PM.",
+                "accept": lambda t: "?" in t and _mentions_call_time(t, booked.start_at, lead_tz),
+                "fallback": f"{sorry} We set up a quick call with our licensed agent for {when} to go over your quote. "
+                            "Does that time work, or is another time better?",
+                "proposal": None}
+        return {"action": "ask", "spec": spec}
+    spec = _when_spec(conversation, f"{sorry} {QUOTE_NEEDS_AGENT}",
+                      why=("Our last text confused them. Say it plainly: only a licensed agent can go over their "
+                           "quote, and it takes about 5 minutes on a quick call."))
+    return {"action": "ask", "spec": spec} if spec else None
+
+
 def _plan_before_reply(client, conversation, trigger_message, read_memo):
     """Work out the call step from the lead's text alone, before Gemma writes anything, so its one reply can say
     the real outcome (booked / that time is full / outside call hours...). None: no call step is clear yet; the
@@ -1391,6 +1538,12 @@ def _plan_before_reply(client, conversation, trigger_message, read_memo):
     text_only = _text_only_plan(conversation, trigger_message)
     if text_only:
         return text_only                                # "text only": one try for a call, then an agent follows up
+    confused = _confused_plan(conversation, trigger_message)
+    if confused:
+        return confused                                 # "?" after we booked / suggested a time: say it plainly
+    quote_first = _quote_first_plan(conversation, trigger_message)
+    if quote_first:
+        return quote_first                              # "if the quote sounds right we talk?": not a yes
     accepted = _accepted_call_offer(conversation, trigger_message)
     if accepted and _AFFIRM_RE.match(text) and not (
             re.search(r"\d", text) or _DAY_CUE_RE.search(text) or _AM_PM_CUE_RE.search(text) or _TIME_CUE_RE.search(text)):
@@ -1747,18 +1900,20 @@ def _text_only_spec(conversation) -> dict[str, Any]:
             "proposal": None}
 
 
-def _agent_help_spec(conversation, said_yes: bool = False) -> dict[str, Any] | None:
+def _agent_help_spec(conversation, said_yes: bool = False, asked: bool = True) -> dict[str, Any] | None:
     """The reply for a lead who needs an agent (instead of "our agent will reach out"), or who just said a plain
     "yes" to our offer of one (`said_yes`): ask if the agent should call now (when someone can; their "yes" rings the
     team) or at another time; when nobody can call now, suggest the earliest open time (their "yes" books it); with
-    a call already booked, point to its real time. None: a "call me now" is already ringing."""
+    a call already booked, point to its real time. `asked=False`: the lead didn't ask anything ("I see"), so no
+    "A licensed agent can go over that with you!" in front. None: a "call me now" is already ringing."""
     from scheduling import calls
     opts = calls.call_options(conversation)
     booked, lead_tz = opts["booked"], opts["lead_tz"]
     unchanged = lambda t: not re.search(r"\b(updated|moved|changed|rescheduled|cancel+ed)\b", t, re.I)  # noqa: E731
-    lead_in = "Great!" if said_yes else "A licensed agent can go over that with you!"
+    lead_in = "Great!" if said_yes else ("A licensed agent can go over that with you!" if asked else "")
     what = ("They just said yes to a call from a licensed agent." if said_yes
-            else "Say a licensed agent can help with this.")
+            else "Say a licensed agent can help with this." if asked else "Don't say what an agent can help with.")
+    lead = f"{lead_in} " if lead_in else ""
     if booked is not None:
         if booked.urgent:
             return None
@@ -1769,32 +1924,32 @@ def _agent_help_spec(conversation, said_yes: bool = False) -> dict[str, Any] | N
                                    "say so, and ask if they'd like the agent to call them now instead. Say the day and "
                                    "the time with AM or PM. Don't say anything was changed.",
                     "accept": lambda t: says_when(t) and _offers_call_now(t) and unchanged(t),
-                    "fallback": f"{lead_in} Your call with our agent is set for {when}. Want them to call you now "
+                    "fallback": f"{lead}Your call with our agent is set for {when}. Want them to call you now "
                                 "instead?",
                     "proposal": None}
         return {"instruction": f"{what} Their call with our agent is already booked for {when} (their own time): say "
                                "the agent will call them then. Say the day and the time with AM or PM. Don't say "
                                "anything was changed, don't say \"right now\" and don't ask anything else.",
                 "accept": lambda t: says_when(t) and unchanged(t) and not _offers_call_now(t),
-                "fallback": f"{lead_in} Your call with our agent is set for {when}.",
+                "fallback": f"{lead}Your call with our agent is set for {when}.",
                 "proposal": None}
     if opts["can_now"]:
         who = "our agent" if said_yes else "them"
         return {"instruction": f"{what} Ask if they'd like our agent to call them now or at another time (for "
-                               f"example: \"{lead_in} Want {who} to call you now, or is another time better?\"). "
+                               f"example: \"{lead}Want {who} to call you now, or is another time better?\"). "
                                "Don't say anyone will call or reach out yet and don't say anything is booked.",
                 "accept": lambda t: _offers_call_now(t) and not _CLAIMS_BOOKING_RE.search(t),
-                "fallback": f"{lead_in} Want {who} to call you now, or is another time better?",
+                "fallback": f"{lead}Want {who} to call you now, or is another time better?",
                 "proposal": None}
     moment = opts["next"]
     earliest = calls.proposal_text(moment, lead_tz)
     return {"instruction": f"{what} Nobody can call them right now; the earliest is {earliest} (their own time). Ask "
                            f"if that works for a quick call with our agent, or if another time is better (for example: "
-                           f"\"{lead_in} Would {earliest} work for a quick call with our agent, or is another time "
+                           f"\"{lead}Would {earliest} work for a quick call with our agent, or is another time "
                            "better?\"). Say the day and the time with AM or PM. Don't say it's booked.",
             "accept": lambda t: ("?" in t and "agent" in t.lower() and _mentions_call_time(t, moment, lead_tz)
                                  and not _CLAIMS_BOOKING_RE.search(t)),
-            "fallback": f"{lead_in} Would {earliest} work for a quick call with our agent, or is another time better?",
+            "fallback": f"{lead}Would {earliest} work for a quick call with our agent, or is another time better?",
             "proposal": moment}
 
 
@@ -2581,6 +2736,15 @@ def _process_ai_job(job: AIJob) -> AIReply | None:
                 reply_body = f"Just to confirm, is {_calls.proposal_text(pending_time, lead_tz)} good for you?"
                 parsed_data["final_reply"] = reply_body
                 parsed_data["call_proposal"] = pending_time.isoformat()
+        if not call_plan and not parsed_data.get("call_proposal"):
+            # Gemma offered the earliest time in its own words ("Would 9 AM tomorrow work for a quick call?"): that's
+            # the time on the table now, so their "Great!" books it (it was asked again, word for word)
+            try:
+                offered = _time_offered_in(conversation, reply_body)
+                if offered is not None:
+                    parsed_data["call_proposal"] = offered.isoformat()
+            except Exception as exc:
+                logger.warning("Couldn't read the offered call time for conversation %s: %s", conversation.id, exc)
         if not call_plan and _claims_a_change(reply_body):
             # Gemma can't change a policy, add coverage or take a payment: never say it did ("I've added roadside
             # assistance to your policy"). Pass it to the team instead.
@@ -2636,7 +2800,8 @@ def _process_ai_job(job: AIJob) -> AIReply | None:
                 if help_kind == "text" and _text_push_due(conversation, trigger_message) \
                         and not _not_a_fit(conversation):
                     help_kind = "push"                 # "just text me": one try for a call first
-                help_spec = (_agent_help_spec(conversation) if help_kind == "call" else
+                help_spec = (_agent_help_spec(conversation, asked=_asks_something(trigger_message.body))
+                             if help_kind == "call" else
                              TEXT_PUSH_SPEC if help_kind == "push" else
                              _text_only_spec(conversation) if help_kind == "text" else None)
             except Exception as exc:

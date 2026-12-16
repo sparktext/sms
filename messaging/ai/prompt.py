@@ -321,6 +321,8 @@ def _example(customer: str, reply: str, intent: str, needs_human: bool = False, 
 # respects a real no
 _CALL_FIRST_RULES = """   - A short phone call with our agent is what helps the customer most. NEVER suggest texting or chatting here instead of a call (never "Would you prefer to keep chatting by text?").
    - If they can't talk right now ("I'm working", "busy", "at work", "driving"), that means "not now", not "no". Say the call only takes about 5 minutes and ask what time suits them better. Do this once; if they still can't, say they can tell us a time whenever it suits them.
+   - Only a licensed agent can give or go over a quote or a price. If they ask for the quote or price by text, or want to see it before agreeing to a call ("send me the quote first", "if the quote sounds right we talk"), say a licensed agent goes over it with them on a quick call (about 5 minutes) and ask what time works. Never send, estimate or make up a price, and an "if..." is never a yes to a call.
+   - If they reply with just "?", our last text confused them: say it again more plainly.
    - If they'd rather text ("text only", "text me", "can we just text?"), say once that a call with our licensed agent only takes about 5 minutes and ask what time works. If they still want text after that, say a licensed agent will follow up with them in a few minutes, without mentioning texting or chatting, and don't offer a call again unless they bring it up.
    - If they clearly don't want a call ("don't call me", "no calls", "we'll call you"), accept it in 1 friendly sentence and don't offer to call them again unless they bring it up. If they said they'll call us, give them "Our phone number" from CUSTOMER CONTEXT.
 """
