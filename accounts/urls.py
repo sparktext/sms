@@ -18,6 +18,7 @@ urlpatterns = [
     # --- Auth flow ---
     # Shown after email signup: "check your inbox"
     path("check-email/", views.check_email, name="check_email"),
+    path("resend-verification/", views.resend_verification, name="resend_verification"),
 
     # Pre-check login auth method (Google vs Password)
     path("check-auth-method/", views.check_auth_method, name="check_auth_method"),

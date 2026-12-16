@@ -22,7 +22,9 @@
   <span><strong>Next:</strong> Click the link in that email to verify your account. It expires in <strong>24 hours</strong>. Check your spam folder if you don't see it.</span>
 </div>
 
-<button id="resend-btn" class="btn btn-outline" onclick="resendEmail(this)">
+<div id="resend-status" class="alert" role="status" aria-live="polite" hidden style="margin:0.75rem 0;"></div>
+
+<button id="resend-btn" type="button" class="btn btn-outline" onclick="resendEmail(this)">
   <span class="spinner spinner-dark"></span>
   <span class="btn-label">Resend verification email</span>
 </button>
@@ -43,25 +45,50 @@ function resendEmail(btn) {
   cooldown = true; btn.disabled = true;
   var label   = btn.querySelector('.btn-label');
   var spinner = btn.querySelector('.spinner');
-  var orig    = label ? label.textContent : 'Resend verification email';
-  var secs    = 60;
+  var status  = document.getElementById('resend-status');
+  var orig    = 'Resend verification email';
   if (spinner) spinner.style.display = 'block';
+  if (label) label.textContent = 'Sending…';
 
-  fetch("{% url 'account_email_verification_sent' %}", {
+  function show(kind, text) {
+    if (!status) return;
+    status.className = 'alert alert-' + kind;
+    status.textContent = text;
+    status.hidden = false;
+  }
+  function startCooldown(secs) {
+    if (spinner) spinner.style.display = 'none';
+    var iv = setInterval(function () {
+      if (label) label.textContent = 'Resend in ' + secs + 's';
+      secs--;
+      if (secs < 0) {
+        clearInterval(iv);
+        btn.disabled = false; cooldown = false;
+        if (label) label.textContent = orig;
+      }
+    }, 1000);
+  }
+
+  fetch("{% url 'accounts:resend_verification' %}", {
     method: 'POST',
-    headers: {'X-CSRFToken': '{{ csrf_token }}', 'Content-Type': 'application/json'}
-  }).catch(function(){});
-
-  var iv = setInterval(function () {
-    if (label) label.textContent = 'Resend in ' + secs + 's';
-    secs--;
-    if (secs < 0) {
-      clearInterval(iv);
-      btn.disabled = false; cooldown = false;
+    credentials: 'same-origin',
+    headers: {'X-CSRFToken': '{{ csrf_token }}', 'X-Requested-With': 'XMLHttpRequest'}
+  }).then(function (r) {
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    return r.json();
+  }).then(function (data) {
+    var kind = {sent: 'success', wait: 'info', verified: 'success'}[data.status] || 'error';
+    show(kind, data.message || 'Done.');
+    if (data.status === 'verified') {
       if (spinner) spinner.style.display = 'none';
-      if (label) label.textContent = orig;
+      btn.hidden = true;
+      return;
     }
-  }, 1000);
+    startCooldown(data.status === 'error' || data.status === 'unknown' ? 10 : 60);
+  }).catch(function () {
+    show('error', 'Something went wrong. Check your connection and try again.');
+    startCooldown(10);
+  });
 }
 </script>
 {% endblock %}

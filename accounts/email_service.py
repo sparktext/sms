@@ -35,6 +35,28 @@ def _get_email_log_model():
     return EmailLog
 
 
+def _in_background(job, label: str) -> None:
+    """Run an email job off the request so the page answers at once. Never raises: a mail-server error is
+    logged (and recorded on the EmailLog row by _send_email_now), never shown to the person.
+    Runs inline under tests so they can see the result and no thread outlives its test transaction."""
+    import threading
+
+    def _run():
+        try:
+            job()
+        except Exception as exc:
+            logger.warning("Could not send %s email: %s", label, exc)
+        finally:
+            if not getattr(settings, "TESTING", False):
+                from django.db import connection
+                connection.close()   # this thread's own DB connection; otherwise it stays open until GC
+
+    if getattr(settings, "TESTING", False):
+        _run()
+    else:
+        threading.Thread(target=_run, daemon=True, name=f"{label}-email").start()
+
+
 def _send_email_now(
     email_type: str,
     to_address: str,
@@ -89,20 +111,11 @@ def send_welcome_email(user) -> None:
     Send a one-time welcome email after the user's first login/signup.
     Idempotent: will not send if welcome_email_sent_at is already set.
     Dispatched via a daemon background thread so HTTP response returns instantly
-    and Brevo sends immediately without Celery/Redis connection delays.
+    and Brevo sends immediately without Celery/Redis connection delays. Never raises.
     """
     if user.welcome_email_sent_at:
         return  # Already sent
-
-    import threading
-
-    def _dispatch():
-        try:
-            _send_welcome_email_sync(user)
-        except Exception as exc:
-            logger.warning("Could not send welcome email: %s", exc)
-
-    threading.Thread(target=_dispatch, daemon=True).start()
+    _in_background(lambda: _send_welcome_email_sync(user), "welcome")
 
 
 def _send_welcome_email_sync(user) -> None:
@@ -144,15 +157,7 @@ def _send_welcome_email_sync(user) -> None:
 
 def send_password_changed_email(user) -> None:
     """Security notification email when a user changes their password."""
-    import threading
-
-    def _dispatch():
-        try:
-            _send_password_changed_email_sync(user)
-        except Exception as exc:
-            logger.warning("Could not send password changed email: %s", exc)
-
-    threading.Thread(target=_dispatch, daemon=True).start()
+    _in_background(lambda: _send_password_changed_email_sync(user), "password changed")
 
 
 def _send_password_changed_email_sync(user) -> None:
@@ -174,55 +179,47 @@ def _send_password_changed_email_sync(user) -> None:
 
 def send_team_invite_email(invite, invite_url: str) -> None:
     """Email a team invitation link (background thread, like the other emails). Never raises."""
-    import threading
 
     def _dispatch():
-        try:
-            inviter = invite.invited_by
-            inviter_name = ""
-            if inviter:
-                inviter_name = (f"{inviter.first_name} {inviter.last_name}").strip() or inviter.email
-            _send_email_now(
-                email_type="team_invite",
-                to_address=invite.email,
-                subject=f"You're invited to join {invite.organization.name} on SparkText",
-                html_template="accounts/emails/team_invite_email.html",
-                txt_template="accounts/emails/team_invite_email.txt",
-                context={
-                    "invite": invite,
-                    "org_name": invite.organization.name,
-                    "role_display": invite.get_role_display(),
-                    "inviter_name": inviter_name or "Your team",
-                    "invite_url": invite_url,
-                    "expires_at": invite.expires_at,
-                },
-            )
-        except Exception as exc:
-            logger.warning("Could not send team invite email: %s", exc)
+        inviter = invite.invited_by
+        inviter_name = ""
+        if inviter:
+            inviter_name = (f"{inviter.first_name} {inviter.last_name}").strip() or inviter.email
+        _send_email_now(
+            email_type="team_invite",
+            to_address=invite.email,
+            subject=f"You're invited to join {invite.organization.name} on SparkText",
+            html_template="accounts/emails/team_invite_email.html",
+            txt_template="accounts/emails/team_invite_email.txt",
+            context={
+                "invite": invite,
+                "org_name": invite.organization.name,
+                "role_display": invite.get_role_display(),
+                "inviter_name": inviter_name or "Your team",
+                "invite_url": invite_url,
+                "expires_at": invite.expires_at,
+            },
+        )
 
-    threading.Thread(target=_dispatch, daemon=True).start()
+    _in_background(_dispatch, "team invite")
 
 
 def send_rejoin_password_email(user, org_name: str, reset_url: str) -> None:
     """Removed member rejoining a team but forgot their password: a one-time link to set a new one, sent to the
     account's own address (the inviter never sees it). Background thread; never raises."""
-    import threading
 
     def _dispatch():
-        try:
-            _send_email_now(
-                email_type="rejoin_password_reset",
-                to_address=user.email,
-                subject=f"Set a new password to rejoin {org_name} on SparkText",
-                html_template="accounts/emails/rejoin_password_email.html",
-                txt_template="accounts/emails/rejoin_password_email.txt",
-                context={"org_name": org_name, "reset_url": reset_url},
-                user=user,
-            )
-        except Exception as exc:
-            logger.warning("Could not send rejoin password email: %s", exc)
+        _send_email_now(
+            email_type="rejoin_password_reset",
+            to_address=user.email,
+            subject=f"Set a new password to rejoin {org_name} on SparkText",
+            html_template="accounts/emails/rejoin_password_email.html",
+            txt_template="accounts/emails/rejoin_password_email.txt",
+            context={"org_name": org_name, "reset_url": reset_url},
+            user=user,
+        )
 
-    threading.Thread(target=_dispatch, daemon=True).start()
+    _in_background(_dispatch, "rejoin password")
 
 
 def _app_url(path: str) -> str:
@@ -243,22 +240,15 @@ def send_lead_waiting_email(user, subject: str, heading: str, lines=(), path: st
     """A lead is waiting for a reply (messaging/reply_watch.py): the same reminder by email, so it isn't missed
     away from the screen. Skipped when the person turned these off (My account). Background thread (inline under
     tests); never raises. Returns whether it was sent off."""
-    import threading
     if not getattr(user, "email", "") or not getattr(user, "email_waiting_leads", True) or not user.is_active:
         return False
     context = {"user": user, "heading": heading, "lines": [line for line in lines if line],
                "url": _app_url(path), "button": button, "settings_url": _app_url("/accounts/settings/account/")}
 
     def _dispatch():
-        try:
-            _send_email_now(email_type="lead_waiting", to_address=user.email, subject=subject[:150],
-                            html_template="accounts/emails/lead_waiting_email.html",
-                            txt_template="accounts/emails/lead_waiting_email.txt", context=context, user=user)
-        except Exception as exc:
-            logger.warning("Could not send lead waiting email to user %s: %s", user.pk, exc)
+        _send_email_now(email_type="lead_waiting", to_address=user.email, subject=subject[:150],
+                        html_template="accounts/emails/lead_waiting_email.html",
+                        txt_template="accounts/emails/lead_waiting_email.txt", context=context, user=user)
 
-    if getattr(settings, "TESTING", False):
-        _dispatch()
-    else:
-        threading.Thread(target=_dispatch, daemon=True, name="lead-waiting-email").start()
+    _in_background(_dispatch, "lead waiting")
     return True

@@ -47,6 +47,50 @@ def check_email(request):
     return render(request, "accounts/check_email.html", {"email": email})
 
 
+@require_http_methods(["POST"])
+def resend_verification(request):
+    """
+    "Resend verification email" on the check-email page. Only resends to the address this browser just
+    signed up / tried to sign in with (kept in the session), never to an address typed in, so it can't be
+    used to probe which emails have accounts or to spam someone. allauth's own cooldown applies
+    (one email per address every 3 minutes). Always answers JSON, never an error page.
+    """
+    from allauth.account.internal.flows.email_verification import consume_email_verification_rate_limit
+    from allauth.account.models import EmailAddress
+
+    email = (
+        request.session.get("sparktext_check_email")
+        or _get_stashed_login_email(request)
+        or (request.user.email if request.user.is_authenticated else "")
+    )
+    if not email:
+        return JsonResponse({"status": "unknown",
+                             "message": "We couldn't tell which email to resend to. Please sign in again."})
+
+    address = EmailAddress.objects.filter(email__iexact=email).select_related("user").order_by("verified").first()
+    if address is None or not address.user.is_active:
+        # Same answer as a real send: nothing here may reveal whether the address has an account
+        return JsonResponse({"status": "sent", "message": "If that address needs confirming, a new email is on its way."})
+    if address.verified:
+        return JsonResponse({"status": "verified", "message": "This email is already confirmed. You can sign in."})
+    if not consume_email_verification_rate_limit(request, address.email):
+        return JsonResponse({"status": "wait",
+                             "message": "We sent one a moment ago. Give it a few minutes and check your spam folder."})
+    from core.models import EmailLog
+    failed = {"status": "error", "message": "We couldn't send the email just now. Please try again in a few minutes."}
+    last_before = EmailLog.objects.order_by("-pk").values_list("pk", flat=True).first() or 0
+    try:
+        address.send_confirmation(request)
+    except Exception:
+        logger.exception("Resend verification email failed for %s", address.email)
+        return JsonResponse(failed)
+    # The adapter logs a mail-server error instead of raising (so signup never 500s): read the outcome back
+    if EmailLog.objects.filter(pk__gt=last_before, to_address__iexact=address.email,
+                               state=EmailLog.State.FAILED).exists():
+        return JsonResponse(failed)
+    return JsonResponse({"status": "sent", "message": "Sent. Check your inbox (and spam folder)."})
+
+
 def _get_stashed_login_email(request) -> str:
     """Extract the email from the allauth stashed login (pre-verification stage)."""
     try:

@@ -93,7 +93,13 @@ class AccountAdapter(DefaultAccountAdapter):
         return redirect("accounts:check_email")
 
     def send_mail(self, template_prefix: str, email: str, context: dict) -> None:
-        """Override allauth's send_mail to track verification and password reset emails in EmailLog."""
+        """Override allauth's send_mail to track verification and password reset emails in EmailLog.
+
+        Never raises. allauth sends these inside the signup / password-reset request, after the account is
+        already saved: a mail-server error must not turn that into a 500 (the person would be left with an
+        account they can't see and "email already taken" on retry). The failure is logged (EmailLog FAILED +
+        logger.exception) and the person can use "Resend verification email" or "Forgot password" again.
+        """
         import logging
 
         from django.utils import timezone
@@ -102,24 +108,36 @@ class AccountAdapter(DefaultAccountAdapter):
 
         logger = logging.getLogger(__name__)
         user = context.get("user")
-        log = EmailLog.objects.create(
-            user=user if getattr(user, "pk", None) else None,
-            email_type="verification" if "confirmation" in template_prefix else template_prefix,
-            to_address=email,
-            state=EmailLog.State.QUEUED,
-        )
+        log = None
+        try:
+            log = EmailLog.objects.create(
+                user=user if getattr(user, "pk", None) else None,
+                email_type=("verification" if "confirmation" in template_prefix else template_prefix)[:50],
+                to_address=email,
+                state=EmailLog.State.QUEUED,
+            )
+        except Exception:
+            logger.exception("Could not record EmailLog for '%s'; sending anyway", template_prefix)
         try:
             super().send_mail(template_prefix, email, context)
-            log.state = EmailLog.State.SENT
-            log.sent_at = timezone.now()
-            log.save(update_fields=["state", "sent_at"])
-            logger.info("Email '%s' sent to %s via Brevo", template_prefix, email)
         except Exception as exc:
-            log.state = EmailLog.State.FAILED
-            log.error = str(exc)
-            log.save(update_fields=["state", "error"])
             logger.exception("Failed sending email '%s' to %s: %s", template_prefix, email, exc)
-            raise
+            if log is not None:
+                try:
+                    log.state = EmailLog.State.FAILED
+                    log.error = str(exc)
+                    log.save(update_fields=["state", "error"])
+                except Exception:
+                    logger.exception("Could not mark EmailLog %s as failed", log.pk)
+            return
+        logger.info("Email '%s' sent to %s", template_prefix, email)
+        if log is not None:
+            try:
+                log.state = EmailLog.State.SENT
+                log.sent_at = timezone.now()
+                log.save(update_fields=["state", "sent_at"])
+            except Exception:
+                logger.exception("Could not mark EmailLog %s as sent", log.pk)
 
     def save_user(self, request, user, form, commit: bool = True):
         """Persist email-signup users; create a matching UserProfile."""
