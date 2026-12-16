@@ -313,12 +313,16 @@ EMAIL_PORT = env.int("EMAIL_PORT", default=465)
 EMAIL_USE_SSL = env.bool("EMAIL_USE_SSL", default=True)
 EMAIL_USE_TLS = env.bool("EMAIL_USE_TLS", default=False)
 EMAIL_HOST_USER = env("EMAIL_HOST_USER", default="info@sparktext.si")
+# Seconds to wait on the mail server. Without it a stalled SMTP server holds a signup / password-reset request
+# (and its web worker) open forever; Brevo's own default is 30 s.
+EMAIL_TIMEOUT = env.int("EMAIL_TIMEOUT", default=10)
 
 if BREVO_API_KEY:
     EMAIL_BACKEND = 'anymail.backends.brevo.EmailBackend'
     ANYMAIL = {
         'BREVO_API_KEY': BREVO_API_KEY,
         'WEBHOOK_SECRET': env('ANYMAIL_WEBHOOK_SECRET', default=''),
+        'REQUESTS_TIMEOUT': EMAIL_TIMEOUT,
     }
 elif EMAIL_HOST_PASSWORD:
     EMAIL_BACKEND = env("EMAIL_BACKEND", default="django.core.mail.backends.smtp.EmailBackend")
