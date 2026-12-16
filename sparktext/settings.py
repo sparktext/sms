@@ -318,12 +318,23 @@ EMAIL_HOST_USER = env("EMAIL_HOST_USER", default="info@sparktext.si")
 EMAIL_TIMEOUT = env.int("EMAIL_TIMEOUT", default=10)
 
 if BREVO_API_KEY:
-    EMAIL_BACKEND = 'anymail.backends.brevo.EmailBackend'
     ANYMAIL = {
         'BREVO_API_KEY': BREVO_API_KEY,
         'WEBHOOK_SECRET': env('ANYMAIL_WEBHOOK_SECRET', default=''),
         'REQUESTS_TIMEOUT': EMAIL_TIMEOUT,
     }
+
+if BREVO_API_KEY and EMAIL_HOST_PASSWORD:
+    # Brevo first; if Brevo fails, the same email goes out through SMTP (accounts/mail_backends.py)
+    EMAIL_BACKEND = 'accounts.mail_backends.FailoverEmailBackend'
+    EMAIL_FAILOVER_BACKENDS = [
+        'anymail.backends.brevo.EmailBackend',
+        'django.core.mail.backends.smtp.EmailBackend',
+    ]
+    # After a provider fails, skip it for this many seconds so emails don't each wait out its timeout
+    EMAIL_FAILOVER_COOLDOWN = env.int("EMAIL_FAILOVER_COOLDOWN", default=300)
+elif BREVO_API_KEY:
+    EMAIL_BACKEND = 'anymail.backends.brevo.EmailBackend'   # no SMTP password: no fallback available
 elif EMAIL_HOST_PASSWORD:
     EMAIL_BACKEND = env("EMAIL_BACKEND", default="django.core.mail.backends.smtp.EmailBackend")
 else:
