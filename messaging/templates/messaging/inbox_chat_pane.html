@@ -267,6 +267,7 @@
                 ℹ️ {{ msg.body }}
               </span>
             {% endif %}
+            <span data-note-time class="text-[10px] text-gray-400 mt-0.5">{{ msg.created_at|date:"M d, h:i A" }}</span>
           </div>
         {% elif msg.reaction %}
           <!-- An iPhone reaction that came in as a text (Liked “…”): a small line, not a reply bubble -->

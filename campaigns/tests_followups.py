@@ -115,6 +115,17 @@ class FollowUpTests(TestCase):
         self.assertIn("Talked", reasons[self.talked.id])
         self.assertNotIn(self.failed.id, reasons)                  # failed the first text: never in the follow-ups
 
+    def test_the_follow_up_doesnt_repeat_the_opt_out_line_from_the_first_text(self):
+        Message.objects.filter(conversation__contact=self.silent).update(
+            body="Hi Sam, your quote is ready. Reply STOP to opt out.")
+        self._launch()
+        run = fu.build_followup_run(self.root, self.root.followups.get(position=1),
+                                    now=datetime(2026, 12, 2, 5, 0, tzinfo=UTC))
+        sam = run.recipients.get(contact=self.silent).personalized_body
+        nia = run.recipients.get(contact=self.no_answer).personalized_body    # her first text never said it
+        self.assertNotIn("STOP", sam)
+        self.assertTrue(nia.endswith("Reply STOP to opt out."))
+
     def test_each_lead_gets_it_in_the_chosen_hour_of_their_own_time_spread_over_10_minutes(self):
         self._launch(hour=12)
         run = fu.build_followup_run(self.root, self.root.followups.get(position=1),

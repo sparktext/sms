@@ -715,7 +715,7 @@ class AIAssistantTests(TestCase):
         self.assertIn("ALL REQUIRED QUALIFICATION DATA HAS BEEN COLLECTED!", prompt)
         self.assertIn("offer a call from a licensed agent and ask what time works", prompt)
         self.assertIn("Want a licensed agent to call you with options? What time works?", prompt)
-        self.assertIn("Set 'needs_human': false (do NOT convert to needs_human yet", prompt)
+        self.assertIn("Set 'needs_human': false while you only offer the call", prompt)
 
         # Step 2: AI asks the customer if they want to speak with a sales agent
         Message.objects.create(
@@ -732,6 +732,40 @@ class AIAssistantTests(TestCase):
         self.assertIn("If the customer agrees or says yes", prompt2)
         self.assertIn("Set 'needs_human': true", prompt2)
         self.assertIn("Wants a call - best time", prompt2)
+        # "text me" is not a yes to a call, and an "if" isn't either
+        self.assertIn("If they'd rather text ('text me', 'text only'): follow the text rule in rule 8. It is NOT a yes",
+                      prompt2)
+        self.assertNotIn("'call me', 'text me'", prompt2)
+        self.assertIn("A condition ('if the quote sounds right', 'depends on the price') is NOT a yes", prompt2)
+
+        # Gemma answered a question since the offer: still offered (the call isn't pitched from scratch again)
+        Message.objects.create(organization=self.org_a, conversation=self.conv_a, direction=Message.Direction.OUTBOUND,
+                               sender_type=Message.SenderType.AI, body="Yes, we cover water damage!")
+        self.assertIn("CUSTOMER WAS ASKED IF THEY WANT TO TALK TO A SALES AGENT",
+                      build_system_prompt(self.config_a, self.conv_a))
+
+    def test_a_will_follow_up_text_is_not_a_call_offer(self):
+        from messaging.ai.prompt import _offers_a_call
+        self.assertTrue(_offers_a_call("Want a licensed agent to call you with options? What time works?"))
+        self.assertTrue(_offers_a_call("Only a licensed agent can go over your quote, on a quick call. What time works?"))
+        self.assertFalse(_offers_a_call("No problem! A licensed agent will follow up with you in a few minutes."))
+        self.assertFalse(_offers_a_call("Yes, we cover water damage!"))
+
+    def test_the_prompt_has_no_contradicting_rules(self):
+        """Rules that once said the opposite of another rule (or of the business's own facts) stay out."""
+        self.conv_a.qualification_answers = {"service_type": "water_leak", "timeline": "asap"}
+        self.conv_a.save()
+        prompt = build_system_prompt(self.config_a, self.conv_a)
+        for gone in ("here by text",                      # the text-only rule says never to mention texting
+                     "Have a wonderful day",              # taught goodbye after "okay sounds good" (a yes)
+                     "9am to 6pm PST",                    # one business's hours, shown to every business
+                     "real teammate is right here",       # a 2nd, different "are you a bot?" answer
+                     "customized options and hand off",   # prices: ask when the agent should call instead
+                     "find carrier discounts",            # sounded like a promise; discounts are only checked
+                     "extra carrier discounts"):
+            self.assertNotIn(gone, prompt)
+        self.assertIn("greeting | bye", prompt)
+        self.assertIn("check which discounts they may qualify for", prompt)   # discounts: checked, never promised
 
     def test_conversation_in_needs_human_never_reverts_to_open_automatically(self):
         """A conversation in needs_human status must never automatically revert to open."""

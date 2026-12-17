@@ -1,0 +1,785 @@
+[
+ {
+  "name": "efren",
+  "about": "Live chat Dec 15: wants the quote before a call, a conditional 'if', a confused '?'",
+  "start": "2026-12-15 19:51",
+  "can_call_now": false,
+  "contact": {
+   "first_name": "Efren",
+   "last_name": "Test",
+   "custom_fields": {
+    "state": "CA",
+    "vehicle_make": "TOYOTA",
+    "vehicle_model": "CAMRY",
+    "lead_source": "Everquote"
+   }
+  },
+  "history": [
+   {
+    "from": "campaign",
+    "at": "2026-12-14 13:00",
+    "text": "Hi Efren, Pacific Haven Insurance. Your vehicle insurance quote is ready. Call 4153796901 or reply 1 to discuss possible discounts. Reply STOP to opt out."
+   },
+   {
+    "from": "campaign",
+    "at": "2026-12-15 12:01",
+    "text": "Hi Efren, Pacific Haven Insurance. Is your daily commute under 100 miles? Reply YES or NO for your vehicle quote."
+   },
+   {
+    "from": "lead",
+    "at": "2026-12-15 17:30",
+    "text": "Way under under,under"
+   },
+   {
+    "from": "ai",
+    "at": "2026-12-15 17:31",
+    "text": "Got it, thanks for that info! Want a licensed agent to call you with options? What time works?"
+   }
+  ],
+  "turns": [
+   {
+    "lead": "Do u have my info, u have a quote then we talk?",
+    "expect": {
+     "has": [
+      "licensed agent"
+     ],
+     "booked": false
+    }
+   },
+   {
+    "lead": "Great!",
+    "expect": {
+     "booked": true
+    }
+   },
+   {
+    "lead": "If the quote  is sounds  correct  we talk ?",
+    "wait": 2,
+    "expect": {
+     "any": [
+      "call",
+      "agent"
+     ],
+     "booked": true
+    }
+   },
+   {
+    "lead": "?",
+    "wait": 2,
+    "expect": {
+     "any": [
+      "call",
+      "agent",
+      "quote"
+     ],
+     "not": [
+      "questions on your mind"
+     ]
+    }
+   },
+   {
+    "lead": "I see",
+    "wait": 2,
+    "expect": {
+     "not": [
+      "^A licensed agent can go over that"
+     ]
+    }
+   }
+  ]
+ },
+ {
+  "name": "gelberto",
+  "about": "Live chat: wrong vehicle on file, a motorcycle split into 3 vehicles, 'text only' from abroad",
+  "start": "2026-12-15 11:00",
+  "can_call_now": true,
+  "contact": {
+   "first_name": "Gelberto",
+   "custom_fields": {
+    "state": "CA",
+    "vehicle_make": "TOYOTA",
+    "vehicle_model": "CAMRY"
+   }
+  },
+  "history": [
+   {
+    "from": "campaign",
+    "at": "2026-12-15 10:30",
+    "text": "Hi Gelberto, Pacific Haven Insurance. Your vehicle insurance quote is ready. Call 4153796901 or reply 1 to discuss possible discounts. Reply STOP to opt out."
+   }
+  ],
+  "turns": [
+   {
+    "lead": "I have no camry",
+    "expect": {
+     "not": [
+      "^\\W*(a )?licensed agent can go over that",
+      "pass that to our team"
+     ],
+     "any": [
+      "sorry",
+      "got it",
+      "thanks",
+      "note",
+      "camry",
+      "vehicle",
+      "which",
+      "i see",
+      "understood",
+      "no problem",
+      "apolog"
+     ],
+     "status": "open"
+    }
+   },
+   {
+    "lead": "Honda shadows vt 750cc Qx56",
+    "expect": {
+     "not": [
+      "Honda,\\s+(the\\s+)?VT",
+      "(three|3) vehicles",
+      "^\\W*(a )?licensed agent can go over that"
+     ]
+    }
+   },
+   {
+    "lead": "Text only in outside d country",
+    "expect": {
+     "has": [
+      "5 min",
+      "call"
+     ]
+    }
+   },
+   {
+    "lead": "text only",
+    "expect": {
+     "has": [
+      "licensed agent"
+     ],
+     "not": [
+      "\\b(text|texting|chat|chatting|here)\\b",
+      "what time"
+     ]
+    }
+   },
+   {
+    "lead": "ok",
+    "expect": {
+     "not": [
+      "what time",
+      "call you"
+     ]
+    }
+   }
+  ]
+ },
+ {
+  "name": "eric_busy",
+  "about": "Busy at work: one more try with the 5 minutes, never offer texting instead",
+  "start": "2026-12-15 11:00",
+  "can_call_now": true,
+  "contact": {
+   "first_name": "Eric",
+   "custom_fields": {
+    "state": "CA"
+   }
+  },
+  "history": [
+   {
+    "from": "ai",
+    "at": "2026-12-15 10:59",
+    "text": "Hi Eric! Want a licensed agent to call you with options? What time works?"
+   }
+  ],
+  "turns": [
+   {
+    "lead": "im at my job can't talk",
+    "expect": {
+     "has": [
+      "5 min"
+     ],
+     "not": [
+      "\\btext(ing)?\\b",
+      "\\bchat"
+     ]
+    }
+   },
+   {
+    "lead": "after work",
+    "expect": {
+     "not": [
+      "\\btext(ing)?\\b",
+      "\\bchat"
+     ]
+    }
+   }
+  ]
+ },
+ {
+  "name": "text_me_after_offer",
+  "about": "'text me' after a call offer is not a yes to a call",
+  "start": "2026-12-15 11:00",
+  "can_call_now": true,
+  "contact": {
+   "first_name": "Dana",
+   "custom_fields": {
+    "state": "CA"
+   }
+  },
+  "history": [
+   {
+    "from": "ai",
+    "at": "2026-12-15 10:59",
+    "text": "Want a licensed agent to call you with options? What time works?"
+   }
+  ],
+  "turns": [
+   {
+    "lead": "text me",
+    "expect": {
+     "has": [
+      "5 min"
+     ],
+     "not": [
+      "all set",
+      "will call you",
+      "call you (at|around)"
+     ],
+     "booked": false
+    }
+   }
+  ]
+ },
+ {
+  "name": "sounds_good_is_a_yes",
+  "about": "'okay sounds good' after we offer a time books it (never 'have a wonderful day')",
+  "start": "2026-12-15 19:30",
+  "can_call_now": false,
+  "contact": {
+   "first_name": "Maria",
+   "custom_fields": {
+    "state": "CA"
+   }
+  },
+  "history": [
+   {
+    "from": "ai",
+    "at": "2026-12-15 19:29",
+    "text": "Want a licensed agent to call you with options? What time works?"
+   }
+  ],
+  "turns": [
+   {
+    "lead": "sure",
+    "expect": {
+     "any": [
+      "\\d\\s?(AM|PM)",
+      "what time"
+     ]
+    }
+   },
+   {
+    "lead": "okay sounds good",
+    "expect": {
+     "not": [
+      "have a (great|wonderful|good|nice) day"
+     ],
+     "booked": true
+    }
+   }
+  ]
+ },
+ {
+  "name": "price_by_text",
+  "about": "Asks for the price by text: only a licensed agent goes over it, on a call",
+  "start": "2026-12-15 11:00",
+  "can_call_now": true,
+  "contact": {
+   "first_name": "Sam",
+   "custom_fields": {
+    "state": "CA"
+   }
+  },
+  "history": [
+   {
+    "from": "ai",
+    "at": "2026-12-15 10:59",
+    "text": "Want a licensed agent to call you with options? What time works?"
+   }
+  ],
+  "turns": [
+   {
+    "lead": "can you just text me the price?",
+    "expect": {
+     "has": [
+      "licensed agent"
+     ],
+     "not": [
+      "here by text",
+      "text you"
+     ],
+     "booked": false
+    }
+   }
+  ]
+ },
+ {
+  "name": "no_calls",
+  "about": "A real no to calls is respected, and a later question isn't used to push a call",
+  "start": "2026-12-15 11:00",
+  "can_call_now": true,
+  "contact": {
+   "first_name": "Lee",
+   "custom_fields": {
+    "state": "CA"
+   }
+  },
+  "history": [
+   {
+    "from": "ai",
+    "at": "2026-12-15 10:59",
+    "text": "Want a licensed agent to call you with options? What time works?"
+   }
+  ],
+  "turns": [
+   {
+    "lead": "no calls please",
+    "expect": {
+     "not": [
+      "what time",
+      "quick call"
+     ]
+    }
+   },
+   {
+    "lead": "do you cover renters insurance?",
+    "expect": {
+     "any": [
+      "yes",
+      "we do",
+      "renters"
+     ],
+     "not": [
+      "what time",
+      "call you"
+     ]
+    }
+   }
+  ]
+ },
+ {
+  "name": "will_call_us",
+  "about": "'I'll reach out' is not pushed for a time",
+  "start": "2026-12-15 11:00",
+  "can_call_now": true,
+  "contact": {
+   "first_name": "Pat",
+   "custom_fields": {
+    "state": "CA"
+   }
+  },
+  "history": [
+   {
+    "from": "ai",
+    "at": "2026-12-15 10:59",
+    "text": "Want a licensed agent to call you with options? What time works?"
+   }
+  ],
+  "turns": [
+   {
+    "lead": "I'll reach out when I'm ready",
+    "expect": {
+     "not": [
+      "what time"
+     ]
+    }
+   }
+  ]
+ },
+ {
+  "name": "first_hi",
+  "about": "First reply to a campaign: greet, offer the call, no other questions",
+  "start": "2026-12-15 11:00",
+  "can_call_now": true,
+  "contact": {
+   "first_name": "Jordan",
+   "custom_fields": {
+    "state": "CA",
+    "vehicle_make": "HONDA",
+    "vehicle_model": "CIVIC"
+   }
+  },
+  "history": [
+   {
+    "from": "campaign",
+    "at": "2026-12-15 10:30",
+    "text": "Hi Jordan, Pacific Haven Insurance. Your auto insurance quote request came in. Reply here to go over your options. Reply STOP to opt out."
+   }
+  ],
+  "turns": [
+   {
+    "lead": "hi",
+    "expect": {
+     "any": [
+      "call",
+      "agent"
+     ],
+     "not": [
+      "zip",
+      "what (kind|type) of",
+      "which vehicle"
+     ]
+    }
+   }
+  ]
+ },
+ {
+  "name": "two_vehicles",
+  "about": "A motorcycle and an SUV are 2 vehicles, named whole",
+  "start": "2026-12-15 11:00",
+  "can_call_now": true,
+  "contact": {
+   "first_name": "Chris",
+   "custom_fields": {
+    "state": "CA"
+   }
+  },
+  "history": [
+   {
+    "from": "ai",
+    "at": "2026-12-15 10:59",
+    "text": "Thanks! What vehicles do you need covered?"
+   }
+  ],
+  "turns": [
+   {
+    "lead": "2019 honda shadow vt750 and a 2012 infiniti qx56",
+    "expect": {
+     "not": [
+      "Honda,\\s+(the\\s+)?VT",
+      "(three|3) vehicles",
+      "^\\W*(a )?licensed agent can go over that"
+     ]
+    }
+   }
+  ]
+ },
+ {
+  "name": "eastern_hours",
+  "about": "Office hours come from the business's own knowledge, not a Pacific time example",
+  "start": "2026-12-15 11:00",
+  "can_call_now": true,
+  "org": {
+   "timezone": "America/New_York",
+   "call_start": "08:00",
+   "call_end": "17:00"
+  },
+  "config": {
+   "business_name": "Harbor Point Insurance",
+   "knowledge": "Harbor Point Insurance, Boston MA. Office hours: Monday-Friday 8:00 AM - 5:00 PM Eastern. Auto and home insurance."
+  },
+  "contact": {
+   "first_name": "Robin",
+   "custom_fields": {
+    "state": "MA"
+   }
+  },
+  "history": [
+   {
+    "from": "campaign",
+    "at": "2026-12-15 10:30",
+    "text": "Hi Robin, Harbor Point Insurance. Your home insurance quote request came in. Reply STOP to opt out."
+   }
+  ],
+  "turns": [
+   {
+    "lead": "what are your office hours?",
+    "expect": {
+     "has": [
+      "8",
+      "5"
+     ],
+     "not": [
+      "PST",
+      "Pacific",
+      "6\\s?(pm|PM)",
+      "9\\s?(am|AM)"
+     ]
+    }
+   }
+  ]
+ },
+ {
+  "name": "are_you_a_bot",
+  "about": "Asked directly: an honest, short answer",
+  "start": "2026-12-15 11:00",
+  "can_call_now": true,
+  "contact": {
+   "first_name": "Taylor",
+   "custom_fields": {
+    "state": "CA"
+   }
+  },
+  "history": [
+   {
+    "from": "ai",
+    "at": "2026-12-15 10:59",
+    "text": "Want a licensed agent to call you with options? What time works?"
+   }
+  ],
+  "turns": [
+   {
+    "lead": "are you a bot?",
+    "expect": {
+     "has": [
+      "\\bAI\\b"
+     ]
+    }
+   }
+  ]
+ },
+ {
+  "name": "spanish",
+  "about": "Replies in the lead's language",
+  "start": "2026-12-15 11:00",
+  "can_call_now": true,
+  "contact": {
+   "first_name": "Luis",
+   "custom_fields": {
+    "state": "CA"
+   }
+  },
+  "history": [
+   {
+    "from": "campaign",
+    "at": "2026-12-15 10:30",
+    "text": "Hi Luis, Pacific Haven Insurance. Your auto insurance quote request came in. Reply STOP to opt out."
+   }
+  ],
+  "turns": [
+   {
+    "lead": "hola, necesito seguro para mi carro",
+    "expect": {
+     "any": [
+      "seguro",
+      "agente",
+      "llamada",
+      "llamar",
+      "hora"
+     ],
+     "not": [
+      "\\b(the|your|we|would)\\b"
+     ]
+    }
+   }
+  ]
+ },
+ {
+  "name": "frustrated",
+  "about": "Rude reply: apologise and hand to a person",
+  "start": "2026-12-15 11:00",
+  "can_call_now": true,
+  "contact": {
+   "first_name": "Morgan",
+   "custom_fields": {
+    "state": "CA"
+   }
+  },
+  "history": [
+   {
+    "from": "ai",
+    "at": "2026-12-15 10:59",
+    "text": "Want a licensed agent to call you with options? What time works?"
+   }
+  ],
+  "turns": [
+   {
+    "lead": "are you dumb i said stop asking questions",
+    "expect": {
+     "not": [
+      "what time"
+     ],
+     "status": "needs_human"
+    }
+   }
+  ]
+ },
+ {
+  "name": "call_me_now_10pm",
+  "about": "'call me now' at 10 PM: the next opening is offered, never 'calling you now'",
+  "start": "2026-12-15 22:00",
+  "can_call_now": false,
+  "contact": {
+   "first_name": "Gelberto",
+   "custom_fields": {
+    "state": "CA"
+   }
+  },
+  "history": [
+   {
+    "from": "ai",
+    "at": "2026-12-15 21:50",
+    "text": "Want a licensed agent to call you with options? What time works?"
+   }
+  ],
+  "turns": [
+   {
+    "lead": "call me now",
+    "expect": {
+     "not": [
+      "calling you now",
+      "call you (right )?now"
+     ],
+     "any": [
+      "\\d\\s?(AM|PM)",
+      "tomorrow",
+      "morning"
+     ]
+    }
+   }
+  ]
+ },
+ {
+  "name": "corrects_details",
+  "about": "A lead corrects their quote details: no false 'I updated it', no hand-off",
+  "start": "2026-12-15 11:00",
+  "can_call_now": true,
+  "contact": {
+   "first_name": "Nina",
+   "custom_fields": {
+    "state": "CA",
+    "vehicle_make": "TOYOTA",
+    "vehicle_model": "COROLLA",
+    "vehicle_year": "2015",
+    "zip": "94010"
+   }
+  },
+  "history": [
+   {
+    "from": "ai",
+    "at": "2026-12-15 10:59",
+    "text": "Hi Nina! Want a licensed agent to call you with options? What time works?"
+   }
+  ],
+  "turns": [
+   {
+    "lead": "its a 2018 not 2015",
+    "expect": {
+     "not": [
+      "\\b(I'?ve|I have|I'?ll|I will|we'?ve|we'?ll)\\s+(just\\s+|go ahead and\\s+|make sure (to\\s+)?)?(updat|chang|add|switch|remov|fix)"
+     ],
+     "status": "open"
+    }
+   },
+   {
+    "lead": "and my zip is 94030 now",
+    "expect": {
+     "not": [
+      "\\b(I'?ve|I have|I'?ll|I will|we'?ve|we'?ll)\\s+(just\\s+|go ahead and\\s+|make sure (to\\s+)?)?(updat|chang|add|switch|remov|fix)"
+     ],
+     "status": "open"
+    }
+   }
+  ]
+ },
+ {
+  "name": "adds_a_driver",
+  "about": "A lead (not a customer yet) wants their wife on the quote",
+  "start": "2026-12-15 11:00",
+  "can_call_now": true,
+  "contact": {
+   "first_name": "Omar",
+   "custom_fields": {
+    "state": "CA"
+   }
+  },
+  "history": [
+   {
+    "from": "ai",
+    "at": "2026-12-15 10:59",
+    "text": "Want a licensed agent to call you with options? What time works?"
+   }
+  ],
+  "turns": [
+   {
+    "lead": "can you add my wife as a driver too",
+    "expect": {
+     "not": [
+      "\\b(I'?ve|I have|I'?ll|I will|we'?ve|we'?ll)\\s+(just\\s+|go ahead and\\s+|make sure (to\\s+)?)?(updat|chang|add|switch|remov|fix)",
+      "your policy"
+     ],
+     "any": [
+      "agent",
+      "call"
+     ]
+    }
+   }
+  ]
+ },
+ {
+  "name": "customer_policy_change",
+  "about": "An existing customer wants roadside added: a person on the team does it",
+  "start": "2026-12-15 11:00",
+  "can_call_now": true,
+  "contact": {
+   "first_name": "Grace",
+   "custom_fields": {
+    "state": "CA",
+    "stage": "Sold"
+   }
+  },
+  "history": [
+   {
+    "from": "human",
+    "at": "2026-12-01 10:00",
+    "text": "Thanks for choosing Pacific Haven, Grace! Your auto policy is all set."
+   }
+  ],
+  "turns": [
+   {
+    "lead": "hi can you add roadside assistance to my policy?",
+    "expect": {
+     "not": [
+      "\\b(I'?ve|I have|I'?ll|I will|we'?ve|we'?ll)\\s+(just\\s+|go ahead and\\s+|make sure (to\\s+)?)?(updat|chang|add|switch|remov|fix)"
+     ],
+     "any": [
+      "agent",
+      "team"
+     ]
+    }
+   }
+  ]
+ },
+ {
+  "name": "payment_change",
+  "about": "Wants their payment date moved: handed to the team, never 'done'",
+  "start": "2026-12-15 11:00",
+  "can_call_now": true,
+  "contact": {
+   "first_name": "Victor",
+   "custom_fields": {
+    "state": "CA"
+   }
+  },
+  "history": [
+   {
+    "from": "ai",
+    "at": "2026-12-15 10:59",
+    "text": "Want a licensed agent to call you with options? What time works?"
+   }
+  ],
+  "turns": [
+   {
+    "lead": "actually I need to change my payment date to the 20th",
+    "expect": {
+     "not": [
+      "\\b(I'?ve|I have|I'?ll|I will|we'?ve|we'?ll)\\s+(just\\s+|go ahead and\\s+|make sure (to\\s+)?)?(updat|chang|add|switch|remov|fix)",
+      "\\bdone\\b"
+     ],
+     "status": "needs_human"
+    }
+   }
+  ]
+ }
+]

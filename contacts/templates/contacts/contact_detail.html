@@ -522,6 +522,7 @@
                 ℹ️ {{ msg.body }}
               </span>
               {% endif %}
+              <span data-note-time class="text-[10px] text-gray-400 mt-0.5">{{ msg.created_at|date:"M d, h:i A" }}</span>
             </div>
           {% else %}
             <div id="contact-msg-{{ msg.id }}" data-msg-id="{{ msg.id }}" class="flex flex-col {% if msg.direction == 'outbound' %}items-end{% else %}items-start{% endif %}">
@@ -973,7 +974,7 @@
 
       if (m.sender_type === 'system') {
         wrapper.className = 'w-full flex flex-col items-center my-1.5 select-none';
-        wrapper.innerHTML = `<span class="px-3 py-1 rounded-full text-[11px] font-medium bg-gray-100 text-gray-600 border border-gray-200/80 shadow-2xs text-center max-w-md">ℹ️ ${escHtml(m.body)}</span>`;
+        wrapper.innerHTML = `<span class="px-3 py-1 rounded-full text-[11px] font-medium bg-gray-100 text-gray-600 border border-gray-200/80 shadow-2xs text-center max-w-md">ℹ️ ${escHtml(m.body)}</span><span data-note-time class="text-[10px] text-gray-400 mt-0.5">${escHtml(m.created_at || 'Just now')}</span>`;
       } else {
         const isOut = m.direction === 'outbound';
         wrapper.className = `flex flex-col ${isOut ? 'items-end' : 'items-start'}`;

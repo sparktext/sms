@@ -7,7 +7,7 @@ from django.utils import timezone
 from core.languages import detect_language, language_label
 from core.models import Organization, User
 from messaging.models import Conversation, Message
-from messaging.utils import format_clock
+from messaging.utils import format_chat_timestamp
 
 logger = logging.getLogger(__name__)
 
@@ -328,7 +328,7 @@ def _apply_assignment(conversation: Conversation, chosen_user: User, body: str) 
                     "body": sys_msg.body,
                     "direction": sys_msg.direction,
                     "sender_type": sys_msg.sender_type,
-                    "created_at": format_clock(sys_msg.created_at, org=conversation.organization),
+                    "created_at": format_chat_timestamp(sys_msg.created_at, org=conversation.organization),
                     "status": sys_msg.status,
                 },
             },

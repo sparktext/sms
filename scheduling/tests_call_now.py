@@ -9,6 +9,7 @@ from django.utils import timezone
 from core.models import Organization, User
 from messaging.ai.pipeline import _wants_call_now
 from messaging.models import Conversation, Message
+from messaging.utils import format_chat_timestamp
 from scheduling import calls
 from scheduling.models import CalendarEvent, ClosedDay
 from scheduling.reminders import send_due_reminders
@@ -90,6 +91,21 @@ class HotLeadTests(TeamCallTestCase):
         r = self.client.post(f"/calls/hot/{event.id}/answer/")
         self.assertEqual(r.status_code, 409)
         self.assertEqual(r.json()["message"], "Bea is already calling this lead.")
+
+    def test_the_chat_shows_when_each_note_happened(self, _):
+        conv = self.conv("CA")
+        self.now_call(conv)
+        event = CalendarEvent.objects.get(conversation=conv)
+        self.client.force_login(self.agent2)
+        with patch("messaging.ws_broadcast.broadcast_chat_event") as live:
+            self.client.post(f"/calls/hot/{event.id}/answer/")
+        note = Message.objects.get(conversation=conv, body__contains="is calling the lead now")
+        when = format_chat_timestamp(note.created_at, org=self.org)                  # e.g. "Dec 16, 02:35 PM"
+        pushed = [c.args[1]["message"] for c in live.call_args_list if c.args[1].get("event") == "new_message"]
+        self.assertIn(when, [m["created_at"] for m in pushed if m["id"] == note.id])   # live: date and time
+        page = self.client.get(f"/inbox/{conv.id}/").content.decode()
+        self.assertRegex(page, r"is calling the lead now\.\s*</span>\s*<span data-note-time[^>]*>"
+                               r"[A-Z][a-z]{2} \d{2}, \d{2}:\d{2} [AP]M</span>")            # after a reload too
 
     def test_ignore_stops_my_ringing_and_when_everyone_ignores_the_owner_gets_it(self, _):
         conv = self.conv("CA")
