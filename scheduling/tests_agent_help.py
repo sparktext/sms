@@ -8,9 +8,9 @@ from django.utils import timezone
 
 from messaging.ai.fake_client import FakeAIClient
 from messaging.ai.pipeline import (
-    CALL_NOW_QUESTION,
     _AGENT_HELP_REASON_RE,
     _NOT_AGENT_HELP_RE,
+    CALL_NOW_QUESTION,
     NOTED_FOR_AGENT_REPLY,
     PASS_TO_TEAM_REPLY,
     TEXT_ONLY_REASON,
