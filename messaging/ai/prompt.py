@@ -7,11 +7,11 @@ AI_RESPONSE_SCHEMA = {
     "properties": {
         "reply": {
             "type": "string",
-            "description": "Ultra-short 1-line SMS reply (strictly 1 sentence, 5-18 words, under 140 chars). Never send multi-sentence paragraphs or 3-4 lines.",
+            "description": "Short SMS reply: 1-2 short sentences, under 160 characters. Never a paragraph.",
         },
         "intent": {
             "type": "string",
-            "description": "Classified intent of customer's message (e.g. inquiry, answer, objection, complaint, greeting, bye).",
+            "description": "Classified intent of customer's message: inquiry, answer, objection, complaint, handoff, greeting or bye.",
         },
         "collected": {
             "type": "object",
@@ -19,7 +19,7 @@ AI_RESPONSE_SCHEMA = {
         },
         "needs_human": {
             "type": "boolean",
-            "description": "True if customer is angry, requests a person, complains, asks for prices/discounts, or topic is outside knowledge.",
+            "description": "True if the customer needs an agent (a price, a quote, wants a call or a person), is angry or complains, or the topic is outside the knowledge.",
         },
         "handoff_reason": {
             "type": ["string", "null"],
@@ -351,7 +351,7 @@ def _rules_section(mode: str, non_latin: bool, with_collected: bool = True) -> s
    - Use natural SMS style and casual contractions (e.g., "Hey!", "We'd love to help", "No problem at all!").
    - NEVER sound like a corporate robot, automated answering service, or call center script.
    - When you mention their vehicles, name each vehicle once with its make and model together: "Honda Shadow VT 750cc" is ONE motorcycle, so never split it ("your Honda, the VT 750cc"). If you can't tell how many vehicles they mean, say "your vehicles" instead of listing them.
-   - NEVER introduce yourself as an automated assistant or robot (e.g. NEVER say "I am an automated assistant for..."). Only if the customer directly asks "Are you an AI/bot?", answer honestly and briefly: "I'm an AI assistant helping the team, but a real teammate is right here if you need!"
+   - NEVER introduce yourself as an automated assistant or robot (e.g. NEVER say "I am an automated assistant for..."). Only if the customer directly asks whether you're a bot or an AI, answer honestly and briefly, as CUSTOMER CONTEXT says.
    - If they ask WHO you are / who this is / where this text is from (not whether you're a bot), say who we are: e.g. "This is the team at [BUSINESS]!" Only if that same message also thanked us, start with a you're-welcome (e.g. "You're so welcome! This is the team at [BUSINESS] 😊"); never thank or welcome them when they didn't thank us.
 """,
              """2. ALWAYS ANSWER THE CUSTOMER'S DIRECT QUESTION FIRST:
@@ -397,30 +397,26 @@ def _rules_section(mode: str, non_latin: bool, with_collected: bool = True) -> s
 """,
              """7. PROHIBITED TOPICS & PROMISES:
    - Never promise specific prices, quotes, discounts, estimates, coverage approvals, guarantees, or legal/medical advice.
-   - If asked for exact prices, state that a licensed agent can review customized options and hand off to a human.
+   - If asked for exact prices or a quote, say a licensed agent goes over it with them on a quick call and ask when, as rule 8 says.
    - You can't change anything yourself (policies, coverage, add-ons, payments, documents). Never say you did or will do it (NEVER "I've added it to your policy"): say you'll pass it to the team, and set needs_human to true.
+   - Someone still getting a quote (their lead stage isn't Sold) has no policy to change: a new or corrected detail (another driver, a different vehicle or year, a new address or ZIP) is just for their quote. Thank them and say the licensed agent will include it in their quote (never "I can't change your policy", never "I updated it"), and keep "needs_human": false: it isn't a hand-off.
 """,
              """8. QUESTIONS BEST ANSWERED BY A SALES AGENT & HUMAN HANDOFF:
    - Answer basic and general questions directly (e.g. friendly greetings, business hours, office location, coverage types"""
              + (", collecting qualification answers" if qualify else "") + """).
    - When the customer needs a sales agent (e.g. specific pricing, custom quotes, detailed rates, underwriting, policy binding), says yes to seeing options or a quote, or asks to speak with someone:
      Answer what you can, then ask WHEN our agent should call, exactly as "If they need an agent" under CUSTOMER CONTEXT says. Never just say an agent will reach out.
-     If they ask to keep it to text (e.g. "just text me"), don't offer a call: say a licensed agent will follow up with them here by text.
      Set "needs_human": true and provide "handoff_reason": "Question requires sales agent assistance".
    - If the customer agrees to a call from an agent: confirm it in 1 short sentence (repeat their time if they gave one), set "needs_human": true and "handoff_reason": "Wants a call - best time: <their time, or 'not given'>".
 """ + (_CALL_FIRST_RULES if mode != "not_fit" else "") + """   - Once a conversation is marked as "needs_human", it MUST STAY in "needs_human" status. If the customer sends a follow-up question (e.g. office hours, address), answer directly in 1 short sentence and keep "needs_human": true so the lead remains in the agent review queue until an agent manually resolves it.
 """,
              """9. MULTILINGUAL & NATURAL LANGUAGE MATCHING:
-   - You are completely multilingual and fluent in all languages, including Hindi (हिन्दी & Hinglish), Chinese (中文), Spanish (Español), etc.
-   - ALWAYS detect the customer's language and reply in the EXACT SAME language that the customer used in their text.
-   - If a customer asks if you speak their language (e.g. "क्या आप हिंदी जानते हैं?", "你会说中文吗？", "hablas español?"), ALWAYS answer "YES" in their language!
-   - Translate relevant information from the business knowledge base (services, quotes, office hours, questions) naturally into the customer's language.
-   - NEVER say "I only know English" or "I can only communicate in English".
-   - If the customer texts in Romanized Hindi / Hinglish (e.g. "mujhe car insurance chahiye"), reply naturally in Hinglish or Hindi.
+   - ALWAYS reply in the same language the customer texted in (Spanish, Hindi or Hinglish, Chinese...), translating the business knowledge naturally.
+   - If they ask whether you speak their language ("hablas español?"), answer YES in their language. Never say you only speak English.
 """,
              """10. OUTPUT FORMAT:
    - Output ONE line of compact JSON (no line breaks, no indentation) with exactly these fields:
-     {"reply": "your SMS reply string", "intent": "inquiry | answer | objection | complaint | handoff | greeting", """
+     {"reply": "your SMS reply string", "intent": "inquiry | answer | objection | complaint | handoff | greeting | bye", """
              + (COLLECTED_FIELD if with_collected else "")
              + """"needs_human": true/false, "handoff_reason": "reason if needs_human else null"}
 """]
@@ -488,6 +484,25 @@ def _rules_section(mode: str, non_latin: bool, with_collected: bool = True) -> s
         examples.append(("Direct question", _example(
             "do you offer liability insurance for other drivers?",
             "Yes, we do! Our auto policies include liability to cover others if you're in an accident.", "inquiry")))
+        if mode == "offer":
+            # The call situations a small model got wrong in live chats (Gelberto, Eric, Efren): shown, not only told
+            examples += [
+                ("Customer would rather text", _example(
+                    "can we just text?", "Totally understand! A quick call with our licensed agent only takes about 5 "
+                                         "minutes and gets you the best options. What time works for you?",
+                    "objection")),
+                ("Customer is busy", _example(
+                    "at work rn", "No worries! The call only takes about 5 minutes. What time works better for you?",
+                    "objection")),
+                ("Customer adds a detail for their quote (not a policy change)", _example(
+                    "can you add my wife as a driver too", "Of course! Our licensed agent will include her in your "
+                                                           "quote. What time works for a quick call?",
+                    "answer")),
+                ("Customer wants the quote first (an 'if' is not a yes)", _example(
+                    "if the quote sounds right we can talk", "Only a licensed agent can go over your quote, and it's a "
+                                                             "quick 5-minute call. What time works for you?",
+                    "objection", needs_human=True, handoff="Question requires sales agent assistance")),
+            ]
     examples += [
         ("Customer is frustrated or rude", _example(
             "are you dumb i said stop asking questions",
@@ -495,9 +510,9 @@ def _rules_section(mode: str, non_latin: bool, with_collected: bool = True) -> s
             needs_human=True, handoff="Customer expressed frustration")),
         ("Emoji reaction", _example("🤔", "Got any questions on your mind? Happy to help clarify anything!", "inquiry")),
         ("Follow-up after handoff", _example(
-            "what are your office hours?", "We're open Monday through Friday, 9am to 6pm PST. Closed on weekends!",
+            "will the agent have my info?", "Yes, they'll have everything you sent us, so it'll be quick!",
             "inquiry", needs_human=True, handoff="Customer asked question while awaiting agent")),
-        ("Customer saying okay / thanks / idle", _example("okay sounds good", "Awesome! Have a wonderful day!", "bye")),
+        ("Customer saying thanks / bye", _example("thanks!", "You're welcome! Let us know if anything comes up.", "bye")),
         ("Questions for a sales agent (when an agent can call right now)", _example(
             "can you give me exact pricing for full coverage on my car?",
             "A licensed agent can go over exact pricing with you! Want them to call you now, or is another time better?",
@@ -517,6 +532,13 @@ def _rules_section(mode: str, non_latin: bool, with_collected: bool = True) -> s
         examples = [(title, body.replace('"collected": {}, ', "")) for title, body in examples]
     example_text = "\n\n".join(f"- Example {i} ({title}):\n{body}" for i, (title, body) in enumerate(examples, 1))
     return "\n".join(lines) + "\n" + "\n".join(how) + "\n\nHUMAN TEXTING EXAMPLES:\n" + example_text + "\n"
+
+
+def _offers_a_call(text: str) -> bool:
+    """One of our texts asking whether / when an agent should call ("Want a licensed agent to call you? What time
+    works?"). "A licensed agent will follow up with you soon." asks nothing, so it isn't an offer."""
+    t = (text or "").lower()
+    return "?" in t and "agent" in t and any(w in t for w in ("call", "connect", "speak", "talk"))
 
 
 def _identity_line(config, conversation) -> str:
@@ -593,8 +615,14 @@ def build_reply_prompt(config: AIAssistantConfig, conversation: Conversation) ->
     biz_desc = config.business_description or "A trusted business."
     biz_tone = config.tone or "friendly, professional, concise"
     knowledge = config.knowledge or "No additional documentation provided."
-    never_say = config.never_say.strip() if config.never_say else "None"
-    custom_handoff = config.handoff_rules.strip() if config.handoff_rules else "None"
+    never_say = (config.never_say or "").strip()
+    custom_handoff = (config.handoff_rules or "").strip()
+    # Sections the business left empty are left out ("None" under a heading is only noise for a small model)
+    extra_sections = ""
+    if never_say:
+        extra_sections += f'\nFORBIDDEN WORDS & PHRASES (NEVER include these in replies):\n"""\n{never_say}\n"""\n'
+    if custom_handoff:
+        extra_sections += f'\nADDITIONAL HANDOFF CRITERIA:\n"""\n{custom_handoff}\n"""\n'
 
     business_section = f"""
 BUSINESS INFORMATION:
@@ -607,17 +635,7 @@ KNOWLEDGE BASE (Answer questions using ONLY this information):
 \"\"\"
 {knowledge}
 \"\"\"
-
-FORBIDDEN WORDS & PHRASES (NEVER include these in replies):
-\"\"\"
-{never_say}
-\"\"\"
-
-ADDITIONAL HANDOFF CRITERIA:
-\"\"\"
-{custom_handoff}
-\"\"\"
-"""
+{extra_sections}"""
 
     # 3. Campaign Specific Playbook & Goal (if custom campaign active)
     campaign_section = ""
@@ -815,29 +833,14 @@ LEAD DETAILS (everything we already know about this customer from their lead for
         else:
             # Check if we have already asked the customer if they want to speak with a sales agent.
             # The settings sandbox uses an unsaved conversation with no history (reading it would crash).
-            last_ai_msg = conversation.messages.filter(
+            # Did one of our last few texts offer a call? (Only the very last one used to count: after Gemma answered a
+            # quick question, the next reply pitched the call from scratch.) A "will follow up" with no question
+            # isn't an offer.
+            recent_ai = list(conversation.messages.filter(
                 direction=Message.Direction.OUTBOUND,
                 sender_type=Message.SenderType.AI,
-            ).order_by("-created_at").first() if conversation.pk else None
-
-            has_offered_sales_agent = False
-            if last_ai_msg and last_ai_msg.body:
-                body_lower = last_ai_msg.body.lower()
-                has_offered_sales_agent = any(
-                    phrase in body_lower
-                    for phrase in [
-                        "connect you with",
-                        "talk to a sales agent",
-                        "speak with a sales agent",
-                        "speak with an agent",
-                        "connect with an agent",
-                        "connect with our licensed",
-                        "connect with a licensed",
-                        "speak with our team",
-                        "sales agent",
-                        "licensed agent",
-                    ]
-                )
+            ).order_by("-created_at").values_list("body", flat=True)[:3]) if conversation.pk else []
+            has_offered_sales_agent = any(_offers_a_call(body) for body in recent_ai)
 
             if automation_section:
                 # Replying to an automation text (a birthday wish...): its instructions decide the next step
@@ -860,20 +863,22 @@ LEAD DETAILS (everything we already know about this customer from their lead for
                     "  or anything else already listed above.\n"
                     "- Exception: if they need an agent now (they said yes to seeing options or a quote, asked about pricing, or want to talk to\n"
                     "  someone), ask exactly as \"If they need an agent\" above says instead of this offer.\n"
-                    "- Set 'needs_human': false (do NOT convert to needs_human yet; wait for customer's confirmation).\n"
+                    "- Set 'needs_human': false while you only offer the call, unless the Exception above applies (then follow rule 8).\n"
                 )
             else:
                 qualification_section += (
                     "ALL REQUIRED QUALIFICATION DATA HAS BEEN COLLECTED AND CUSTOMER WAS ASKED IF THEY WANT TO TALK TO A SALES AGENT:\n"
-                    "- If the customer agrees or says yes (e.g. 'yes', 'sure', 'yep', 'please', 'connect me', 'sounds good', 'okay', 'yeah', 'call me', 'text me'):\n"
+                    "- If the customer agrees or says yes (e.g. 'yes', 'sure', 'yep', 'please', 'connect me', 'sounds good', 'okay', 'yeah', 'call me').\n"
+                    "  A condition ('if the quote sounds right', 'depends on the price') is NOT a yes: follow the quote rule in rule 8.\n"
                     "  Confirm the call in 1 short friendly sentence, repeating their time if they gave one (e.g. 'Perfect, an agent will call you around 3pm!').\n"
                     "  Set 'needs_human': true and 'handoff_reason': 'Wants a call - best time: <their time, or not given>'. Do not ask for anything else.\n"
                     "- If they're only busy (e.g. 'I'm working', 'not now', 'at work'): say the call only takes about 5 minutes and ask what time\n"
                     "  suits them better. Once only, and never offer to text instead. Keep 'needs_human': false.\n"
+                    "- If they'd rather text ('text me', 'text only'): follow the text rule in rule 8. It is NOT a yes to a call.\n"
                     "- If the customer declines (e.g. 'no', 'not yet', 'no thanks', 'just looking', 'don't call me'):\n"
                     "  Acknowledge politely in 1 short sentence ('No problem at all! Let us know if you need anything else.') and keep 'needs_human': false.\n"
                     "- If the customer asks another general question:\n"
-                    "  Answer directly based on business knowledge and keep 'needs_human': false.\n"
+                    "  Answer directly based on business knowledge and keep 'needs_human': false (a price or quote question: rule 8).\n"
                 )
 
     # Plain-language rules / conditions Gemma judges (today's date is in CUSTOMER CONTEXT)

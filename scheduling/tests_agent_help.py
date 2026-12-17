@@ -1,15 +1,18 @@
 """A lead who needs an agent (a price, a quote, "yes" to seeing options): instead of "our agent will reach out", Gemma
 asks when the agent should call. "Yes" / "now" rings the team (the hot-lead system), another time is checked like any
 call time (call hours, work days, closed days), and when nobody can call right now the earliest open time is offered."""
-from datetime import timedelta
+from datetime import datetime, timedelta
 from unittest.mock import patch
 
 from django.utils import timezone
 
 from messaging.ai.fake_client import FakeAIClient
 from messaging.ai.pipeline import (
+    CALL_NOW_QUESTION,
     _AGENT_HELP_REASON_RE,
     _NOT_AGENT_HELP_RE,
+    NOTED_FOR_AGENT_REPLY,
+    PASS_TO_TEAM_REPLY,
     TEXT_ONLY_REASON,
     TEXT_PUSH_FALLBACK,
     _offers_call_now,
@@ -21,6 +24,7 @@ from messaging.ai.prompt import build_system_prompt
 from messaging.models import AIJob, AIReply, Conversation, Message
 from scheduling import calls
 from scheduling.models import CalendarEvent
+from scheduling.tests_calls import LA
 from scheduling.tests_team_calendar import TeamCallTestCase
 
 DEAD_END = "Our agent will connect with you shortly to assist with that!"
@@ -34,14 +38,15 @@ class AgentHelpTestCase(TeamCallTestCase):
         Message.objects.create(organization=self.org, conversation=conv, direction=Message.Direction.OUTBOUND,
                                sender_type=Message.SenderType.AI, status=Message.Status.DELIVERED, body=body)
 
-    def lead_says(self, conv, body, reply="Great!", needs_human=False, reason=None, read=None, webhook=False):
+    def lead_says(self, conv, body, reply="Great!", needs_human=False, reason=None, read=None, webhook=False,
+                  intent="inquiry"):
         """The lead's text, Gemma's reply to it (queued), and the AI job. Returns what we texted back."""
         msg = Message.objects.create(organization=self.org, conversation=conv, direction=Message.Direction.INBOUND,
                                      sender_type=Message.SenderType.CUSTOMER, body=body,
                                      status=Message.Status.RECEIVED)
         if webhook:
             start_hot_lead(conv, msg)                  # what the SMS webhook does the moment a text arrives
-        FakeAIClient.push_response({"reply": reply, "intent": "inquiry", "collected": {}, "needs_human": needs_human,
+        FakeAIClient.push_response({"reply": reply, "intent": intent, "collected": {}, "needs_human": needs_human,
                                     "handoff_reason": reason if needs_human else None})
         if read is not None:
             FakeAIClient.push_response({"wants_call": True, "date": "", "time": "", "part_of_day": "", "asap": False,
@@ -245,3 +250,186 @@ class GemmaIsToldWhatToAskTests(AgentHelpTestCase):
             prompt = build_system_prompt(self.config, conv)
         self.assertIn("If they need an agent: nobody can call them right now; the earliest is 9 AM tomorrow", prompt)
         self.assertNotIn("Our agent will connect with you shortly", prompt)
+
+
+@patch("scheduling.calls.can_call_now", return_value=(True, ""))
+class ToldUsSomethingTests(AgentHelpTestCase):
+    """Live (Gelberto): "I have no camry" and "Honda shadows vt 750cc Qx56" both got "A licensed agent can go over that
+    with you! Want them to call you now...?": an answer to a question nobody asked. What they told us is acknowledged
+    now; a real question still gets "A licensed agent can go over that"."""
+
+    def test_which_messages_only_tell_us_something(self, _):
+        from messaging.ai.pipeline import _tells_us_something
+        for text in ("I have no camry", "Honda shadows vt 750cc Qx56", "2019 honda shadow vt750 and a 2012 infiniti qx56",
+                     "my car is a 2015 camry", "Way under under,under"):
+            self.assertTrue(_tells_us_something(text), text)
+        for text in ("how much is it?", "I need a quote", "yes please", "can you send me options", "what about home",
+                     "I see", "thanks", "ok", "price for full coverage", ""):
+            self.assertFalse(_tells_us_something(text), text)
+
+    def test_a_vehicle_list_gets_got_it_not_go_over_that(self, _):
+        conv = self.conv("CA")
+        self.ours(conv, "Thanks! What vehicles do you need covered?")
+        reply = self.lead_says(conv, "2019 honda shadow vt750 and a 2012 infiniti qx56", reply=CALL_NOW_OR_LATER,
+                               needs_human=True, reason=SALES)
+        self.assertEqual(reply, "Got it! Want our agent to call you now, or is another time better?")
+
+    def test_gemmas_own_acknowledgement_is_kept(self, _):
+        conv = self.conv("CA")
+        self.ours(conv, "Thanks! What vehicles do you need covered?")
+        own = "Got it, the Honda Shadow and the QX56! Want our agent to call you now, or is another time better?"
+        reply = self.lead_says(conv, "Honda shadows vt 750cc Qx56", reply=own, needs_human=True, reason=SALES)
+        self.assertEqual(reply, own)
+
+    def test_a_question_still_gets_go_over_that(self, _):
+        conv = self.conv("CA")
+        reply = self.lead_says(conv, "how much would full coverage be?", reply=DEAD_END, needs_human=True, reason=SALES)
+        self.assertEqual(reply, CALL_NOW_OR_LATER)
+
+    def test_no_promise_to_update_their_details(self, _):
+        # Bench (real Gemma): "I have no camry" -> "Oh, my apologies for that! I'll make sure to update that for you."
+        from messaging.ai.pipeline import _claims_a_change
+        self.assertTrue(_claims_a_change("Oh, my apologies for that! I'll make sure to update that for you."))
+        self.assertFalse(_claims_a_change("Got it! I'll make sure our agent calls you at 9 AM."))
+        conv = self.conv("CA")
+        self.ours(conv, "Hi! Want a licensed agent to call you with options? What time works?")
+        reply = self.lead_says(conv, "I have no camry", needs_human=True, reason=SALES,
+                               reply="Oh, my apologies for that! I'll make sure to update that for you. Want a licensed "
+                                     "agent to call you now, or is another time better?")
+        # the false sentence is gone; Gemma's apology and the call question stay (no hand-off for a quote detail)
+        self.assertEqual(reply, "Oh, my apologies for that! Want a licensed agent to call you now, or is another time "
+                                "better?")
+
+
+@patch("scheduling.calls.can_call_now", return_value=(True, ""))
+class QuoteDetailsAreNotPolicyChangesTests(AgentHelpTestCase):
+    """Gemma can't change anything, so "I'll update that for you" never goes out. A lead telling us details for their
+    quote (a vehicle, a year, a ZIP, a driver, an address) isn't handed to the team for it, though (bench, Gelberto:
+    "I have no camry" -> "I'll pass that to our team so they can take care of it" and the chat was handed off): only
+    the false sentence goes. A real change (policy, coverage, payments, or someone who's already a customer) still is."""
+
+    def says(self, conv, lead, gemma):
+        reply = self.lead_says(conv, lead, reply=gemma)
+        conv.refresh_from_db()
+        return reply, conv.status
+
+    def test_a_leads_quote_details_keep_the_rest_of_the_reply(self, _):
+        cases = [
+            ("I have no camry", "Oh, my apologies for that! I'll make sure to update that for you. Want a licensed "
+                                "agent to call you now, or is another time better?",
+             "Oh, my apologies for that! Want a licensed agent to call you now, or is another time better?"),
+            ("its a 2018 not 2015", "Got it, I've changed the year to 2018! Want a licensed agent to call you with "
+                                    "options? What time works?",
+             CALL_NOW_QUESTION),                      # an agent can call now: "now, or another time?"
+            ("my zip is actually 94030", "Thanks! I've updated your ZIP code to 94030.", NOTED_FOR_AGENT_REPLY),
+            ("add my wife as a driver", "Sure! I've added your wife as a driver.", NOTED_FOR_AGENT_REPLY),
+            ("I moved, new address is 12 Oak St", "Thanks! I'll update your address.", NOTED_FOR_AGENT_REPLY),
+        ]
+        for lead, gemma, expected in cases:
+            with self.subTest(lead=lead):
+                reply, status = self.says(self.conv("CA"), lead, gemma)
+                self.assertEqual(reply, expected)
+                self.assertNotEqual(status, Conversation.Status.NEEDS_HUMAN)
+
+    def test_real_changes_are_still_handed_to_the_team(self, _):
+        for lead, gemma in (("can you change my payment date to the 15th", "Done! I've updated your payment date."),
+                            ("please add roadside", "Got it! I've added roadside assistance for you."),
+                            ("switch me to a lower deductible", "Sure, I've switched you to a lower deductible.")):
+            with self.subTest(lead=lead):
+                reply, status = self.says(self.conv("CA"), lead, gemma)
+                self.assertEqual(reply, PASS_TO_TEAM_REPLY)
+                self.assertEqual(status, Conversation.Status.NEEDS_HUMAN)
+
+    def test_a_customers_change_is_handed_to_the_team(self, _):
+        conv = self.conv("CA")
+        conv.contact.custom_fields = {**conv.contact.custom_fields, "stage": "Sold"}
+        conv.contact.save(update_fields=["custom_fields"])
+        reply, status = self.says(conv, "add my wife as a driver", "Sure! I've added your wife as a driver.")
+        self.assertEqual(reply, PASS_TO_TEAM_REPLY)
+        self.assertEqual(status, Conversation.Status.NEEDS_HUMAN)
+
+
+@patch("scheduling.calls.can_call_now", return_value=(True, ""))
+class PlainAnswersTests(AgentHelpTestCase):
+    """A plain question Gemma answered from the knowledge keeps its answer, even when Gemma also flagged it for sales
+    (live replay, Efren: "where are u located?" -> the address, flagged -> "A licensed agent can go over that", 5 in 6)."""
+
+    def test_a_question_from_the_knowledge_keeps_its_answer(self, _):
+        for lead, answer in (("Oh ,where are u located ?", "We're located at 475 El Camino Real, Millbrae, CA 94030."),
+                             ("what are your office hours?", "We're open Monday-Friday, 9 AM to 6 PM.")):
+            with self.subTest(lead=lead):
+                conv = self.conv("CA")
+                reply = self.lead_says(conv, lead, reply=answer, needs_human=True, reason=SALES, intent="answer")
+                self.assertEqual(reply, answer)
+                self.assertNotEqual(conv.status, Conversation.Status.NEEDS_HUMAN)
+
+    def test_a_sales_question_still_goes_to_an_agent(self, _):
+        for lead, answer in (("how much would it cost?", "We have some great rates for you today!"),
+                             ("do you cover boats?", "Yes, we can help with boat insurance too!"),
+                             ("can I talk to someone?", "Sure thing, happy to help with that today!")):
+            with self.subTest(lead=lead):
+                reply = self.lead_says(self.conv("CA"), lead, reply=answer, needs_human=True, reason=SALES,
+                                       intent="answer")
+                self.assertNotEqual(reply, answer)
+                self.assertIn("agent", reply.lower())
+
+
+@patch("scheduling.calls.can_call_now", return_value=(True, ""))
+class PlainYesNamesNoTimeTests(AgentHelpTestCase):
+    def test_a_time_the_reader_made_up_is_ignored(self, _):
+        """Live replay, Isaias: "Yes" to "An agent will call you in the next few minutes" was read as the time it was,
+        which had just passed, so the reply was 'Just to confirm, is 3:04 PM tomorrow (Fri, Dec 4) good for you?'"""
+        conv = self.conv("CA")
+        self.ours(conv, CALL_NOW_OR_LATER)
+        Message.objects.create(organization=self.org, conversation=conv, direction=Message.Direction.INBOUND,
+                               sender_type=Message.SenderType.CUSTOMER, body="Ok", status=Message.Status.RECEIVED)
+        self.ours(conv, "Great! An agent will call you in the next few minutes.")
+        today = timezone.now().astimezone(LA).date().isoformat()
+        self.lead_says(conv, "Yes", reply="Perfect!", needs_human=True, reason="Wants a call",
+                       read={"date": today, "time": "16:47", "their_words": ""})          # nobody said 4:47
+        proposal = self.last_output(conv).get("call_proposal")
+        times = list(CalendarEvent.objects.filter(conversation=conv).values_list("start_at", flat=True))
+        times += [datetime.fromisoformat(proposal)] if proposal else []
+        self.assertFalse([t for t in times if t.astimezone(LA).minute == 47], times)    # booked slots are :00/:15...
+
+
+@patch("scheduling.calls.can_call_now", return_value=(True, ""))
+class CallNowOfferTests(AgentHelpTestCase):
+    """When an agent can call right now, a call offer asks "now, or is another time better?" (live: that question got
+    "Now" / "Yes" and an instant call from Alexander, Kevin and ranjit; "What time works?" leaves the lead to pick)."""
+    OFFER = "Got it! Want a licensed agent to call you with options? What time works?"
+    LATER_OFFER = "No problem! What time works best for a quick call with our agent?"
+
+    def test_what_time_works_becomes_call_now(self, _):
+        for gemma, expected in (
+                (self.OFFER, f"Got it! {CALL_NOW_QUESTION}"),
+                ("That's great to hear! Would you like a licensed agent to give you a call?",
+                 f"That's great to hear! {CALL_NOW_QUESTION}")):
+            with self.subTest(gemma=gemma):
+                self.assertEqual(self.lead_says(self.conv("CA"), "Yes", reply=gemma), expected)
+
+    def test_a_yes_to_it_rings_the_team(self, _):
+        conv = self.conv("CA")
+        self.lead_says(conv, "Yes", reply=self.OFFER)
+        self.lead_says(conv, "yes", reply="Great!", webhook=True)
+        self.assertTrue(CalendarEvent.objects.get(conversation=conv).urgent)
+
+    def test_left_alone(self, can_now):
+        named = "Would 9 AM tomorrow (Fri, Dec 18) work for a quick call with our agent, or is another time better?"
+        self.assertEqual(self.lead_says(self.conv("CA"), "Yes", reply=named), named)            # it names a time
+        for mixed in ("I'm an AI assistant for Pacific Haven, want a licensed agent to call you? What time works?",
+                      "Great! Since you're looking for coverage for your 2022 Nissan Kicks, want a licensed agent to "
+                      "call you with options? What time works?"):
+            self.assertEqual(self.lead_says(self.conv("CA"), "Yes", reply=mixed), mixed)    # nothing else is lost
+        self.assertEqual(self.lead_says(self.conv("CA"), "I'm in Millbrae", reply="Thanks, good to know!"),
+                         "Thanks, good to know!")                                                 # not a call offer
+        for later in ("Another time", "later please", "not right now"):                  # they said not now
+            self.assertEqual(self.lead_says(self.conv("CA"), later, reply=self.LATER_OFFER),
+                             self.LATER_OFFER)
+        conv = self.conv("CA")
+        self.ours(conv, CALL_NOW_QUESTION)                                       # we already offered now
+        self.assertEqual(self.lead_says(conv, "hmm", reply=self.OFFER), self.OFFER)
+        reply = self.lead_says(self.conv("CA"), "at work rn", reply=self.OFFER)
+        self.assertNotIn("now", reply.lower())                                                    # busy right now
+        can_now.return_value = (False, "our agents aren't available right now")
+        self.assertNotIn("call you now", self.lead_says(self.conv("CA"), "Yes", reply=self.OFFER))  # nobody can

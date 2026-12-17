@@ -1010,6 +1010,12 @@ def _plan_call(client, conversation, trigger_message, parsed_data, read_memo=Non
         if existing and abs((existing.start_at - pending).total_seconds()) < 60:
             return None
         return _unless_full({**plan, "action": "book", "moment": pending, "how": "exact"}, org)
+    last_ours = _last_outbound_text(conversation, trigger_message)
+    if pending is None and _says_yes(text) and not _names_a_time(text) \
+            and not (_AM_PM_CUE_RE.search(last_ours) or _DAY_CUE_RE.search(last_ours)):
+        # A plain "yes" when nobody named a time: any time the reader filled in is a guess. Seen live: it read the
+        # moment itself, which had just passed, so "Yes" became "Just to confirm, is 3:04 PM tomorrow?"
+        when.update(date="", time="", part_of_day="", day_said=False, am_pm_said=False)
     _settle_what_they_said(when, f"{words} {text}", pending, lead_tz)
     # A date they wrote out is read by code too: the model once dropped "march 15" and the call landed on today
     lead_today = now.astimezone(ZoneInfo(lead_tz)).date()
@@ -1477,6 +1483,23 @@ def _asks_something(text: str) -> bool:
     return not _JUST_NOTED_RE.match((text or "").strip())
 
 
+# A question or a request: starts like a question, or wants something (a quote, a call, an agent...)
+_QUESTION_OPENER_RE = re.compile(
+    r"^\W*(can|could|would|will|do|does|did|is|are|was|what|whats|how|why|when|where|which|who)\b", re.I)
+_REQUEST_WORD_RE = re.compile(
+    r"\b(quotes?|price[sd]?|pricing|rates?|costs?|how\s+much|options?|call|talk|speak|agents?|need|needs|want|wants|"
+    r"wanna|looking|interested|help|yes|yeah|yep|sure|ok|okay|please|pls|plz|send|give|show|tell|ready)\b", re.I)
+
+
+def _tells_us_something(text: str) -> bool:
+    """They only told us something: no question, no request ("I have no camry", "2019 honda shadow vt750 and a 2012
+    infiniti qx56"). "A licensed agent can go over that with you!" in front of the call question ignored it (live,
+    Gelberto); they get a "Got it!" and their answer acknowledged instead."""
+    t = (text or "").strip()
+    return (bool(t) and "?" not in t and _asks_something(t) and not _QUESTION_OPENER_RE.search(t)
+            and not _REQUEST_WORD_RE.search(t))
+
+
 def _time_offered_in(conversation, reply: str):
     """The call time our reply asks about, when it's the earliest one we can call ("Would 9 AM tomorrow (Wed, Dec 16)
     work for a quick call with our agent?"), else None."""
@@ -1878,6 +1901,67 @@ def _agent_help_kind(conversation, config, trigger_message, parsed_data) -> str 
     return "call" if conversation_fit(conversation, config)[0] != NOT_FIT else None
 
 
+# Anything to do with selling, the policy or a person: those questions stay with a licensed agent
+_SALES_TOPIC_RE = re.compile(
+    r"\b(quotes?|quoted|price[sd]?|pricing|rates?|costs?|how\s+much|premiums?|cheap\w*|afford\w*|sav(e|ing)s?|"
+    r"discounts?|deductibles?|coverages?|cover(ed|s)?|insure[sd]?|policy|policies|options?|plans?|bundl\w*|"
+    r"claims?|pay(ment)?s?|bill\w*|calls?|calling|talk|speak|agents?|person|human|someone|manager)\b", re.I)
+
+
+def _answered_plainly(text: str, parsed_data: dict, reply: str) -> bool:
+    """Gemma answered a plain question from the knowledge ("where are you located?", "what's the company name?"):
+    nothing to do with a price, a quote, the policy or a person, and the answer doesn't point to an agent."""
+    text, reply = (text or "").strip(), (reply or "").strip()
+    asked = "?" in text or bool(_QUESTION_OPENER_RE.match(text))
+    return (parsed_data.get("intent") == "answer" and asked and not _SALES_TOPIC_RE.search(text)
+            and not _SALES_TOPIC_RE.search(reply) and "$" not in reply and len(reply.split()) >= 4)
+
+
+CALL_NOW_QUESTION = "Want a licensed agent to call you now, or is another time better?"
+# Not now: "another time", "later", "not right now", "some other day"
+_LATER_RE = re.compile(r"\b(another|other|different)\s+(time|day)\b|\blater\b|\bnot\s+(right\s+)?now\b", re.I)
+# A sentence that's only the call question: "Want a licensed agent to call you with options?", "What time works?"
+_PLAIN_CALL_QUESTION_RE = re.compile(
+    r"^\W*(and\s+|so\s+)?(want|wanna|would|do\s+you|can|could|shall|should|how\s+about|ready|what\s+time|when)\b[^.!]*"
+    r"\?\W*$", re.I)
+
+
+def _call_now_offer(conversation, config, trigger_message, parsed_data, reply: str) -> str | None:
+    """Gemma's call offer asks "What time works?" while an agent could call right now: the same reply with the
+    question "Want a licensed agent to call you now, or is another time better?" instead (their "yes" or "now" rings
+    the team). None to keep the reply: not a call offer, it names a time ("Would 9 AM tomorrow work?"), it already
+    offers now, a call is booked or a time is waiting for a yes, or the lead is busy or would rather text."""
+    from scheduling import calls
+    text = (trigger_message.body if trigger_message else "") or ""
+    if not ("?" in reply and _is_call_offer(reply)) or _offers_call_now(reply):
+        return None
+    if _AM_PM_CUE_RE.search(reply) or _DAY_CUE_RE.search(reply):
+        return None
+    if parsed_data.get("call_proposal") or _pending_call_proposal(conversation) is not None:
+        return None
+    if _busy_now(text) or _declines_calls(text) or _declined_calls_before(conversation, trigger_message):
+        return None
+    if _LATER_RE.search(text) or _offers_call_now(_last_outbound_text(conversation, trigger_message)):
+        return None            # "another time" to our "now, or another time?" (live replay asked it again)
+    org = conversation.organization
+    if calls.upcoming_call(conversation=conversation) is not None \
+            or not calls.can_call_now(org, calls.lead_timezone(conversation.contact, org))[0]:
+        return None
+    # Keep what Gemma said before the question ("Got it!", "That's great to hear!"), drop its call question. A
+    # question sharing a sentence with something else ("I'm an AI assistant, want an agent to call you?" lost the
+    # honest answer) or worded another way ("Since you're looking for..., want...?") keeps Gemma's reply as it is.
+    dropped = [s for s in _sentences(reply) if "?" in s or _is_call_offer(s)]
+    if not all(_PLAIN_CALL_QUESTION_RE.match(s) for s in dropped):
+        return None
+    kept = [s for s in _sentences(reply) if s not in dropped]
+    limit = getattr(config, "max_reply_chars", None) or 160
+    for lead_in in (kept, kept[:1], []):
+        out = " ".join([*lead_in, CALL_NOW_QUESTION])
+        if len(out) <= limit:
+            return out
+    return CALL_NOW_QUESTION
+
+
 TEXT_ONLY_REASON = "Wants to be contacted by text, not a call"
 # "by text", "chat here": the follow-up reply doesn't say how the agent follows up
 _SAYS_HOW_RE = re.compile(r"\b(text(s|ing)?|txt|sms|chat(ting)?|messag\w*|here)\b", re.I)
@@ -1900,7 +1984,26 @@ def _text_only_spec(conversation) -> dict[str, Any]:
             "proposal": None}
 
 
-def _agent_help_spec(conversation, said_yes: bool = False, asked: bool = True) -> dict[str, Any] | None:
+# "A licensed agent can go over that with you!": an answer to a question, not to something they told us
+_GO_OVER_THAT_RE = re.compile(r"^\W*(a\s+)?licensed\s+agent\s+can\s+(go\s+over|help\s+with)\s+(that|this)\b", re.I)
+
+
+def _agent_help_spec(conversation, said_yes: bool = False, asked: bool = True,
+                     told: bool = False) -> dict[str, Any] | None:
+    """See _agent_help_reply. `told`: they only told us something ("I have no camry"): their answer is acknowledged
+    ("Got it!") instead of "A licensed agent can go over that with you!" in front of the call question."""
+    told = told and not said_yes
+    spec = _agent_help_reply(conversation, said_yes=said_yes, asked=asked, told=told)
+    if spec is None:
+        return None
+    # never "I'll make sure to update that for you" (Gemma can't change anything; the check before this step only
+    # saw Gemma's first reply, not this one), and no "A licensed agent can go over that" for something they told us
+    return {**spec, "accept": lambda t, a=spec["accept"]: (a(t) and not _claims_a_change(t)
+                                                           and not (told and _GO_OVER_THAT_RE.match(t or "")))}
+
+
+def _agent_help_reply(conversation, said_yes: bool = False, asked: bool = True,
+                      told: bool = False) -> dict[str, Any] | None:
     """The reply for a lead who needs an agent (instead of "our agent will reach out"), or who just said a plain
     "yes" to our offer of one (`said_yes`): ask if the agent should call now (when someone can; their "yes" rings the
     team) or at another time; when nobody can call now, suggest the earliest open time (their "yes" books it); with
@@ -1910,8 +2013,11 @@ def _agent_help_spec(conversation, said_yes: bool = False, asked: bool = True) -
     opts = calls.call_options(conversation)
     booked, lead_tz = opts["booked"], opts["lead_tz"]
     unchanged = lambda t: not re.search(r"\b(updated|moved|changed|rescheduled|cancel+ed)\b", t, re.I)  # noqa: E731
-    lead_in = "Great!" if said_yes else ("A licensed agent can go over that with you!" if asked else "")
+    lead_in = ("Great!" if said_yes else "Got it!" if told
+               else "A licensed agent can go over that with you!" if asked else "")
     what = ("They just said yes to a call from a licensed agent." if said_yes
+            else "First acknowledge what they just told us in a few words (e.g. \"Got it!\" or \"Thanks for letting "
+                 "us know!\"), and don't say an agent can \"go over that\"." if told
             else "Say a licensed agent can help with this." if asked else "Don't say what an agent can help with.")
     lead = f"{lead_in} " if lead_in else ""
     if booked is not None:
@@ -1934,7 +2040,7 @@ def _agent_help_spec(conversation, said_yes: bool = False, asked: bool = True) -
                 "fallback": f"{lead}Your call with our agent is set for {when}.",
                 "proposal": None}
     if opts["can_now"]:
-        who = "our agent" if said_yes else "them"
+        who = "them" if asked and not told and not said_yes else "our agent"   # "them": the agent just named
         return {"instruction": f"{what} Ask if they'd like our agent to call them now or at another time (for "
                                f"example: \"{lead}Want {who} to call you now, or is another time better?\"). "
                                "Don't say anyone will call or reach out yet and don't say anything is booked.",
@@ -1967,7 +2073,7 @@ THIS_TURN_PREFIX = ("\n\nTHIS TURN: First respond to what the customer just said
 # "I've added roadside to your policy" / "we'll update your coverage": things only a person on the team can do
 _CLAIMS_CHANGE_RE = re.compile(
     r"\b(I'?ve|I\s+have|I|we'?ve|we\s+have|we|I'?ll|I\s+will|we'?ll|we\s+will)\s+(just\s+|now\s+|already\s+|"
-    r"gone\s+ahead\s+and\s+|go\s+ahead\s+and\s+)?(add(ed)?|update[ds]?(?!\s+you\b)|chang(e|ed)|switch(ed)?|renew(ed)?|"
+    r"gone\s+ahead\s+and\s+|go\s+ahead\s+and\s+|make\s+sure\s+(to\s+)?)?(add(ed)?|update[ds]?(?!\s+you\b)|chang(e|ed)|switch(ed)?|renew(ed)?|"
     r"upgrad(e|ed)|process(ed)?|activat(e|ed)|enroll(ed)?|sign(ed)?\s+you\s+up|appl(y|ied))\b", re.I)
 _CALLISH_RE = re.compile(r"\b(call|calendar|appointment|schedul\w*|reminder)\b", re.I)
 PASS_TO_TEAM_REPLY = "Got it! I'll pass that to our team so they can take care of it for you."
@@ -1975,8 +2081,44 @@ PASS_TO_TEAM_REPLY = "Got it! I'll pass that to our team so they can take care o
 
 def _claims_a_change(reply: str) -> bool:
     """Does the reply say we did (or will) change their policy/account? Not about booking a call."""
-    return bool(reply) and any(_CLAIMS_CHANGE_RE.search(s) and not _CALLISH_RE.search(s)
-                               for s in re.split(r"(?<=[.!?])\s+", reply))
+    return bool(reply) and any(_is_change_claim(s) for s in _sentences(reply))
+
+
+def _sentences(text: str) -> list[str]:
+    return [s for s in re.split(r"(?<=[.!?])\s+", (text or "").strip()) if s]
+
+
+def _is_change_claim(sentence: str) -> bool:
+    return bool(_CLAIMS_CHANGE_RE.search(sentence)) and not _CALLISH_RE.search(sentence)
+
+
+# Things only a person on the team can change: a policy, its coverage, payments and billing
+_POLICY_THING_RE = re.compile(
+    r"\b(polic(y|ies)|coverages?|plans?|deductibles?|premiums?|payments?|billing|bills?|autopay|auto\s*pay|"
+    r"card\s+on\s+file|bank|account|renew\w*|cancel\w*|roadside|rental\s+(car|reimbursement)|endorsements?|"
+    r"beneficiar\w*|lienholder|id\s+cards?|proof\s+of\s+insurance|declarations?)\b", re.I)
+_CUSTOMER_STAGES = {"Sold", "Won"}
+
+
+def _real_change_wanted(conversation, trigger_message, reply: str) -> bool:
+    """A false "I updated it" is about a real change (their policy, coverage, payments: only a person on the team can
+    make it, so the chat is handed over), not a lead telling us details for their quote ("I have no camry", "zip is
+    94030", "add my wife as a driver": the licensed agent goes over those on the call)."""
+    claims = " ".join(s for s in _sentences(reply) if _is_change_claim(s))
+    lead_text = (trigger_message.body if trigger_message else "") or ""
+    last_ours = _last_outbound_text(conversation, trigger_message)       # "Want me to add roadside? Reply YES"
+    fields = conversation.contact.custom_fields if isinstance(conversation.contact.custom_fields, dict) else {}
+    return (bool(_POLICY_THING_RE.search(claims) or _POLICY_THING_RE.search(lead_text)
+                 or _POLICY_THING_RE.search(last_ours))
+            or str(fields.get("stage") or "") in _CUSTOMER_STAGES)
+
+
+def _without_change_claims(reply: str) -> str:
+    """The reply minus its "I'll update that for you" sentences."""
+    return " ".join(s for s in _sentences(reply) if not _is_change_claim(s)).strip()
+
+
+NOTED_FOR_AGENT_REPLY = "Got it, thanks for letting us know! Our licensed agent will go over it with you."
 
 
 _CLAIMS_CANCEL_RE = re.compile(r"\b(cancel+ed|called\s+(it|that|the\s+call)?\s*off|removed\s+(the|your)\s+call)\b", re.I)
@@ -2746,12 +2888,19 @@ def _process_ai_job(job: AIJob) -> AIReply | None:
             except Exception as exc:
                 logger.warning("Couldn't read the offered call time for conversation %s: %s", conversation.id, exc)
         if not call_plan and _claims_a_change(reply_body):
-            # Gemma can't change a policy, add coverage or take a payment: never say it did ("I've added roadside
-            # assistance to your policy"). Pass it to the team instead.
-            reply_body = PASS_TO_TEAM_REPLY
+            # Gemma can't change anything: never say it did. A real change (policy, coverage, payments, or someone
+            # who's already a customer) is passed to the team. A lead's details for their quote ("I have no camry":
+            # "I'll make sure to update that for you") aren't a hand-off: the false sentence goes, the rest of the
+            # reply (the call question...) stays, and the licensed agent goes over the details on the call.
+            if _real_change_wanted(conversation, trigger_message, reply_body):
+                reply_body = PASS_TO_TEAM_REPLY
+                parsed_data["needs_human"] = True
+                parsed_data["handoff_reason"] = parsed_data.get("handoff_reason") or "Customer wants a change made"
+            else:
+                rest = _without_change_claims(reply_body)
+                # what's left must still say something ("Thanks!" alone doesn't)
+                reply_body = rest if len(rest.split()) >= 6 or "?" in rest else NOTED_FOR_AGENT_REPLY
             parsed_data["final_reply"] = reply_body
-            parsed_data["needs_human"] = True
-            parsed_data["handoff_reason"] = parsed_data.get("handoff_reason") or "Customer wants a change made"
         if not (call_plan and call_plan["action"] == "cancel") and _CLAIMS_CANCEL_RE.search(reply_body or ""):
             # Gemma says the call was cancelled, but code didn't cancel anything: never promise that
             reply_body = _no_false_cancel_reply(client, config, conversation, chat_messages)
@@ -2793,6 +2942,10 @@ def _process_ai_job(job: AIJob) -> AIReply | None:
         # comes with their answer. A lead who'd rather text isn't offered a call: the hand-off goes ahead.
         if call_plan is None:
             help_kind = help_spec = None
+            if parsed_data.get("needs_human") and _answered_plainly(trigger_message.body, parsed_data, reply_body):
+                # "where are you located?" answered from the knowledge, but flagged for sales anyway (live, 5 runs
+                # in 6): the answer stays, and there's nothing to hand off
+                parsed_data["needs_human"], parsed_data["handoff_reason"] = False, None
             try:
                 help_kind = _agent_help_kind(conversation, config, trigger_message, parsed_data)
                 if help_kind is None and _declines_calls(trigger_message.body) and _is_call_offer(reply_body):
@@ -2800,7 +2953,8 @@ def _process_ai_job(job: AIJob) -> AIReply | None:
                 if help_kind == "text" and _text_push_due(conversation, trigger_message) \
                         and not _not_a_fit(conversation):
                     help_kind = "push"                 # "just text me": one try for a call first
-                help_spec = (_agent_help_spec(conversation, asked=_asks_something(trigger_message.body))
+                help_spec = (_agent_help_spec(conversation, asked=_asks_something(trigger_message.body),
+                                              told=_tells_us_something(trigger_message.body))
                              if help_kind == "call" else
                              TEXT_PUSH_SPEC if help_kind == "push" else
                              _text_only_spec(conversation) if help_kind == "text" else None)
@@ -2822,6 +2976,16 @@ def _process_ai_job(job: AIJob) -> AIReply | None:
                 elif help_kind == "text" and not parsed_data.get("needs_human"):
                     parsed_data["needs_human"] = True       # an agent follows up, as the reply says
                     parsed_data["handoff_reason"] = TEXT_ONLY_REASON
+
+        # An agent can call right now, but Gemma offered the call with "What time works?": offer it now, the way the
+        # agent-help reply does (live, a "now" offer got "Now" / "Yes" and an instant call; "what time works?" waits)
+        if call_plan is None and not help_spec:
+            try:
+                now_offer = _call_now_offer(conversation, config, trigger_message, parsed_data, reply_body)
+                if now_offer:
+                    reply_body = parsed_data["final_reply"] = now_offer
+            except Exception as exc:
+                logger.warning("Call-now offer failed for conversation %s: %s", conversation.id, exc)
 
         # A call sells more than a text chat, so Gemma never offers texting as the way out of one. A lead who asked
         # for text (now or earlier) still gets it.
