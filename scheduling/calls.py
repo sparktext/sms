@@ -659,13 +659,13 @@ def post_chat_note(conversation, body: str):
         status=Message.Status.DELIVERED, body=body[:1600],
     )
     try:
-        from messaging.utils import format_clock
+        from messaging.utils import format_chat_timestamp
         from messaging.ws_broadcast import broadcast_chat_event
         broadcast_chat_event(conversation.id, {
             "event": "new_message",
             "message": {
                 "id": msg.id, "body": msg.body, "direction": msg.direction, "sender_type": msg.sender_type,
-                "created_at": format_clock(msg.created_at, org=conversation.organization), "status": msg.status,
+                "created_at": format_chat_timestamp(msg.created_at, org=conversation.organization), "status": msg.status,
             },
         })
     except Exception as exc:

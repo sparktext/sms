@@ -1861,12 +1861,21 @@
       const bodyLower = (m.body || "").toLowerCase();
       const isHandoff = bodyLower.includes("qualification") || bodyLower.includes("handed off");
       const pill = document.createElement("span");
+      // When it happened, under the line (like the time under a text)
+      const addTime = () => {
+        const time = document.createElement("span");
+        time.setAttribute("data-note-time", "");
+        time.className = "text-[10px] text-gray-400 mt-0.5";
+        time.textContent = m.created_at || "Just now";
+        wrapper.appendChild(time);
+      };
       // "📝 Call transcript added by … · /calls/123/transcript/": a Read transcript link, like after a reload
       const transcript = (m.body || "").match(/^(.*?) · (\/calls\/\d+\/transcript\/)$/s);
       if (transcript && (m.body || "").includes("📝 Call transcript added")) {
         pill.className = "inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-semibold bg-sky-50 text-sky-900 border border-sky-200/90 shadow-2xs text-center max-w-lg";
         pill.innerHTML = `<span>${escapeHtml(transcript[1])}</span><a href="${escapeHtml(transcript[2])}" class="underline font-bold text-sky-700 hover:text-sky-900">Read transcript</a>`;
         wrapper.appendChild(pill);
+        addTime();
         return wrapper;
       }
       if (isHandoff) {
@@ -1877,6 +1886,7 @@
         pill.innerHTML = `<span>ℹ️</span><span>${escapeHtml(m.body)}</span>`;
       }
       wrapper.appendChild(pill);
+      addTime();
       return wrapper;
     }
 
