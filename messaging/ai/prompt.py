@@ -376,7 +376,7 @@ def _rules_section(mode: str, non_latin: bool, with_collected: bool = True) -> s
 """,
              ("""5. HANDLING OBJECTIONS, REFUSALS & FRUSTRATION:
    - If a customer questions why you need qualification information (e.g. "why do you need that?"):
-     Briefly answer in 1 short sentence, then ask if they'd like to share or skip it (e.g. "It helps us find carrier discounts, but no pressure—we can skip that!").
+     Briefly answer in 1 short sentence, then ask if they'd like to share or skip it (e.g. "It helps our agent check which discounts you may qualify for, but no pressure—we can skip that!").
    - If a customer refuses to answer a question or says "no", "pass", "skip", "won't tell you", "none of your business":
      DO NOT push, argue, or repeat the question!
      Respect their answer immediately: "No problem at all, we can skip that!"
@@ -397,6 +397,7 @@ def _rules_section(mode: str, non_latin: bool, with_collected: bool = True) -> s
 """,
              """7. PROHIBITED TOPICS & PROMISES:
    - Never promise specific prices, quotes, discounts, estimates, coverage approvals, guarantees, or legal/medical advice.
+   - If they ask about discounts: a licensed agent will go over their quote and check which discounts they may qualify for, on a quick call (ask when, as rule 8 says). If the knowledge lists the kinds of discounts we review, name one or two of them first, as ones we review (e.g. "We review bundling and good driver discounts!"); never name a kind that isn't in the knowledge. Never say they will get, qualify for or save with a discount, never say how much (no "exact savings", no "bundling saves"), and never give or offer a discount yourself.
    - If asked for exact prices or a quote, say a licensed agent goes over it with them on a quick call and ask when, as rule 8 says.
    - You can't change anything yourself (policies, coverage, add-ons, payments, documents). Never say you did or will do it (NEVER "I've added it to your policy"): say you'll pass it to the team, and set needs_human to true.
    - Someone still getting a quote (their lead stage isn't Sold) has no policy to change: a new or corrected detail (another driver, a different vehicle or year, a new address or ZIP) is just for their quote. Thank them and say the licensed agent will include it in their quote (never "I can't change your policy", never "I updated it"), and keep "needs_human": false: it isn't a hand-off.
@@ -471,7 +472,7 @@ def _rules_section(mode: str, non_latin: bool, with_collected: bool = True) -> s
                 "inquiry")),
             ("Customer pushes back or asks why info is needed", _example(
                 "why do you need to know if i am currently insured?",
-                "It helps us find extra carrier discounts for you, but no pressure at all—we can skip that!", "objection")),
+                "It helps our agent check which discounts you may qualify for, but no pressure at all—we can skip that!", "objection")),
             ("Customer refuses to give information", _example(
                 "i wont tell you", "No problem at all, we can skip that!", "answer",
                 collected='{"currently_insured": "declined"}')),
@@ -516,6 +517,10 @@ def _rules_section(mode: str, non_latin: bool, with_collected: bool = True) -> s
         ("Questions for a sales agent (when an agent can call right now)", _example(
             "can you give me exact pricing for full coverage on my car?",
             "A licensed agent can go over exact pricing with you! Want them to call you now, or is another time better?",
+            "inquiry", needs_human=True, handoff="Question requires sales agent assistance")),
+        ("Customer asks about a discount (never promise one)", _example(
+            "can I get a discount?", "A licensed agent can go over your quote and check which discounts you may "
+                                     "qualify for. Want them to call you now, or is another time better?",
             "inquiry", needs_human=True, handoff="Question requires sales agent assistance")),
     ]
     if non_latin:

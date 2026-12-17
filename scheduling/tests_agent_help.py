@@ -322,6 +322,8 @@ class QuoteDetailsAreNotPolicyChangesTests(AgentHelpTestCase):
                                     "options? What time works?",
              CALL_NOW_QUESTION),                      # an agent can call now: "now, or another time?"
             ("my zip is actually 94030", "Thanks! I've updated your ZIP code to 94030.", NOTED_FOR_AGENT_REPLY),
+            ("I have no camry", "I'm sorry about that! Our records showed a Toyota Camry, but I'll make sure the team "
+                                "updates that for your quote.", NOTED_FOR_AGENT_REPLY),          # bench, 1 run in 4
             ("add my wife as a driver", "Sure! I've added your wife as a driver.", NOTED_FOR_AGENT_REPLY),
             ("I moved, new address is 12 Oak St", "Thanks! I'll update your address.", NOTED_FOR_AGENT_REPLY),
         ]

@@ -760,9 +760,12 @@ class AIAssistantTests(TestCase):
                      "Have a wonderful day",              # taught goodbye after "okay sounds good" (a yes)
                      "9am to 6pm PST",                    # one business's hours, shown to every business
                      "real teammate is right here",       # a 2nd, different "are you a bot?" answer
-                     "customized options and hand off"):  # prices: ask when the agent should call instead
+                     "customized options and hand off",   # prices: ask when the agent should call instead
+                     "find carrier discounts",            # sounded like a promise; discounts are only checked
+                     "extra carrier discounts"):
             self.assertNotIn(gone, prompt)
         self.assertIn("greeting | bye", prompt)
+        self.assertIn("check which discounts they may qualify for", prompt)   # discounts: checked, never promised
 
     def test_conversation_in_needs_human_never_reverts_to_open_automatically(self):
         """A conversation in needs_human status must never automatically revert to open."""

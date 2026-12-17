@@ -2073,7 +2073,7 @@ THIS_TURN_PREFIX = ("\n\nTHIS TURN: First respond to what the customer just said
 # "I've added roadside to your policy" / "we'll update your coverage": things only a person on the team can do
 _CLAIMS_CHANGE_RE = re.compile(
     r"\b(I'?ve|I\s+have|I|we'?ve|we\s+have|we|I'?ll|I\s+will|we'?ll|we\s+will)\s+(just\s+|now\s+|already\s+|"
-    r"gone\s+ahead\s+and\s+|go\s+ahead\s+and\s+|make\s+sure\s+(to\s+)?)?(add(ed)?|update[ds]?(?!\s+you\b)|chang(e|ed)|switch(ed)?|renew(ed)?|"
+    r"gone\s+ahead\s+and\s+|go\s+ahead\s+and\s+|make\s+sure\s+(to\s+|(that\s+)?(the|our)\s+(team|agent)\s+)?)?(add(ed)?|update[ds]?(?!\s+you\b)|chang(e|ed)|switch(ed)?|renew(ed)?|"
     r"upgrad(e|ed)|process(ed)?|activat(e|ed)|enroll(ed)?|sign(ed)?\s+you\s+up|appl(y|ied))\b", re.I)
 _CALLISH_RE = re.compile(r"\b(call|calendar|appointment|schedul\w*|reminder)\b", re.I)
 PASS_TO_TEAM_REPLY = "Got it! I'll pass that to our team so they can take care of it for you."
