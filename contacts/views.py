@@ -995,8 +995,11 @@ def edit_contact(request, contact_id):
         if updated.stage == stage_before[0]:
             Contact.objects.filter(pk=updated.pk).update(stage_changed_at=stage_before[1],
                                                          stage_changed_by_id=stage_before[2])
-        elif updated.stage_changed_by_id is None:
-            Contact.objects.filter(pk=updated.pk).update(stage_changed_by=request.user)
+        else:
+            if updated.stage_changed_by_id is None:
+                Contact.objects.filter(pk=updated.pk).update(stage_changed_by=request.user)
+            from .stages import post_stage_note
+            post_stage_note(updated, stage_before[0], updated.stage, request.user)   # the chat shows it
 
         # Update lists if provided in POST
         list_ids = request.POST.getlist("lists")

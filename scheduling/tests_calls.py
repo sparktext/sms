@@ -260,10 +260,10 @@ class GemmaBooksCallTests(Base):
         anything, and the reply is written for it in the same call."""
         conv = self.conv("CA")
         with self.agent_free():
-            self.run_ai(conv, "yes", "Great! Want our agent to call you now, or is another time better?")
+            self.run_ai(conv, "yes", "Great! An agent will call you in the next few minutes.")
         self.assertNotIn("read", self.gemma_calls())
         self.assertEqual(self.gemma_calls().count("reply"), 1)
-        self.assertFalse(CalendarEvent.objects.filter(conversation=conv).exists())
+        self.assertTrue(CalendarEvent.objects.get(conversation=conv).urgent)     # an agent is free: ringing now
 
     def test_unclear_11_is_checked_with_the_lead_before_booking(self):
         conv = self.conv("CA")
@@ -385,17 +385,15 @@ class GemmaBooksCallTests(Base):
 
     def test_yes_when_an_agent_can_call_asks_now_or_later(self):
         # Live: "yes" booked the next slot 15 minutes out without ringing anyone, and Gemma said "an agent will call
-        # you right now". Now: "now, or another time?"; "now" rings the team.
+        # you right now". Then: "now, or another time?" first. Now: an agent who's free is rung straight away (live:
+        # Isaias's "Yes" waited 25 minutes for a 3:30 slot while he was told "shortly").
         conv = self.conv("CA")
         with self.agent_free():
             self.run_ai(conv, "yes", "Great, an agent will call you right now!", read={},
                         reason="Wants a call - best time: not given")
-            self.assertFalse(CalendarEvent.objects.filter(conversation=conv).exists())     # nothing booked yet
-            self.assertEqual(self.last_ai_text(conv), "Great! Want our agent to call you now, or is another time better?")
-            self.assertEqual(conv.status, Conversation.Status.OPEN)                        # handed off with the answer
-            self.run_ai(conv, "now", "Great!")
         event = CalendarEvent.objects.get(conversation=conv)
         self.assertTrue(event.urgent)                                                      # the team's screens ring
+        self.assertLess(abs(event.start_at - timezone.now()), timedelta(minutes=2))
         self.assertEqual(conv.status, Conversation.Status.NEEDS_HUMAN)
 
     def test_yes_with_a_call_already_booked_names_its_real_time(self):
@@ -440,14 +438,15 @@ class GemmaBooksCallTests(Base):
 
     def test_yes_read_as_their_words_is_not_a_vague_time(self):
         # Live: the time reader returned their_words "YES", which looked like a vague time -> only a note. A plain
-        # "YES" isn't read at all now: it gets "now, or another time?"
+        # "YES" isn't read at all now: an agent who's free is rung (else "when works?")
         conv = self.conv("CA")
         with self.agent_free():
             self.run_ai(conv, "YES", "Awesome! What time works best?", read={"their_words": "YES"},
                         reason="Wants a call - best time: not given")
         self.assertFalse(any("couldn't be pinned" in n for n in self.call_notes(conv)))
         self.assertNotIn("read", self.gemma_calls())
-        self.assertIn("call you now", self.last_ai_text(conv))
+        self.assertTrue(CalendarEvent.objects.get(conversation=conv).urgent)
+        self.assertNotIn("?", self.last_ai_text(conv))                     # not "What time works best?"
 
     def test_a_written_date_wins_when_the_reader_drops_it(self):
         # Live: "call me march 15 at 10am" was read without the date and booked for 10 AM today
@@ -505,13 +504,13 @@ class GemmaBooksCallTests(Base):
         self.assertNotIn("ZIP", reply)
         self.assertFalse(CalendarEvent.objects.filter(conversation=conv).exists())
         conv2 = self.conv("CA")
-        with self.agent_free():                                                    # daytime: now, or another time?
+        with self.agent_free():                                                    # daytime: an agent is rung now
             self.campaign_reply(conv2, offer, "YES", "Awesome! To get started, what can we help you with today?")
         reply = self.last_ai_text(conv2)
-        self.assertIn("call you now", reply)
+        self.assertTrue(CalendarEvent.objects.get(conversation=conv2).urgent)
+        self.assertRegex(reply, "few minutes|shortly|right away")
         self.assertNotIn("ZIP", reply)
-        self.assertFalse(CalendarEvent.objects.filter(conversation=conv2).exists())
-        self.assertEqual(conv2.status, Conversation.Status.OPEN)
+        self.assertEqual(conv2.status, Conversation.Status.NEEDS_HUMAN)                # the agent has it now
 
     def test_ok_to_a_statement_about_an_agent_books_nothing(self):
         conv = self.conv("CA")

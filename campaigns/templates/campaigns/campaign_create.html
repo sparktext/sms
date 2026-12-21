@@ -148,6 +148,7 @@
     <div class="rounded-xl bg-gray-50 px-4 py-3 text-xs leading-relaxed">
       <p id="preview-label" class="text-[11px] font-medium text-gray-400 mb-1">Preview</p>
       <div class="whitespace-pre-wrap"><p id="preview-text" class="text-gray-400 italic">Start typing your message above to see sample output...</p></div>
+      <p id="preview-optout-note" class="hidden mt-2 pt-2 border-t border-gray-200 text-[11px] text-gray-500"></p>
     </div>
   </section>
 
@@ -483,7 +484,7 @@
   };
 
   // The opt-out line isn't in the text box: it's added when the text goes out to a lead who never had it from us
-  // (campaigns/services.py), so the count includes it (the most a text can be).
+  // (campaigns/services.py), so the count includes it (the most a text can be) unless no lead here gets it.
   const OPT_OUT_RE = /[ \t]*(?:\b(?:reply|text|txt)\s+)?\bSTOP\b\s*(?:to|=)\s*(?:opt[\s-]?out|unsubscribe|stop|end|cancel|quit)\b[.!]?/i;
   function withOptOut(t) {
     t = (t || "").replace(/\s+$/, "");
@@ -492,6 +493,39 @@
   }
   function withoutOptOut(t) {
     return (t || "").replace(new RegExp(OPT_OUT_RE.source, "gi"), "").replace(/[ \t]+(\n|$)/g, "$1").trim();
+  }
+
+  // The message, then "Reply STOP to opt out." greyed: it's added only for leads who never had it from us
+  function showPreviewText(body, withLine) {
+    const preview = document.getElementById("preview-text");
+    if (!preview) return;
+    const text = withoutOptOut(body);
+    preview.className = "text-gray-900";
+    preview.textContent = text;
+    if (withLine && text) {
+      const line = document.createElement("span");
+      line.className = "text-gray-400";
+      line.title = "Added only for leads who haven't had it from you yet";
+      line.textContent = (/[A-Za-z0-9]$/.test(text) ? ". " : " ") + "Reply STOP to opt out.";
+      preview.appendChild(line);
+    }
+    showOptOutNote();
+  }
+
+  // Under the preview: how many leads of this campaign get the opt-out line
+  function showOptOutNote() {
+    const note = document.getElementById("preview-optout-note");
+    const text = document.getElementById("message-template")?.value || "";
+    if (!note) return;
+    const a = lastAudience;
+    if (!a || !a.will_send || !text.trim() || a.opt_out_new === undefined) { note.classList.add("hidden"); return; }
+    const n = a.opt_out_new, m = a.will_send, leads = (k) => `${k} lead${k === 1 ? "" : "s"}`;
+    note.textContent = n === 0
+      ? `ℹ️ No “Reply STOP to opt out.” here: all ${leads(m)} have had it from you already.`
+      : n === m
+        ? `ℹ️ “Reply STOP to opt out.” is added for all ${leads(m)}: none has had it from you yet.`
+        : `ℹ️ “Reply STOP to opt out.” is added only for leads who haven't had it from you yet: ${n} of ${m}.`;
+    note.classList.remove("hidden");
   }
 
   function updateMessageMetrics() {
@@ -511,7 +545,9 @@
     }
 
     const text = textarea.value;
-    const len = text.trim() ? withOptOut(text).length : 0;
+    // the count includes the opt-out line unless nobody in this audience gets it (they've all had it)
+    const len = !text.trim() ? 0 : (lastAudience && lastAudience.opt_out_new === 0 ? text.trim().length
+                                                                                   : withOptOut(text).length);
 
     let segments = 1;
     if (len > 160) {
@@ -525,6 +561,7 @@
       if (!text.trim()) {
         preview.textContent = "Start typing your message above to see sample output...";
         preview.className = "text-gray-400 italic";
+        showOptOutNote();
       } else {
         let sample = text
           .replace(/\{\{\s*first_name\s*\}\}/gi, "John")
@@ -540,8 +577,7 @@
         sample = sample.replace(/\{\{\s*[\w.\-]+\s*\}\}/g, "")
           .replace(/[ \t]{2,}/g, " ").replace(/[ \t]+([,.!?;:])/g, "$1").trim();
 
-        preview.textContent = withOptOut(sample);
-        preview.className = "text-gray-900";
+        showPreviewText(sample, true);
         showLeadPreview(text);                          // then swap in the real text for a real lead, if any
       }
     }
@@ -567,7 +603,7 @@
         const data = await resp.json();
         const preview = document.getElementById("preview-text");
         if (seq !== leadPreviewSeq || !preview || data.status !== "success" || !data.text) return;   // typed since
-        preview.textContent = data.text;
+        showPreviewText(data.body ?? data.text, !!data.opt_out);   // this lead: the line only if they get it
       } catch (e) { /* the sample preview stays */ }
     }, 350);
   }

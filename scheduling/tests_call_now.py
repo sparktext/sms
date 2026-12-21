@@ -345,6 +345,39 @@ class HotLeadTests(TeamCallTestCase):
         self.assertIsNotNone(event.answered_at)                              # not ringing again
         self.assertEqual(self.hot(self.agent), [])
 
+    def test_a_lead_waiting_for_a_person_who_asks_for_a_call_now(self, _):
+        """Handed over 52 minutes ago, two missed calls two weeks back, then "call me now": the ringing replaces the
+        "waiting for a person" alerts, the old calls don't count against them, and the banner says what happened."""
+        from core import slack
+        from messaging import reply_watch
+        conv = self.conv("CA")
+        for stage in ("No Answer", "Voicemail"):
+            old, _ = calls.book_call(contact=conv.contact, user=self.agent, conversation=conv,
+                                     start=timezone.now() - timedelta(days=13))
+            CalendarEvent.objects.filter(pk=old.pk).update(answered_at=timezone.now() - timedelta(days=13),
+                                                           call_stage=stage)
+        Conversation.objects.filter(pk=conv.pk).update(status=Conversation.Status.NEEDS_HUMAN, assigned_to=self.agent,
+                                                       handoff_reason="Question requires sales agent assistance")
+        conv.refresh_from_db()
+        reply_watch.on_handoff(conv, timezone.now() - timedelta(minutes=52))
+        self.inbound(conv, "can you call me now?", "SM_hot_w")
+        conv.refresh_from_db()
+        self.assertIsNone(conv.awaiting_reply_since)                    # the ringing takes over
+        with patch("messaging.reply_watch.in_working_hours", return_value=True), \
+                patch.object(slack, "notify") as slacked:
+            self.assertEqual(reply_watch.send_due_reply_reminders(timezone.now() + timedelta(minutes=10)), 0)
+        self.assertFalse(slacked.called)                                # no "texted again" / "waited 60 min"
+        event = CalendarEvent.objects.get(conversation=conv, urgent=True)
+        self.client.force_login(self.agent)
+        retry_id = self.client.post(f"/calls/{event.id}/outcome/", {"stage": "No Answer"}).json()["retry_id"]
+        self.assertIsNotNone(retry_id)                                  # try 2 of 3, not "3 calls in a row"
+        self.assertIn("try 2 of 3 is booked", self.call_notes_any(conv))
+        conv.refresh_from_db()
+        self.assertEqual(conv.status, Conversation.Status.NEEDS_HUMAN)  # stays with the agent
+        name = self.agent.first_name or self.agent.get_full_name() or self.agent.email
+        self.assertTrue(conv.handoff_reason.startswith(f"📞 Called · No Answer ({name}) · next try "),
+                        conv.handoff_reason)
+
     def test_a_bare_now_out_of_the_blue_does_not_ring(self, _):
         conv = self.conv("CA")
         self.inbound(conv, "now", "SM_hot_3")

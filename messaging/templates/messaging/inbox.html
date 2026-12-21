@@ -1522,28 +1522,68 @@
   }
 
   // --- UPDATE LEAD STAGE (AJAX) ---
-  function updateLeadStage(newStage) {
+  // The stage endpoint, from Django's url name (a hand-written path under inbox/ didn't exist: the change was
+  // silently lost and the old stage came back after a refresh)
+  const STAGE_URL = "{% url 'messaging:update_contact_stage' 0 %}";
+
+  function settleStageSelect(select, stage) {
+    // The current stage reads "🏆 Keep as …" (highlighted) with a hidden copy showing it in the box (contact_tags.stage_choices)
+    if (!select) return;
+    select.querySelectorAll("option[data-shown]").forEach(o => o.remove());
+    select.querySelectorAll("option[data-keep]").forEach(o => {
+      o.textContent = o.dataset.plain || o.value;
+      delete o.dataset.keep;
+      delete o.dataset.plain;
+      o.removeAttribute("style");
+    });
+    const opt = stage ? Array.from(select.options).find(o => o.value === stage) : null;
+    if (!opt) { select.value = stage || ""; return; }
+    const shown = opt.cloneNode(true);
+    shown.hidden = true;
+    shown.dataset.shown = "1";
+    opt.dataset.plain = opt.textContent;
+    opt.dataset.keep = "1";
+    const plain = opt.textContent;
+    opt.textContent = `${plain.endsWith(stage) ? plain.slice(0, plain.length - stage.length) : ""}Keep as ${stage}`;
+    opt.setAttribute("style", "background-color:#c7d2fe;font-weight:600");                        // its own icon, highlighted
+    select.insertBefore(shown, select.firstChild);
+    shown.selected = true;
+  }
+
+  function updateLeadStage(newStage, keep) {
     const meta = getActiveMeta();
     const contactId = meta ? meta.dataset.contactId : null;
     if (!contactId) return;
+    const select = document.getElementById("dossier-stage-select");
+    const previous = select ? (select.dataset.saved || select.dataset.initial || "") : "";
     const indicator = document.getElementById("stage-status-indicator");
     const formData = new FormData();
     formData.append("stage", newStage);
+    if (keep) formData.append("keep", "1");                      // the stage was checked (stops waiting reminders)
     formData.append("csrfmiddlewaretoken", "{{ csrf_token }}");
+    const failed = (why) => {
+      console.error("Error updating stage:", why);
+      if (select && previous) select.value = previous;           // don't show a stage that wasn't saved
+      const msg = "Couldn't save the stage. Please try again.";
+      if (typeof window.showAppToast === "function") window.showAppToast(msg, "error"); else alert(msg);
+    };
 
-    fetch(`/inbox/contacts/${contactId}/stage/`, {
+    fetch(STAGE_URL.replace("/0/", `/${contactId}/`), {
       method: "POST",
       body: formData,
       headers: { "X-Requested-With": "XMLHttpRequest" },
     })
-    .then(res => res.json())
+    .then(res => res.ok ? res.json() : Promise.reject(new Error(`HTTP ${res.status}`)))
     .then(data => {
-      if (data.status === "success" && indicator) {
+      if (data.status !== "success") return failed(data.message || "not saved");
+      settleStageSelect(select, data.stage || newStage);
+      if (select) select.dataset.saved = data.stage || newStage;
+      if (indicator) {
         indicator.classList.remove("hidden");
         setTimeout(() => indicator.classList.add("hidden"), 2000);
       }
     })
-    .catch(err => console.error("Error updating stage:", err));
+    .catch(failed);
   }
 
   // --- UPDATE ASSIGNED AGENT (AJAX) ---
@@ -1858,8 +1898,12 @@
       wrapper.setAttribute("data-msg-id", msgId);
       wrapper.className = "w-full flex flex-col items-center my-2 select-none";
 
-      const bodyLower = (m.body || "").toLowerCase();
-      const isHandoff = bodyLower.includes("qualification") || bodyLower.includes("handed off");
+      // The same look as the page draws after a reload (inbox_chat_pane.html), case by case: a line that arrived
+      // live used to be smaller and greyer than the same line after a refresh
+      const body = m.body || "";
+      const bodyLower = body.toLowerCase();
+      const isHandoff = bodyLower.includes("qualification questions") || bodyLower.includes("handed off");
+      const PILL = "inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-semibold shadow-2xs text-center max-w-lg ";
       const pill = document.createElement("span");
       // When it happened, under the line (like the time under a text)
       const addTime = () => {
@@ -1870,20 +1914,38 @@
         wrapper.appendChild(time);
       };
       // "📝 Call transcript added by … · /calls/123/transcript/": a Read transcript link, like after a reload
-      const transcript = (m.body || "").match(/^(.*?) · (\/calls\/\d+\/transcript\/)$/s);
-      if (transcript && (m.body || "").includes("📝 Call transcript added")) {
-        pill.className = "inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-semibold bg-sky-50 text-sky-900 border border-sky-200/90 shadow-2xs text-center max-w-lg";
-        pill.innerHTML = `<span>${escapeHtml(transcript[1])}</span><a href="${escapeHtml(transcript[2])}" class="underline font-bold text-sky-700 hover:text-sky-900">Read transcript</a>`;
-        wrapper.appendChild(pill);
+      const transcript = body.match(/^(.*?) · (\/calls\/\d+\/transcript\/)$/s);
+      if (isHandoff) {
+        pill.className = PILL + "bg-amber-50 text-amber-900 border border-amber-200/90";
+        pill.innerHTML = `<span class="text-amber-600">🤝</span><span>Handed off: <strong>${escapeHtml(body.split("Conversation handed off to team member: ").join(""))}</strong></span>`;
+      } else if (body.includes("📝 Call transcript added")) {
+        pill.className = PILL + "bg-sky-50 text-sky-900 border border-sky-200/90";
+        pill.innerHTML = transcript
+          ? `<span>${escapeHtml(transcript[1])}</span><a href="${escapeHtml(transcript[2])}" class="underline font-bold text-sky-700 hover:text-sky-900">Read transcript</a>`
+          : `<span>${escapeHtml(body)}</span>`;
+      } else if (bodyLower.includes("took over")) {
+        pill.className = PILL + "bg-purple-50 text-purple-900 border border-purple-200/90";
+        pill.innerHTML = `<span class="text-purple-600">👤</span><span>${escapeHtml(body)}</span>`;
+      } else if (bodyLower.includes("resumed")) {
+        pill.className = PILL + "bg-emerald-50 text-emerald-900 border border-emerald-200/90";
+        pill.innerHTML = `<span class="text-emerald-600">🤖</span><span>${escapeHtml(body)}</span>`;
+      } else if (bodyLower.includes("safety check failed")) {
+        const box = document.createElement("div");
+        box.className = "inline-flex flex-col items-center gap-1";
+        pill.className = PILL + "bg-rose-50 text-rose-900 border border-rose-200";
+        pill.innerHTML = `<span class="text-rose-600">⚠️</span><span>Handed off: AI safety guard triggered</span><button type="button" class="text-rose-700 underline text-[10px] ml-1 cursor-pointer">Details</button>`;
+        const details = document.createElement("div");
+        details.className = "hidden px-3 py-1.5 rounded-lg bg-gray-50 border border-gray-200 text-[10px] text-gray-600 font-mono text-center max-w-md";
+        details.textContent = body;
+        pill.querySelector("button").addEventListener("click", () => details.classList.toggle("hidden"));
+        box.appendChild(pill);
+        box.appendChild(details);
+        wrapper.appendChild(box);
         addTime();
         return wrapper;
-      }
-      if (isHandoff) {
-        pill.className = "inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-semibold bg-amber-50 text-amber-900 border border-amber-200/90 shadow-2xs text-center max-w-lg";
-        pill.innerHTML = `<span class="text-amber-600">🤝</span><span>${escapeHtml(m.body)}</span>`;
       } else {
-        pill.className = "inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-medium bg-gray-100 text-gray-500 border border-gray-200/60 text-center max-w-md";
-        pill.innerHTML = `<span>ℹ️</span><span>${escapeHtml(m.body)}</span>`;
+        pill.className = "px-3 py-1 rounded-full text-[11px] font-medium bg-gray-100 text-gray-600 border border-gray-200/80 shadow-2xs text-center max-w-md";
+        pill.textContent = "ℹ️ " + body;
       }
       wrapper.appendChild(pill);
       addTime();

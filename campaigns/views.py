@@ -28,6 +28,7 @@ from .services import (
     ensure_default_templates,
     render_campaign_message,
     resolve_campaign_contacts,
+    saw_opt_out,
     suggest_campaign,
 )
 from .ws_broadcast import broadcast_campaign_list_update
@@ -1093,6 +1094,9 @@ def audience_preview_ajax(request):
         "no_consent": no_consent,
         "will_send": opted_in,
         "will_skip": total - opted_in,
+        # of those, how many get "Reply STOP to opt out." (never had it from us): the preview says so
+        "opt_out_new": opted_in - len(saw_opt_out(
+            list(contacts.filter(sms_status=Contact.SMSStatus.OPTED_IN).values_list("id", flat=True)), org)),
         # a real lead from this audience (one who'll get it, if any) for the message preview
         "sample_lead": _sample_lead(contacts),
         # New campaigns: a name and template from what these leads asked a quote for ("Auto Campaign 2")
@@ -1121,9 +1125,12 @@ def preview_message(request):
         return JsonResponse({"status": "error", "message": "No such lead."}, status=404)
     text = (request.POST.get("text") or "")[:1600]
     opt_out = request.POST.get("opt_out") != "0"            # inbox quick replies: no campaign STOP line
-    return JsonResponse({"status": "success",
-                         "text": render_campaign_message(text, lead, org, auto_append_opt_out=opt_out)
-                         if text.strip() else ""})
+    if not text.strip():
+        return JsonResponse({"status": "success", "text": "", "body": "", "opt_out": False})
+    full = render_campaign_message(text, lead, org, auto_append_opt_out=opt_out)
+    body = render_campaign_message(text, lead, org, auto_append_opt_out=False)
+    # "body" + whether this lead gets the opt-out line added (the campaign preview shows that line apart, greyed)
+    return JsonResponse({"status": "success", "text": full, "body": body, "opt_out": full != body})
 
 
 # =========================================================================

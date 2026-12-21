@@ -19,11 +19,17 @@ chat's agent, or everyone available; a new text reminds right away; owner and ad
 All: the first reminder (and the owner/admin alert, and the morning list) also goes to each person's email, unless
 they turned that off in My account.
 
-All: held outside working hours; at opening each person gets one list of what waited overnight, and the clock
-counts from opening. Everything stops as soon as someone replies to the lead (or the chat is closed or resolved, or
-the AI is resumed).
+All: a call stops them too: an agent clicking Call (or logging the call), or Gemma booking one from the lead's text
+(a "call me now" rings the agents and a booked call has its own reminders, so "waiting for a person" would only
+repeat them). So does a person changing the lead's stage by hand (contacts/stages.py).
+
+All: held outside working hours; at opening each person gets one list of who is still waiting, and the clock
+counts from opening. A chat that already had its whole round (owner/admins told) on an earlier day only goes on
+that morning list, once a day, with no new round; a new text from the lead starts a new round. Everything stops as
+soon as someone replies to the lead (or the chat is closed or resolved, or the AI is resumed).
 """
 import logging
+import re
 from datetime import timedelta
 
 from django.utils import timezone
@@ -36,6 +42,17 @@ REMINDERS = 3                                     # at 5, 7 and 9 minutes; then 
 HANDOFF_REMINDERS = (timedelta(minutes=5), timedelta(minutes=15), timedelta(minutes=30))
 HANDOFF_ESCALATE = timedelta(minutes=60)          # still nobody: owner/admins
 REPLY, HANDOFF, UNANSWERED = "reply", "handoff", "unanswered"
+GEMMA_GRACE = timedelta(minutes=2)                # a new text Gemma is still answering: wait (it may book a call)
+
+# A text that only acknowledges ours: "ok", "thanks!", "got it", "sounds good", "ok thank you so much", "👍". At least
+# one word of _ACK, the rest from _ACK_FILLER ("yes", "sure", "no" aren't here: they answer something)
+_ACK = {"ok", "okay", "okey", "okk", "k", "kk", "thanks", "thank", "thx", "thnx", "ty", "tysm", "cool", "great",
+        "perfect", "awesome", "nice", "good", "noted", "alright", "appreciate", "appreciated", "wonderful", "np",
+        "yw", "welcome", "bye"}
+_ACK_FILLER = {"you", "u", "so", "much", "a", "lot", "again", "very", "sounds", "got", "it", "all", "right", "sir",
+               "maam", "ma'am", "have", "day", "night", "nite", "for", "the", "info", "update", "guys", "dear",
+               "and", "that's", "thats", "is"}
+_ACK_EMOJI = set("👍🙏😊🙂👌❤😀😁✅💯🤝👏😃😄🥰♥")
 
 
 def taken_over(conversation) -> bool:
@@ -100,11 +117,43 @@ def nobody_answers(conversation) -> bool:
     return conversation.get_effective_ai_mode() in (AIAssistantConfig.Mode.SUGGEST, AIAssistantConfig.Mode.OFF)
 
 
+def just_thanks(conversation, message) -> bool:
+    """The lead only acknowledged our last text ("ok", "thanks!", "got it", "sounds good", "👍") and that text asked
+    them nothing: there's nothing to answer, so no reminder for it. ("ok" to "Can I call you now?" is an answer.)"""
+    body = (getattr(message, "body", "") or "").strip()
+    words = re.findall(r"[a-z']+", body.lower())
+    if not body or "?" in body or re.search(r"\d", body) or len(words) > 8:
+        return False
+    if not words:                                     # emoji only: a friendly one ("👍", "🙏", "😊")
+        if set(re.sub(r"[\s.!,\ufe0f\u200d]", "", body)) - _ACK_EMOJI:
+            return False
+    elif words not in (["got", "it"], ["will", "do"]) and not (
+            set(words) <= _ACK | _ACK_FILLER and set(words) & _ACK):
+        return False
+    from .models import Message
+    ours = (conversation.messages.filter(direction=Message.Direction.OUTBOUND, created_at__lt=message.created_at)
+            .exclude(sender_type=Message.SenderType.SYSTEM).order_by("-created_at").values_list("body", flat=True)
+            .first())
+    return "?" not in (ours or "")
+
+
+def _needs_answer(conversation, after):
+    """The lead's first text after `after` that isn't a 👍 or just an "ok, thanks" (just_thanks), or None."""
+    for msg in (conversation.messages.filter(direction="inbound", reaction="", created_at__gt=after)
+                .order_by("created_at")):
+        if not just_thanks(conversation, msg):
+            return msg
+    return None
+
+
 def on_lead_reply(conversation, message) -> None:
     """A lead texted in. A taken-over chat starts the agent's 5-minute clock (outside working hours it waits for
     opening time: Gemma told them the agent will follow up then). A handed-off chat nobody has answered starts its
-    clock if it hasn't one (the worker sees the new text and reminds right away if it has)."""
+    clock if it hasn't one (the worker sees the new text and reminds right away if it has). Just an "ok, thanks" to
+    a text that asked nothing starts nothing (just_thanks)."""
     from .models import Conversation
+    if just_thanks(conversation, message):
+        return
     if taken_over(conversation):
         kind = REPLY
     elif conversation.status == Conversation.Status.NEEDS_HUMAN:
@@ -133,6 +182,11 @@ def on_agent_reply(conversation) -> None:
     """Someone replied to the lead: no more reminders."""
     if conversation is not None and conversation.awaiting_reply_since is not None:
         _clear(conversation)
+
+
+def on_call(conversation) -> None:
+    """An agent is calling the lead, or Gemma booked a call from their text: the call's own alerts take it from here."""
+    on_agent_reply(conversation)
 
 
 def _clear(conversation) -> None:
@@ -302,8 +356,8 @@ def _overnight_item(user, convs, now) -> dict:
     one = len(convs) == 1
     return {
         "id": f"overnight-{user.id}-{int(now.timestamp())}", "stage": "overnight",
-        "title": f"🌅 {len(convs)} lead{'' if one else 's'} waited for you overnight",
-        "body": shown, "when_text": "Since closing",
+        "title": f"🌅 {len(convs)} lead{'' if one else 's'} still waiting for you",
+        "body": shown, "when_text": "Still waiting",
         "conversation_id": convs[0].id if one else None,
         "url": f"/inbox/{convs[0].id}/" if one else "/inbox/?status=needs_human",
         "timestamp": int(now.timestamp() * 1000),
@@ -338,7 +392,7 @@ def _send_overnight(overnight: dict, now) -> int:
             by_agent.setdefault(who, []).append(slack.lead_name(c.contact))
         lines = [f"{who}: {', '.join(names[:10])}" + (f" and {len(names) - 10} more" if len(names) > 10 else "")
                  for who, names in sorted(by_agent.items(), key=lambda kv: kv[0].startswith("Nobody"))]
-        slack.notify(org, "reply_waiting", f"🌅 {len(convs)} lead{'' if len(convs) == 1 else 's'} waited overnight "
+        slack.notify(org, "reply_waiting", f"🌅 {len(convs)} lead{'' if len(convs) == 1 else 's'} still waiting "
                                            "for a person", lines, "/inbox/", "Open the inbox")
     return sent
 
@@ -362,6 +416,26 @@ def send_due_reply_reminders(now=None) -> int:
             if not in_working_hours(conv.organization, now):
                 continue                             # held until the office opens
             opened = opened_at(conv.organization, now)
+            if conv.awaiting_reply_since < opened <= now and conv.reply_escalated_at is not None:
+                # It already had its whole round (and owner/admins were told) on an earlier day. Live: one chat
+                # left in Needs Agent got the morning list plus 5, 15, 30 and 60 min alerts every day.
+                last = conv.reply_last_reminder_at or conv.awaiting_reply_since
+                new = _needs_answer(conv, max(conv.awaiting_reply_since, last))
+                if new is None:                      # nothing new from the lead: once a day on the morning list
+                    if last < opened:
+                        Conversation.objects.filter(pk=conv.pk).update(reply_last_reminder_at=now)
+                        conv.reply_last_reminder_at = now
+                        for user in recipients(conv):
+                            overnight.setdefault(user.id, (user, []))[1].append(conv)
+                    continue
+                if new.created_at >= opened:         # they texted again today: a new round from that text
+                    Conversation.objects.filter(pk=conv.pk).update(
+                        awaiting_reply_since=new.created_at, reply_reminders_sent=0, reply_last_reminder_at=None,
+                        reply_escalated_at=None)
+                    conv.awaiting_reply_since, conv.reply_reminders_sent = new.created_at, 0
+                    conv.reply_last_reminder_at = conv.reply_escalated_at = None
+                    continue                         # (the round's first reminder is 5 min after the text)
+                # they texted overnight: this morning's list, and a new round from opening (below)
             if conv.awaiting_reply_since < opened <= now:
                 # Waiting since before the office opened (e.g. texted at 4:58 PM): it goes on this morning's list,
                 # and the usual reminders count from opening, not an instant pile and an escalation at 9:06 AM
@@ -407,11 +481,13 @@ def _handoff_step(conv, now) -> int:
     30 minutes, then owner/admins at 60."""
     from scheduling.calls import _bosses
 
-    from .models import Conversation
+    from .models import AIJob, Conversation
     since, last, n = conv.awaiting_reply_since, conv.reply_last_reminder_at, conv.reply_reminders_sent
     if (conv.last_inbound_at and conv.last_inbound_at > max(since, last or since)
-            and conv.messages.filter(direction="inbound", reaction="",              # a real text, not a 👍
-                                     created_at__gt=max(since, last or since)).exists()):
+            and _needs_answer(conv, max(since, last or since))):          # a real text, not a 👍 or an "ok thanks"
+        if (now < conv.last_inbound_at + GEMMA_GRACE
+                and AIJob.objects.filter(conversation=conv, status__in=["pending", "running"]).exists()):
+            return 0                     # Gemma is still answering it: if it books a call, the call alerts cover it
         Conversation.objects.filter(pk=conv.pk).update(reply_last_reminder_at=now)
         conv.reply_last_reminder_at = now
         _notify(conv, recipients(conv), "reply_waiting", now, variant="again")

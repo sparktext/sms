@@ -1673,3 +1673,106 @@ class LiveDashboardTests(TestCase):
             self.client.post("/settings/availability/toggle/", {"is_available": "false"},
                              HTTP_X_REQUESTED_WITH="XMLHttpRequest")
         self.assertIn({"event": "dashboard_refresh"}, sent)
+
+
+class StatusChangeNoteTests(TestCase):
+    """A person changing a chat's status leaves a line saying who did it (live: a lead who never opted out was found
+    closed, with nothing showing who closed the chat or when)."""
+
+    def setUp(self):
+        self.org = Organization.objects.create(name="Note Org", slug="note-org")
+        self.user = User.objects.create_user(email="xander@note.test", password="pw-123456789", organization=self.org,
+                                             role=User.Role.OWNER, first_name="Xander")
+        contact = Contact.objects.create(organization=self.org, phone="+16505550188", first_name="Will")
+        phone = PhoneNumber.objects.create(organization=self.org, e164="+16505550189", is_active=True, is_default=True)
+        self.conv = Conversation.objects.create(organization=self.org, contact=contact, phone_number=phone)
+        self.client.force_login(self.user)
+
+    def set_status(self, status):
+        self.client.post(f"/inbox/{self.conv.id}/status/", {"status": status}, HTTP_X_REQUESTED_WITH="XMLHttpRequest")
+        return list(Message.objects.filter(conversation=self.conv, sender_type=Message.SenderType.SYSTEM)
+                    .order_by("id").values_list("body", flat=True))
+
+    def test_each_change_says_who_did_it(self):
+        self.assertEqual(self.set_status("closed"), ["🔒 Closed by Xander."])
+        self.assertEqual(self.set_status("open")[-1], "🔓 Reopened by Xander.")
+        self.assertEqual(self.set_status("needs_human")[-1], "🔁 Moved to Needs Agent by Xander.")
+        self.assertEqual(self.set_status("open")[-1], "🔁 Moved to Open by Xander.")
+
+    def test_the_inbox_stage_picker_saves_and_the_chat_shows_it(self):
+        # Live: the Lead Info stage picker posted to /inbox/contacts/<id>/stage/, which doesn't exist: "Sold" was
+        # silently lost and "Quote Sent" came back after a refresh. Post where the page itself says to.
+        import re
+        Contact.objects.filter(pk=self.conv.contact_id).update(custom_fields={"stage": "Quote Sent"})
+        html = self.client.get(f"/inbox/{self.conv.id}/").content.decode()
+        self.assertNotIn("/inbox/contacts/", html)
+        url = re.search(r'const STAGE_URL = "([^"]+)"', html).group(1).replace("/0/", f"/{self.conv.contact_id}/")
+        self.assertIn('data-initial="Quote Sent"', html)                 # what a failed save goes back to
+        r = self.client.post(url, {"stage": "Sold"}, HTTP_X_REQUESTED_WITH="XMLHttpRequest")
+        self.assertEqual((r.status_code, r.json()["status"]), (200, "success"))
+        self.conv.contact.refresh_from_db()
+        self.assertEqual(self.conv.contact.stage, "Sold")
+        html = self.client.get(f"/inbox/{self.conv.id}/").content.decode()
+        self.assertRegex(html, r'<option value="Sold"\s+selected')        # still Sold after a refresh
+        self.assertIn("🏷️ Stage changed from Quote Sent to Sold by Xander.",
+                      list(Message.objects.filter(conversation=self.conv).values_list("body", flat=True)))
+
+    def test_a_stage_change_stops_the_waiting_reminders(self):
+        # Live (Isaias): handed over, the agent set his stage, and "waiting for a person" kept coming every morning
+        import re
+
+        from messaging import reply_watch
+        Contact.objects.filter(pk=self.conv.contact_id).update(custom_fields={"stage": "Quote Sent"})
+        Conversation.objects.filter(pk=self.conv.pk).update(status=Conversation.Status.NEEDS_HUMAN)
+        self.conv.refresh_from_db()
+        reply_watch.on_handoff(self.conv, at=timezone.now() - timedelta(minutes=20))
+        html = self.client.get(f"/inbox/{self.conv.id}/").content.decode()
+        url = re.search(r'const STAGE_URL = "([^"]+)"', html).group(1).replace("/0/", f"/{self.conv.contact_id}/")
+
+        self.client.post(url, {"stage": "Quote Sent"}, HTTP_X_REQUESTED_WITH="XMLHttpRequest")   # same stage: no
+        self.conv.refresh_from_db()
+        self.assertIsNotNone(self.conv.awaiting_reply_since)
+
+        self.client.post(url, {"stage": "Sold"}, HTTP_X_REQUESTED_WITH="XMLHttpRequest")
+        self.conv.refresh_from_db()
+        self.assertIsNone(self.conv.awaiting_reply_since)
+        with patch("core.slack.notify") as slack:
+            self.assertEqual(reply_watch.send_due_reply_reminders(), 0)
+        slack.assert_not_called()
+
+        # the lead texts again: the reminders start again
+        text = Message.objects.create(organization=self.org, conversation=self.conv,
+                                      direction=Message.Direction.INBOUND, body="One more question")
+        reply_watch.on_lead_reply(self.conv, text)
+        self.conv.refresh_from_db()
+        self.assertIsNotNone(self.conv.awaiting_reply_since)
+
+    def test_no_line_when_nothing_changed(self):
+        self.assertEqual(self.set_status("open"), [])
+        self.assertEqual(self.set_status("nonsense"), [])
+        self.assertEqual(len(self.set_status("closed")), 1)
+        self.assertEqual(len(self.set_status("closed")), 1)                 # closed twice: one line
+
+    def test_the_line_shows_live_and_after_a_reload(self):
+        with patch("messaging.ws_broadcast.broadcast_chat_event") as live:
+            self.set_status("closed")
+        pushed = [c.args[1]["message"]["body"] for c in live.call_args_list if c.args[1].get("event") == "new_message"]
+        self.assertEqual(pushed, ["🔒 Closed by Xander."])
+        self.assertContains(self.client.get(f"/inbox/{self.conv.id}/"), "🔒 Closed by Xander.")
+
+    def test_a_line_looks_the_same_live_and_after_a_reload(self):
+        # Live: lines that arrived while the chat was open were smaller and greyer than the same lines after a
+        # refresh. Every colour the page draws a system line in must be one the live code draws too.
+        import re
+        from pathlib import Path
+        root = Path(__file__).resolve().parent / "templates" / "messaging"
+        pane = (root / "inbox_chat_pane.html").read_text(encoding="utf-8")
+        live = (root / "inbox.html").read_text(encoding="utf-8")
+        section = pane[pane.index("{% if msg.sender_type == 'system' %}"):pane.index("{% elif msg.reaction %}")]
+        page_classes = set(re.findall(r'<span class="([^"{]*rounded-full[^"{]*)"', section))
+        self.assertGreaterEqual(len(page_classes), 5)
+        common = "inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-semibold shadow-2xs text-center max-w-lg"
+        for classes in page_classes:
+            colour = " ".join(c for c in classes.split() if c not in common.split())
+            self.assertTrue(classes in live or (common in live and colour in live), classes)
+        self.assertNotIn("text-[10px] font-medium bg-gray-100 text-gray-500", live)        # the old smaller look

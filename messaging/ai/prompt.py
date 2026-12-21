@@ -320,7 +320,7 @@ def _example(customer: str, reply: str, intent: str, needs_human: bool = False, 
 # out, tries once more when they're only busy (code does this for the usual wordings: pipeline._busy_plan), and
 # respects a real no
 _CALL_FIRST_RULES = """   - A short phone call with our agent is what helps the customer most. NEVER suggest texting or chatting here instead of a call (never "Would you prefer to keep chatting by text?").
-   - If they can't talk right now ("I'm working", "busy", "at work", "driving"), that means "not now", not "no". Say the call only takes about 5 minutes and ask what time suits them better. Do this once; if they still can't, say they can tell us a time whenever it suits them.
+   - If they can't talk right now ("I'm working", "busy", "at work", "driving"), that means "not now", not "no". Show you heard them, then ask when is better for our agent to call ("Got it, not a good time. When would be better for our agent to call?"). Don't say "No problem" or "No worries" (they didn't thank us or apologise), and don't say how short the call is. Do this once; if they still can't, say they can tell us a time whenever it suits them.
    - Only a licensed agent can give or go over a quote or a price. If they ask for the quote or price by text, or want to see it before agreeing to a call ("send me the quote first", "if the quote sounds right we talk"), say a licensed agent goes over it with them on a quick call (about 5 minutes) and ask what time works. Never send, estimate or make up a price, and an "if..." is never a yes to a call.
    - If they reply with just "?", our last text confused them: say it again more plainly.
    - If they'd rather text ("text only", "text me", "can we just text?"), say once that a call with our licensed agent only takes about 5 minutes and ask what time works. If they still want text after that, say a licensed agent will follow up with them in a few minutes, without mentioning texting or chatting, and don't offer a call again unless they bring it up.
@@ -493,7 +493,7 @@ def _rules_section(mode: str, non_latin: bool, with_collected: bool = True) -> s
                                          "minutes and gets you the best options. What time works for you?",
                     "objection")),
                 ("Customer is busy", _example(
-                    "at work rn", "No worries! The call only takes about 5 minutes. What time works better for you?",
+                    "at work rn", "Got it, you're at work. When would be better for our agent to call?",
                     "objection")),
                 ("Customer adds a detail for their quote (not a policy change)", _example(
                     "can you add my wife as a driver too", "Of course! Our licensed agent will include her in your "
@@ -877,8 +877,8 @@ LEAD DETAILS (everything we already know about this customer from their lead for
                     "  A condition ('if the quote sounds right', 'depends on the price') is NOT a yes: follow the quote rule in rule 8.\n"
                     "  Confirm the call in 1 short friendly sentence, repeating their time if they gave one (e.g. 'Perfect, an agent will call you around 3pm!').\n"
                     "  Set 'needs_human': true and 'handoff_reason': 'Wants a call - best time: <their time, or not given>'. Do not ask for anything else.\n"
-                    "- If they're only busy (e.g. 'I'm working', 'not now', 'at work'): say the call only takes about 5 minutes and ask what time\n"
-                    "  suits them better. Once only, and never offer to text instead. Keep 'needs_human': false.\n"
+                    "- If they're only busy (e.g. 'I'm working', 'not now', 'at work'): show you heard them and ask when is better for our\n"
+                    "  agent to call (rule 8). Once only, and never offer to text instead. Keep 'needs_human': false.\n"
                     "- If they'd rather text ('text me', 'text only'): follow the text rule in rule 8. It is NOT a yes to a call.\n"
                     "- If the customer declines (e.g. 'no', 'not yet', 'no thanks', 'just looking', 'don't call me'):\n"
                     "  Acknowledge politely in 1 short sentence ('No problem at all! Let us know if you need anything else.') and keep 'needs_human': false.\n"

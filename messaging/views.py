@@ -1096,6 +1096,15 @@ def contact_message_redirect(request, contact_id):
     return redirect("messaging:conversation_detail", conversation_id=conversation.id)
 
 
+def _status_note(old: str, new: str, who: str) -> str:
+    """The chat line for a status a person picked: "🔒 Closed by Xander."."""
+    if new == Conversation.Status.CLOSED:
+        return f"🔒 Closed by {who}."
+    if old == Conversation.Status.CLOSED and new == Conversation.Status.OPEN:
+        return f"🔓 Reopened by {who}."
+    return f"🔁 Moved to {Conversation.Status(new).label} by {who}."
+
+
 @login_required
 @require_POST
 def update_conversation_status(request, conversation_id):
@@ -1110,8 +1119,14 @@ def update_conversation_status(request, conversation_id):
     new_status = request.POST.get("status", "").strip().lower()
 
     if new_status in [Conversation.Status.OPEN, Conversation.Status.NEEDS_HUMAN, Conversation.Status.CLOSED]:
+        old_status = conversation.status
         conversation.status = new_status
         conversation.save(update_fields=["status"])
+        if new_status != old_status:
+            # Who changed it and when: a closed chat used to leave no trace of who closed it
+            from scheduling.calls import post_chat_note
+            post_chat_note(conversation, _status_note(old_status, new_status,
+                                                      request.user.first_name or request.user.email))
         counts = get_org_status_counts(org)
 
         try:
@@ -1918,8 +1933,17 @@ def update_contact_stage(request, contact_id):
     contact = get_object_or_404(Contact, id=contact_id, organization=org)
     new_stage = request.POST.get("stage", "").strip()
 
-    from contacts.stages import set_stage
+    from contacts.stages import keep_stage, post_stage_note, set_stage
+    old_stage = (contact.custom_fields or {}).get("stage", "") if isinstance(contact.custom_fields, dict) else ""
+    if request.POST.get("keep") == "1":
+        # "📄 Keep as <stage>": the stage is still right (and a waiting lead was dealt with). The stage isn't touched
+        # (if someone changed it meanwhile, theirs stays and the page shows it): the chat says who checked it, and
+        # "waiting for a person" reminders stop.
+        keep_stage(contact, request.user)
+        return JsonResponse({"status": "success", "stage": old_stage or "New Lead", "contact_id": contact.id,
+                             "kept": True})
     set_stage(contact, new_stage, by=request.user)
+    post_stage_note(contact, old_stage, new_stage, request.user)       # the chat shows who changed it
 
     return JsonResponse({
         "status": "success",

@@ -269,6 +269,7 @@ class Command(BaseCommand):
         """One text from the lead, handled the way the inbound webhook does: ring for "call me now", the will-call
         alert, then the AI job."""
         text = turn["lead"]
+        clock_at = clock["t"]                          # a call made or moved from here on is this turn's
         message = Message.objects.create(organization=conv.organization, conversation=conv, body=text,
                                          direction=Message.Direction.INBOUND,
                                          sender_type=Message.SenderType.CUSTOMER, status=Message.Status.RECEIVED)
@@ -288,6 +289,14 @@ class Command(BaseCommand):
         conv.refresh_from_db()
         reply = " / ".join(sent)
         booked = CalendarEvent.objects.filter(conversation=conv).exists()
+        # The call this turn made or moved (the newest change), e.g. "3:15 PM" or "3:04 PM, ringing now"
+        latest = (CalendarEvent.objects.filter(conversation=conv, updated_at__gte=clock_at)
+                  .order_by("-updated_at").first() if clock_at else None)
+        call = ""
+        if latest is not None:
+            local = latest.start_at.astimezone(ZoneInfo(conv.organization.timezone))
+            call = local.strftime("%a %b %d %I:%M %p").replace(" 0", " ") + (", ringing now" if latest.urgent else "")
+            self.emit(f"  {'call':>8}: {call}")
 
         self.emit(f"  {'lead':>8}: {text}")
         self.emit(f"  {'reply':>8}: {reply or '(no reply' + (': ' + error if error else '') + ')'}")
@@ -296,7 +305,7 @@ class Command(BaseCommand):
         state = f"[{conv.status}{', call booked' if booked else ''}]"
         line = f"{'':>10}{state}  " + "  ".join(bits)
         self.emit(line, "SUCCESS" if all(ok for _, ok in checks) else "ERROR")
-        return {"lead": text, "reply": reply, "error": error, "status": conv.status, "booked": booked,
+        return {"lead": text, "reply": reply, "error": error, "status": conv.status, "booked": booked, "call": call,
                 "checks": checks}
 
     @staticmethod

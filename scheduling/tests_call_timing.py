@@ -7,8 +7,8 @@ from django.test import TestCase, override_settings
 from django.utils import timezone
 
 from messaging.ai.fake_client import FakeAIClient
-from messaging.ai.pipeline import _asks_for_call, _relative_delay, _relative_moment
-from messaging.models import Conversation, Message
+from messaging.ai.pipeline import _asks_for_call, _relative_delay, _relative_moment, process_ai_job
+from messaging.models import AIJob, Conversation, Message
 from scheduling import calls
 from scheduling.models import CalendarEvent
 from scheduling.reminders import send_due_reminders
@@ -237,6 +237,117 @@ class MissedCallTests(ClockTestCase):
         self.assertIn("✓ Mark called", page)
         CalendarEvent.objects.filter(pk=event.pk).update(answered_at=timezone.now())
         self.assertIn("✓ Called</button>", self.client.get(f"/inbox/{conv.id}/").content.decode())
+
+
+class TimesWithoutAColonTests(TestCase):
+    def test_415_pm_is_4_15_pm(self):
+        # Live: "call me back after 415 pm" -> Gemma read 16:15, code saw no "pm", made it 4:15 AM, booked 12:45 PM
+        from messaging.ai.pipeline import _settle_what_they_said, _with_colons
+        for said, read, time in (("Yes can you call me back after 415 pm pacific standard", "16:15", "16:15"),
+                                 ("1030am works", "10:30", "10:30"), ("how about 1230 p.m.", "12:30", "12:30"),
+                                 ("at 4 pm", "16:00", "16:00")):
+            when = {"time": read, "date": "", "part_of_day": "", "asap": False}
+            _settle_what_they_said(when, said, None, "America/Los_Angeles")
+            self.assertEqual((when["time"], when["am_pm_said"]), (time, True), said)
+        self.assertEqual(_with_colons("my zip is 94030 and I have 2015 pm"), "my zip is 94030 and I have 2015 pm")
+        # ...and the reader's own time in any shape (live it sent "415")
+        for read in ("415", "4:15", "4.15", "16:15", "4:15 PM", "4:15pm"):
+            when = {"time": read, "date": "", "part_of_day": "", "asap": False}
+            _settle_what_they_said(when, "call me back after 415 pm", None, "America/Los_Angeles")
+            self.assertEqual(when["time"], "16:15", read)
+
+
+class YesToACallTests(ClockTestCase):
+    """A plain "yes" to a call, no time named: an agent who can call right now is rung (like "call me now"), in
+    whatever words we asked. A "yes" to anything else isn't. Nobody can call now: the next open slot, 5-20 minutes
+    away, counted from when they texted (live: Isaias's "Yes" at 3:04:49 was booked for 3:30)."""
+    SHORTLY = "Awesome! An agent will be calling you shortly."
+
+    def yes(self, conv, ours, text="Yes"):
+        if ours:
+            self.ours(conv, ours)
+        reply = self.lead_says(conv, text, reply=self.SHORTLY, needs_human=True,
+                               reason="Wants a call - best time: not given",
+                               read={"asap": True, "day_said": False, "am_pm_said": False})
+        return reply, CalendarEvent.objects.filter(conversation=conv).order_by("-id").first()
+
+    def missed_call(self, conv, minutes_ago):
+        event, _ = calls.book_call(contact=conv.contact, user=self.agent, conversation=conv,
+                                   start=timezone.now() - timedelta(minutes=minutes_ago + 5))
+        CalendarEvent.objects.filter(pk=event.pk).update(answered_at=timezone.now() - timedelta(minutes=minutes_ago),
+                                                         call_stage="No Answer",
+                                                         end_at=timezone.now() - timedelta(minutes=minutes_ago))
+
+    @patch("scheduling.calls.can_call_now", return_value=(True, ""))
+    def test_a_yes_to_a_call_in_any_words_rings_now(self, _):
+        for ours in ("Want a licensed agent to call you with options? What time works?",
+                     "When's a good time for our agent to reach you?",
+                     "Can our agent give you a quick ring?",
+                     "Would you like to talk to someone about your quote?",
+                     "Is now a good time to speak with one of us?",
+                     "Let me know when you're ready for that call with our agent."):
+            for text in ("Yes", "ok", "sure"):
+                conv = self.conv("CA")
+                reply, event = self.yes(conv, ours, text)
+                self.assertTrue(event is not None and event.urgent, (ours, text))
+                self.assertLess(abs(event.start_at - timezone.now()), timedelta(minutes=2), (ours, text))
+                self.assertRegex(reply, "few minutes|shortly|right away", (ours, text))
+
+    @patch("scheduling.calls.can_call_now", return_value=(True, ""))
+    def test_a_yes_right_after_a_missed_call_rings_now(self, _):
+        conv = self.conv("CA")
+        self.missed_call(conv, minutes_ago=13)                  # Isaias: No Answer at 2:51, "Yes" at 3:04
+        reply, event = self.yes(conv, "Your Nissan Kicks is a great choice!")
+        self.assertTrue(event.urgent)
+        conv = self.conv("CA")                                  # a missed call hours ago doesn't count
+        self.missed_call(conv, minutes_ago=90)
+        reply, event = self.yes(conv, "Your Nissan Kicks is a great choice!")
+        self.assertFalse(event.urgent)
+
+    @patch("scheduling.calls.can_call_now", return_value=(True, ""))
+    def test_a_yes_to_anything_else_never_rings(self, _):
+        for ours, text in (("Is your car the 2022 Nissan Kicks?", "Yes"),
+                           ("We're at 475 El Camino Real, Millbrae.", "ok"),
+                           ("Have you talked to your current insurer about it?", "yes"),
+                           ("Do you have any other questions?", "ok")):
+            conv = self.conv("CA")
+            reply, event = self.yes(conv, ours, text)
+            self.assertFalse(event is not None and event.urgent, (ours, text))
+
+    @patch("scheduling.calls.can_call_now", return_value=(False, "nobody is available right now"))
+    def test_nobody_can_call_now_the_next_slot_counts_from_their_text(self, _):
+        conv = self.conv("CA")
+        self.ours(conv, "Your Nissan Kicks is a great choice!")               # Gemma reads a call "asap" from it
+        msg = Message.objects.create(organization=self.org, conversation=conv, direction=Message.Direction.INBOUND,
+                                     sender_type=Message.SenderType.CUSTOMER, body="Yes",
+                                     status=Message.Status.RECEIVED)
+        Message.objects.filter(pk=msg.pk).update(created_at=WEDNESDAY + timedelta(minutes=9, seconds=50))
+        msg.refresh_from_db()
+        self.set_clock(WEDNESDAY + timedelta(minutes=10, seconds=12))          # Gemma took 22 seconds
+        FakeAIClient.push_response({"reply": self.SHORTLY, "intent": "handoff", "collected": {}, "needs_human": True,
+                                    "handoff_reason": "Wants a call - best time: not given"})
+        FakeAIClient.push_response({"wants_call": True, "date": "", "time": "", "part_of_day": "", "asap": True,
+                                    "their_words": "", "day_said": False, "am_pm_said": False})
+        process_ai_job(AIJob.objects.create(conversation=conv, trigger_message=msg, status=AIJob.Status.PENDING,
+                                            run_after=timezone.now()))
+        event = CalendarEvent.objects.get(conversation=conv)
+        self.assertFalse(event.urgent)
+        self.assertEqual(event.start_at, WEDNESDAY + timedelta(minutes=15))     # not 10:30
+
+    @patch("scheduling.calls.can_call_now", return_value=(True, ""))
+    def test_a_clock_time_that_cant_be_read_is_never_booked_as_soon_as_possible(self, _):
+        conv = self.conv("CA")
+        self.lead_says(conv, "call me back after 415 pm", reply="Perfect, an agent will call you after 4:15 PM!",
+                       needs_human=True, reason="Wants a call - best time: after 4:15 PM",
+                       read={"time": "after four", "asap": False, "day_said": False, "am_pm_said": False})
+        self.assertFalse(CalendarEvent.objects.filter(conversation=conv).exists())
+        self.assertTrue(Message.objects.filter(conversation=conv, body__contains="couldn't be pinned").exists())
+
+    def test_the_next_slot_is_5_to_20_minutes_away(self):
+        for after, slot in (((4, 49), 15), ((5, 12), 15), ((10, 0), 15), ((10, 1), 30), ((0, 0), 5 + 10)):
+            now = WEDNESDAY + timedelta(minutes=after[0], seconds=after[1])
+            self.assertEqual(calls._next_call_slot(now, "America/Los_Angeles", self.org),
+                             WEDNESDAY + timedelta(minutes=slot), after)
 
 
 class RunTogetherRelativeTimesTests(TestCase):

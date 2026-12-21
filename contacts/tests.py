@@ -1177,6 +1177,14 @@ class ContactsViewAndTemplateTests(TestCase):
         self.assertEqual(stage_resp.json()["stage"], "Quote Sent")
         contact.refresh_from_db()
         self.assertEqual(contact.custom_fields.get("stage"), "Quote Sent")
+        # ...and the chat shows who changed it (it used to show nothing: the last line was an old call's stage)
+        notes = list(Message.objects.filter(conversation=conv, sender_type=Message.SenderType.SYSTEM)
+                     .values_list("body", flat=True))
+        who = self.user.first_name or self.user.email
+        self.assertIn(f"🏷️ Stage changed from Intake to Quote Sent by {who}.", notes)
+        self.client.post(f"/contacts/{contact.id}/stage/", data={"stage": "Quote Sent"},
+                         HTTP_X_REQUESTED_WITH="XMLHttpRequest")         # the same stage again: no second line
+        self.assertEqual(Message.objects.filter(conversation=conv, body__startswith="🏷️").count(), 1)
 
         # 3. Assign rep via AJAX
         assign_resp = self.client.post(
@@ -2141,7 +2149,8 @@ class LeadStagesTests(TestCase):
             self.assertLess(page.index("📵 No Answer"), page.index("🗣️ Talked"), url)
             self.assertNotIn("Closed Lost", page, url)
             self.assertLess(page.index("📄 Quote Sent"), page.index("🙅 Quoted - Not Interested"), url)
-            self.assertRegex(page, r'<option value="Lost" selected>Lost</option>', url)
+            self.assertRegex(page, r'<option value="Lost" selected hidden data-shown="1">Lost</option>', url)
+            self.assertIn('<option value="Lost" data-keep="1" data-plain="Lost" style="background-color:#c7d2fe;font-weight:600">Keep as Lost</option>', page)
 
 
 class SelectAllLeadsTests(TestCase):
@@ -2249,3 +2258,147 @@ class BulkDeleteListsAndFieldsTests(TestCase):
         r = self.client.post("/contacts/fields/bulk-delete/", {"ids": [f1.id, f2.id]}, **self.ajax)
         self.assertEqual(r.json()["count"], 2)
         self.assertFalse(ContactField.objects.filter(organization=self.org).exists())
+
+
+class KeepStageTests(TestCase):
+    """A lead waiting for a person, dealt with, stage still right: "📄 Keep as <stage>" in the stage pickers (inbox,
+    lead page) stops the "waiting for a person" reminders. Live: nothing else stopped them unless the agent texted,
+    called, changed the stage or closed the chat."""
+
+    def setUp(self):
+        import re
+        from datetime import timedelta
+
+        from django.contrib.auth import get_user_model
+        from django.utils import timezone
+
+        from messaging import reply_watch
+        from messaging.models import Conversation, PhoneNumber
+        self.re = re
+        User = get_user_model()
+        self.org = Organization.objects.create(name="Keep Stage Org", slug="keep-stage-org")
+        self.user = User.objects.create_user(email="xander@keep.test", password="pw-123456789", organization=self.org,
+                                             role=User.Role.OWNER, first_name="Xander")
+        phone = PhoneNumber.objects.create(organization=self.org, e164="+14155550700", is_active=True)
+        self.lead = Contact.objects.create(organization=self.org, phone="+14155550701", first_name="Jared",
+                                           custom_fields={"stage": "Quote Sent"})
+        self.conv = Conversation.objects.create(organization=self.org, contact=self.lead, phone_number=phone,
+                                                status=Conversation.Status.NEEDS_HUMAN, assigned_to=self.user)
+        reply_watch.on_handoff(self.conv, at=timezone.now() - timedelta(minutes=20))
+        self.lead.refresh_from_db()
+        self.stage_clock = self.lead.stage_changed_at
+        self.client.force_login(self.user)
+
+    def options(self, html, select_id):
+        box = self.re.search(rf'<select id="{select_id}".*?</select>', html, self.re.S).group(0)
+        return self.re.findall(r"<option([^>]*)>([^<]*)</option>", box)
+
+    def waiting(self):
+        self.conv.refresh_from_db()
+        return self.conv.awaiting_reply_since is not None
+
+    def keep(self):
+        return self.client.post(f"/contacts/{self.lead.id}/stage/", {"stage": "Quote Sent", "keep": "1"},
+                                HTTP_X_REQUESTED_WITH="XMLHttpRequest")
+
+    def notes(self):
+        from messaging.models import Message
+        return list(Message.objects.filter(conversation=self.conv, body__startswith="🏷️").values_list("body", flat=True))
+
+    def check_picker(self, url, select_id):
+        from contacts.stages import LEAD_STAGES
+        opts = self.options(self.client.get(url).content.decode(), select_id)
+        shown = [(a, t) for a, t in opts if " hidden" not in a]
+        # the same lines as always (the lead page has its "— Select Lead Stage —" too), one of them "Keep as"
+        self.assertEqual(len([t for _, t in shown if "Select Lead Stage" not in t]), len(LEAD_STAGES))
+        self.assertEqual([t for a, t in shown if 'data-keep="1"' in a], ["📄 Keep as Quote Sent"])   # its own icon
+        self.assertEqual(len([a for a, _ in shown if 'data-keep="1"' in a and "background-color:#c7d2fe" in a]), 1)
+        self.assertNotIn("📄 Quote Sent", [t for _, t in shown])
+        # the box itself still shows the stage
+        [(attrs, text)] = [(a, t) for a, t in opts if " selected" in a]
+        self.assertIn("hidden", attrs)
+        self.assertIn("Quote Sent", text)
+        self.assertNotIn("Keep", text)
+
+    def test_the_inbox_picker_and_the_lead_page_show_keep_as(self):
+        self.check_picker(f"/inbox/{self.conv.id}/", "dossier-stage-select")
+        self.check_picker(f"/contacts/{self.lead.id}/", "contact-stage-select")
+
+    def test_keep_as_is_there_when_nothing_is_waiting_and_changes_nothing(self):
+        from messaging.reply_watch import on_agent_reply
+        self.conv.refresh_from_db()
+        on_agent_reply(self.conv)
+        self.assertFalse(self.waiting())
+        self.check_picker(f"/inbox/{self.conv.id}/", "dossier-stage-select")
+        self.check_picker(f"/contacts/{self.lead.id}/", "contact-stage-select")
+        r = self.keep()
+        self.assertEqual((r.json()["status"], r.json()["stage"]), ("success", "Quote Sent"))
+        self.assertEqual(self.notes(), ["🏷️ Stage kept as Quote Sent by Xander."])   # who checked it, still
+        self.lead.refresh_from_db()
+        self.assertEqual(self.lead.stage_changed_at, self.stage_clock)
+
+    def test_no_keep_as_before_the_lead_has_a_stage(self):
+        Contact.objects.filter(pk=self.lead.pk).update(custom_fields={})
+        opts = self.options(self.client.get(f"/contacts/{self.lead.id}/").content.decode(), "contact-stage-select")
+        self.assertFalse([t for _, t in opts if "Keep" in t])
+        self.assertEqual([t for a, t in opts if " selected" in a], ["— Select Lead Stage —"])
+        # (the inbox counts no stage as New Lead)
+        opts = self.options(self.client.get(f"/inbox/{self.conv.id}/").content.decode(), "dossier-stage-select")
+        self.assertEqual([t for a, t in opts if 'data-keep="1"' in a], ["🟢 Keep as New Lead"])
+
+    def test_a_custom_stage_gets_keep_as_too(self):
+        Contact.objects.filter(pk=self.lead.pk).update(custom_fields={"stage": "Intake"})
+        opts = self.options(self.client.get(f"/contacts/{self.lead.id}/").content.decode(), "contact-stage-select")
+        self.assertEqual([t for a, t in opts if 'data-keep="1"' in a], ["Keep as Intake"])
+        self.assertEqual([t for a, t in opts if " selected" in a], ["Intake"])
+
+    def test_keep_as_stops_the_reminders_and_changes_nothing_else(self):
+        r = self.keep()
+        self.assertEqual((r.status_code, r.json()["status"], r.json()["stage"]), (200, "success", "Quote Sent"))
+        self.assertFalse(self.waiting())
+        self.lead.refresh_from_db()
+        self.assertEqual(self.lead.custom_fields["stage"], "Quote Sent")
+        self.assertEqual(self.lead.stage_changed_at, self.stage_clock)       # the quote follow-ups keep their clock
+        self.assertEqual(self.notes(), ["🏷️ Stage kept as Quote Sent by Xander."])
+        self.keep()                                                          # picked again: said again
+        self.assertEqual(self.notes(), ["🏷️ Stage kept as Quote Sent by Xander."] * 2)
+
+    def test_a_new_text_starts_them_again(self):
+        from messaging import reply_watch
+        from messaging.models import Message
+        self.keep()
+        msg = Message.objects.create(organization=self.org, conversation=self.conv,
+                                     direction=Message.Direction.INBOUND, body="Any update?")
+        reply_watch.on_lead_reply(self.conv, msg)
+        self.assertTrue(self.waiting())
+
+    def test_someone_changed_it_meanwhile_theirs_stays(self):
+        Contact.objects.filter(pk=self.lead.pk).update(custom_fields={"stage": "Sold"})
+        r = self.keep()                                                      # an old page still said Quote Sent
+        self.assertEqual(r.json()["stage"], "Sold")
+        self.lead.refresh_from_db()
+        self.assertEqual(self.lead.custom_fields["stage"], "Sold")
+        self.assertFalse(self.waiting())
+
+    def test_saving_the_lead_form_to_fix_a_typo_doesnt_stop_them(self):
+        from django.urls import reverse
+        self.client.post(reverse("contacts:edit", args=[self.lead.id]),
+                         {"phone": "+14155550701", "first_name": "Jared", "email": "jared@example.com"})
+        self.lead.refresh_from_db()
+        self.assertEqual((self.lead.email, self.lead.custom_fields["stage"]), ("jared@example.com", "Quote Sent"))
+        self.assertTrue(self.waiting())
+        self.assertEqual(self.notes(), [])
+
+    def test_changing_the_stage_still_stops_them(self):
+        self.client.post(f"/contacts/{self.lead.id}/stage/", {"stage": "Sold"}, HTTP_X_REQUESTED_WITH="XMLHttpRequest")
+        self.assertFalse(self.waiting())
+        self.assertEqual(self.notes(), ["🏷️ Stage changed from Quote Sent to Sold by Xander."])
+
+    def test_both_pages_send_keep_when_it_is_picked(self):
+        inbox = self.client.get(f"/inbox/{self.conv.id}/").content.decode()
+        self.assertIn("updateLeadStage(this.value, this.selectedOptions[0] && this.selectedOptions[0].dataset.keep", inbox)
+        self.assertIn('if (keep) formData.append("keep", "1")', inbox)
+        page = self.client.get(f"/contacts/{self.lead.id}/").content.decode()
+        self.assertIn("updateContactLeadStage(this.value, this.selectedOptions[0] && this.selectedOptions[0].dataset.keep",
+                      page)
+        self.assertIn("if (keep) fields.keep = '1'", page)
