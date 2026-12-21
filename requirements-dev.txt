@@ -7,22 +7,22 @@
 # --- Testing ---
 pytest==9.2.0
 pytest-django==4.14.0      # Django integration: test DB, settings, fixtures
-pytest-xdist==3.8.0        # run tests in parallel: pytest -n auto
+pytest-xdist==3.9.0        # run tests in parallel: pytest -n auto
 pytest-cov==7.1.0          # coverage reports through pytest
-coverage==7.17.5
+coverage==7.18.0
 execnet==2.1.2
 iniconfig==2.3.1
 pluggy==1.7.0
 Pygments==2.21.0
 
 # --- Lint & format ---
-ruff==0.17.6               # config in pyproject.toml: ruff check . / ruff format .
+ruff==0.17.8               # config in pyproject.toml: ruff check . / ruff format .
 pre-commit==4.7.0          # git hooks: see .pre-commit-config.yaml
 cfgv==3.5.0
-distlib==0.4.4
-filelock==4.3.0
+distlib==0.4.5
+filelock==4.6.2
 identify==2.6.20
 nodeenv==1.12.0
-platformdirs==4.14.8
-PyYAML==6.0.4
-virtualenv==21.15.12
+platformdirs==4.16.0
+PyYAML==6.0.5
+virtualenv==21.19.0
