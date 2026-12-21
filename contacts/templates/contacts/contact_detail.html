@@ -1405,15 +1405,40 @@
       });
     };
 
-    window.updateContactLeadStage = async function(newStage) {
-      window.syncStageDropdowns(newStage);
-      const { resp, data } = await postFormAction("{% url 'messaging:update_contact_stage' contact.id %}", {
-        stage: newStage || '',
+    window.settleStageSelect = function(select, stage) {
+      // The current stage reads "🏆 Keep as …" (highlighted) with a hidden copy showing it in the box (contact_tags.stage_choices)
+      if (!select) return;
+      select.querySelectorAll("option[data-shown]").forEach(o => o.remove());
+      select.querySelectorAll("option[data-keep]").forEach(o => {
+        o.textContent = o.dataset.plain || o.value;
+        delete o.dataset.keep;
+        delete o.dataset.plain;
+        o.removeAttribute("style");
       });
+      const opt = stage ? Array.from(select.options).find(o => o.value === stage) : null;
+      if (!opt) { select.value = stage || ""; return; }
+      const shown = opt.cloneNode(true);
+      shown.hidden = true;
+      shown.dataset.shown = "1";
+      opt.dataset.plain = opt.textContent;
+      opt.dataset.keep = "1";
+      const plain = opt.textContent;
+      opt.textContent = `${plain.endsWith(stage) ? plain.slice(0, plain.length - stage.length) : ""}Keep as ${stage}`;
+      opt.setAttribute("style", "background-color:#c7d2fe;font-weight:600");      // its own icon, highlighted
+      select.insertBefore(shown, select.firstChild);
+      shown.selected = true;
+    };
+
+    window.updateContactLeadStage = async function(newStage, keep) {
+      window.syncStageDropdowns(newStage);
+      const fields = { stage: newStage || '' };
+      if (keep) fields.keep = '1';                    // "Keep as …": the stage was checked (stops waiting reminders)
+      const { resp, data } = await postFormAction("{% url 'messaging:update_contact_stage' contact.id %}", fields);
       if (resp.ok && data.status === 'success') {
         if (data.stage !== undefined) {
           window.syncStageDropdowns(data.stage);
         }
+        window.settleStageSelect(document.getElementById('contact-stage-select'), data.stage !== undefined ? data.stage : newStage);
         flashSavedPill('contact-stage-saved-pill');
       }
     };

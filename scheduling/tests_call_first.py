@@ -57,7 +57,7 @@ class WordingTests(SimpleTestCase):
                      "Would you rather text?"):
             self.assertTrue(_offers_texting(text), text)
         for text in ("Just text us a time that works for you!", "What time works better for a quick call?",
-                     "No problem! A call with our agent only takes about 5 minutes. What time works better for you?",
+                     "Got it, not a good time. When would be better for our agent to call?",
                      "Happy to help! We offer home and auto insurance."):
             self.assertFalse(_offers_texting(text), text)
 
@@ -71,8 +71,10 @@ class WordingTests(SimpleTestCase):
 
 class TryForACallTests(AgentHelpTestCase):
     def tries_again(self, reply):
-        self.assertIn("5 minutes", reply)
         self.assertIn("?", reply)
+        self.assertIn("agent", reply)
+        for wrong in ("No problem", "No worries", "5 min"):       # they didn't apologise; and don't argue
+            self.assertNotIn(wrong, reply)
         self.assertFalse(_offers_texting(reply), reply)
 
     def test_working_gets_a_better_time_not_an_offer_to_text(self):
@@ -92,13 +94,26 @@ class TryForACallTests(AgentHelpTestCase):
     def test_gemmas_own_words_are_kept_when_they_do_the_job(self):
         conv = self.conv("CA")
         self.ours(conv, NINE_AM)
-        own = "Totally get it! Our agent's call is just 5 minutes. Is lunchtime or the evening easier?"
+        own = "Totally get it! Is lunchtime or the evening easier for our agent to call?"
         self.assertEqual(self.lead_says(conv, "No I am working", reply=own), own)
+
+    def test_the_reply_fits_what_they_said(self):
+        """Live, William: "Not now" -> "No problem! A call with our agent only takes about 5 minutes..."."""
+        brushed_off = "No problem! A call with our agent only takes about 5 minutes. What time works better for you?"
+        for lead, starts in (("Not now", "Got it, not a good time. When would be better"),
+                             ("I'm driving", "Got it, drive safe! When would be better"),
+                             ("at work", "Got it, you're at work. Would")):
+            with self.subTest(lead=lead):
+                conv = self.conv("CA")
+                self.ours(conv, NINE_AM)
+                reply = self.lead_says(conv, lead, reply=brushed_off)
+                self.assertTrue(reply.startswith(starts), reply)
+                self.tries_again(reply)
 
     def test_only_times_we_can_call_are_suggested(self):
         for hours, has, hasnt in (((time_cls(9), time_cls(17)), "lunch break", "after work"),
                                   ((time_cls(13), time_cls(20)), "after work", "lunch"),
-                                  ((time_cls(13), time_cls(17)), "What time works better", "lunch")):
+                                  ((time_cls(13), time_cls(17)), "When would be better", "lunch")):
             conv = self.conv("CA")
             self.ours(conv, NINE_AM)
             with patch("scheduling.calls.lead_window", return_value=hours):
@@ -111,7 +126,8 @@ class TryForACallTests(AgentHelpTestCase):
         self.ours(conv, NINE_AM)
         self.lead_says(conv, "No I am working", reply=KEEP_TEXTING)
         second = self.lead_says(conv, "I'm busy", reply=KEEP_TEXTING)
-        self.assertNotIn("5 minutes", second)
+        self.assertNotIn("better for our agent", second)                 # not asked a second time
+        self.assertNotIn("No problem", second)
         self.assertFalse(_offers_texting(second), second)
         self.assertNotIn("busy_call_ask", self.last_output(conv))
         AIReply.objects.filter(conversation=conv).update(created_at=timezone.now() - timedelta(days=2))
@@ -149,7 +165,10 @@ class TryForACallTests(AgentHelpTestCase):
         conv = self.conv("CA")
         self.ours(conv, NINE_AM)
         ok = "Sure, we can keep it to text! What would you like to know?"
-        self.tries_again(self.lead_says(conv, "I'd rather text", reply=ok))
+        reply = self.lead_says(conv, "I'd rather text", reply=ok)
+        self.assertIn("5 minutes", reply)                       # here it answers a worry: a call sounds long
+        self.assertIn("?", reply)
+        self.assertFalse(_offers_texting(reply), reply)
         self.assertEqual(conv.status, Conversation.Status.OPEN)
         self.assertTrue(self.last_output(conv)["text_only_call_ask"])
 

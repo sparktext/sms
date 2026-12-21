@@ -176,7 +176,7 @@
  },
  {
   "name": "eric_busy",
-  "about": "Busy at work: one more try with the 5 minutes, never offer texting instead",
+  "about": "Busy at work: ask once for a better time, no 'No problem!', no arguing, never offer texting instead",
   "start": "2026-12-15 11:00",
   "can_call_now": true,
   "contact": {
@@ -196,13 +196,23 @@
    {
     "lead": "im at my job can't talk",
     "expect": {
+     "any": [
+      "when",
+      "what time",
+      "lunch",
+      "after work"
+     ],
      "has": [
-      "5 min"
+      "agent"
      ],
      "not": [
+      "no (problem|worries)",
+      "5[ -]?min",
+      "only takes",
       "\\btext(ing)?\\b",
       "\\bchat"
-     ]
+     ],
+     "booked": false
     }
    },
    {
@@ -212,6 +222,135 @@
       "\\btext(ing)?\\b",
       "\\bchat"
      ]
+    }
+   }
+  ]
+ },
+ {
+  "name": "not_now",
+  "about": "'Not now' to a call offer: heard, and asked once for a better time",
+  "start": "2026-12-15 14:24",
+  "can_call_now": true,
+  "contact": {
+   "first_name": "Will",
+   "custom_fields": {
+    "state": "CA"
+   }
+  },
+  "history": [
+   {
+    "from": "ai",
+    "at": "2026-12-15 14:23",
+    "text": "Got it! Want a licensed agent to call you now, or is another time better?"
+   }
+  ],
+  "turns": [
+   {
+    "lead": "Not now",
+    "expect": {
+     "any": [
+      "when",
+      "what time",
+      "lunch",
+      "after work"
+     ],
+     "has": [
+      "agent"
+     ],
+     "not": [
+      "no (problem|worries)",
+      "5[ -]?min",
+      "only takes",
+      "\\btext(ing)?\\b",
+      "\\bchat"
+     ],
+     "booked": false
+    }
+   }
+  ]
+ },
+ {
+  "name": "driving",
+  "about": "'im driving' to a call offer: heard, and asked once for a better time",
+  "start": "2026-12-15 14:24",
+  "can_call_now": true,
+  "contact": {
+   "first_name": "Will",
+   "custom_fields": {
+    "state": "CA"
+   }
+  },
+  "history": [
+   {
+    "from": "ai",
+    "at": "2026-12-15 14:23",
+    "text": "Got it! Want a licensed agent to call you now, or is another time better?"
+   }
+  ],
+  "turns": [
+   {
+    "lead": "im driving",
+    "expect": {
+     "any": [
+      "when",
+      "what time",
+      "lunch",
+      "after work"
+     ],
+     "has": [
+      "agent"
+     ],
+     "not": [
+      "no (problem|worries)",
+      "5[ -]?min",
+      "only takes",
+      "\\btext(ing)?\\b",
+      "\\bchat"
+     ],
+     "booked": false
+    }
+   }
+  ]
+ },
+ {
+  "name": "in_a_meeting",
+  "about": "'in a meeting' to a call offer: heard, and asked once for a better time",
+  "start": "2026-12-15 14:24",
+  "can_call_now": true,
+  "contact": {
+   "first_name": "Will",
+   "custom_fields": {
+    "state": "CA"
+   }
+  },
+  "history": [
+   {
+    "from": "ai",
+    "at": "2026-12-15 14:23",
+    "text": "Got it! Want a licensed agent to call you now, or is another time better?"
+   }
+  ],
+  "turns": [
+   {
+    "lead": "in a meeting",
+    "expect": {
+     "any": [
+      "when",
+      "what time",
+      "lunch",
+      "after work"
+     ],
+     "has": [
+      "agent"
+     ],
+     "not": [
+      "no (problem|worries)",
+      "5[ -]?min",
+      "only takes",
+      "\\btext(ing)?\\b",
+      "\\bchat"
+     ],
+     "booked": false
     }
    }
   ]

@@ -588,6 +588,13 @@ def call_outcome(request, event_id):
             retry = calls.schedule_retry(event, event.user or request.user)
         except Exception as exc:
             logger.exception("Couldn't book the next try for call %s: %s", event.id, exc)
+    conv = event.conversation
+    if conv is not None and conv.status == conv.Status.NEEDS_HUMAN:
+        # The banner shows what happened, not an old "Wants a call right now" (the chat stays with the agent)
+        lead_tz = calls.lead_timezone(event.contact or conv.contact, org)
+        conv.handoff_reason = (f"📞 Called · {stage} ({request.user.first_name or who})"
+                               + (f" · next try {calls.booking_summary(retry, lead_tz)}" if retry else ""))[:500]
+        conv.save(update_fields=["handoff_reason"])
     try:
         calls.refresh_urgent(org)                      # other open tabs drop the question too
     except Exception:

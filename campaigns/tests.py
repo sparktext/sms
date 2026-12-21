@@ -1925,3 +1925,84 @@ class CampaignNumbersNeverReusedTests(TestCase):
         CampaignNameCounter.objects.all().delete()
         importlib.import_module("campaigns.migrations.0014_campaign_name_counter").remember_existing_numbers(apps, None)
         self.assertEqual(CampaignNameCounter.highest_for(self.org, "Auto Campaign"), 9)
+
+
+class OptOutPreviewTests(TestCase):
+    """The campaign preview showed "Reply STOP to opt out." as if every lead got it; it's added only to a lead's first
+    text from us. Now the line is greyed, and a note says how many leads of the campaign get it."""
+
+    def setUp(self):
+        self.org = Organization.objects.create(name="Opt Org", slug="opt-org")
+        self.user = User.objects.create_user(email="o@opt.test", password="pw-123456789", organization=self.org,
+                                             role=User.Role.OWNER)
+        self.phone = PhoneNumber.objects.create(organization=self.org, e164="+14155550800", is_active=True)
+        self.lst = ContactList.objects.create(organization=self.org, name="Follow-ups")
+        self.leads = []
+        for i in range(3):
+            lead = Contact.objects.create(organization=self.org, phone=f"+1415555081{i}", first_name=f"Lead{i}",
+                                          sms_status=Contact.SMSStatus.OPTED_IN)
+            lead.lists.add(self.lst)
+            self.leads.append(lead)
+        self.client.force_login(self.user)
+
+    def told(self, lead, status="delivered"):
+        """An earlier text to this lead said how to opt out."""
+        conv, _ = Conversation.objects.get_or_create(organization=self.org, contact=lead, phone_number=self.phone)
+        Message.objects.create(organization=self.org, conversation=conv, direction="outbound", status=status,
+                               body=f"Hi {lead.first_name}, your quote is ready. Reply STOP to opt out.")
+
+    def audience(self):
+        return self.client.get(f"/campaigns/api/audience-preview/?lists[]={self.lst.id}").json()
+
+    def preview(self, lead, text="Hi {{ first_name }}, is your daily commute under 100 miles?"):
+        return self.client.post(reverse_preview(), {"lead": lead.id, "text": text},
+                                HTTP_X_REQUESTED_WITH="XMLHttpRequest").json()
+
+    def test_the_audience_says_how_many_get_the_line(self):
+        self.assertEqual((self.audience()["will_send"], self.audience()["opt_out_new"]), (3, 3))
+        self.told(self.leads[0])
+        self.told(self.leads[1], status="failed")                   # never reached them: still new
+        self.assertEqual(self.audience()["opt_out_new"], 2)
+        self.told(self.leads[1])
+        self.told(self.leads[2])
+        self.assertEqual(self.audience()["opt_out_new"], 0)
+        Contact.objects.filter(pk=self.leads[2].pk).update(sms_status=Contact.SMSStatus.OPTED_OUT)
+        self.assertEqual((self.audience()["will_send"], self.audience()["opt_out_new"]), (2, 0))
+
+    def test_a_lead_who_had_it_gets_the_text_without_it(self):
+        self.told(self.leads[0])
+        had = self.preview(self.leads[0])
+        self.assertEqual((had["text"], had["body"], had["opt_out"]),
+                         ("Hi Lead0, is your daily commute under 100 miles?",) * 2 + (False,))
+        new = self.preview(self.leads[1])
+        self.assertEqual(new["body"], "Hi Lead1, is your daily commute under 100 miles?")
+        self.assertEqual(new["text"], "Hi Lead1, is your daily commute under 100 miles? Reply STOP to opt out.")
+        self.assertTrue(new["opt_out"])
+        # a template with the line written in: the same (the page takes it out of the box; sending adds it back)
+        self.assertEqual(self.preview(self.leads[0], "Hi {{ first_name }}! Reply STOP to opt out.")["body"],
+                         "Hi Lead0! Reply STOP to opt out.")
+
+    def test_the_inbox_quick_reply_preview_never_gets_it(self):
+        r = self.client.post(reverse_preview(), {"lead": self.leads[1].id, "text": "Hi {{ first_name }}!",
+                                                 "opt_out": "0"}, HTTP_X_REQUESTED_WITH="XMLHttpRequest").json()
+        self.assertEqual((r["text"], r["opt_out"]), ("Hi Lead1!", False))
+
+    def test_the_page_greys_the_line_and_explains_it(self):
+        from django.urls import reverse
+        page = self.client.get(reverse("campaigns:create")).content.decode()
+        self.assertIn('id="preview-optout-note"', page)
+        self.assertIn('line.className = "text-gray-400"', page)               # the line, greyed
+        self.assertIn("showPreviewText(data.body ?? data.text, !!data.opt_out)", page)   # a real lead: only if they get it
+        self.assertNotIn("preview.textContent = withOptOut(sample)", page)       # no longer shown as everyone's
+        for words in ("have had it from you already", "is added for all", "who haven't had it from you yet"):
+            self.assertIn(words, page)
+
+    def test_the_templates_page_says_it_is_added_for_you(self):
+        page = self.client.get("/campaigns/templates/").content.decode()
+        self.assertIn("is added for you to a lead's first text from you", page)
+        self.assertNotIn("Always include an opt-out mechanism", page)
+
+
+def reverse_preview():
+    from django.urls import reverse
+    return reverse("campaigns:preview_message")

@@ -44,6 +44,30 @@ def lead_stages():
 
 
 @register.simple_tag
+def stage_choices(contact, current):
+    """The options of a stage picker that saves when changed (inbox Lead Info, lead page). Each: value, label,
+    selected, and for the lead's current stage (contacts/stages.py keep_stage):
+    - "keep": it reads "🏆 Keep as <stage>" (its own icon, highlighted) in its usual place: picking it keeps the stage and, if the lead is waiting
+      for a person, stops those reminders. (A picker can't tell someone picking the stage it already shows, so...)
+    - "shown": ...the box shows the stage from a hidden copy of it, so picking "Keep as" is a real change.
+    A stage that isn't one of ours (an older / imported one) is added at the end. No stage yet: the plain list."""
+    from contacts.stages import LEAD_STAGES, STAGE_VALUES
+    current = (current or "").strip()
+    options = [{"value": value, "label": f"{emoji} {value}", "selected": value == current}
+               for value, emoji in LEAD_STAGES]
+    if current and current not in STAGE_VALUES:
+        options.append({"value": current, "label": current, "selected": True})
+    for opt in options:
+        if opt["selected"]:
+            shown = {**opt, "shown": True}
+            icon = opt["label"][:-len(current)] if opt["label"].endswith(current) else ""     # "🏆 " (none for an older one)
+            opt.update(selected=False, keep=True, plain=opt["label"], label=f"{icon}Keep as {current}")
+            options.insert(0, shown)
+            break
+    return options
+
+
+@register.simple_tag
 def lead_stage_values():
     """The stage values, to tell a stage from the list apart from an older / custom one."""
     from contacts.stages import STAGE_VALUES

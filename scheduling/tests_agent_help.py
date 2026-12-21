@@ -83,6 +83,33 @@ class WhenSomeoneCanCallNowTests(AgentHelpTestCase):
         replies = [c for c in FakeAIClient.calls if "reply" in ((c["schema"] or {}).get("properties") or {})]
         self.assertEqual(len(replies), 1)
 
+    def test_a_comment_after_a_call_offer_isnt_handed_over(self, _):
+        """Isaias: "Let me know when you're ready for that call" then "I like car small nice", flagged for sales:
+        nothing new to hand over, the offer stands. So does a first price question: it gets the call offer, and the
+        hand-off comes with their answer. Asking for a person, or another kind of hand-off, still goes ahead."""
+        for text, handed in (("I like car small nice", False), ("Happy", False), ("my son drives it too", False),
+                             ("how much would it be", False), ("I needed auto insurance", False),
+                             ("can I talk to a real person", True), ("can I lower my premium on my policy", True),
+                             ("I got in an accident", None)):
+            conv = self.conv("CA")
+            self.ours(conv, "That's great to hear! Let me know when you're ready for that call with our agent.")
+            gemma = "Your Nissan Kicks is a great choice! Ready for that agent call now?"
+            reason = "Customer reported an accident" if handed is None else SALES
+            self.lead_says(conv, text, reply=gemma, needs_human=True, reason=reason)
+            self.assertEqual(conv.status == Conversation.Status.NEEDS_HUMAN, handed is not False, text)
+        conv = self.conv("CA")                         # a price question asked twice: they want it by text
+        self.ours(conv, CALL_NOW_OR_LATER)
+        reply = self.lead_says(conv, "how much would it be", reply=DEAD_END, needs_human=True, reason=SALES)
+        self.assertEqual(conv.status, Conversation.Status.OPEN)
+        self.assertTrue(_offers_call_now(reply), reply)                  # asked when, not "an agent will reach out"
+        self.lead_says(conv, "just tell me the price", reply="A licensed agent will go over it with you shortly!",
+                       needs_human=True, reason=SALES)
+        self.assertEqual(conv.status, Conversation.Status.NEEDS_HUMAN)
+        conv = self.conv("CA")                         # no call offer before it: the usual "ask when" step
+        reply = self.lead_says(conv, "I like car small nice", reply=DEAD_END, needs_human=True, reason=SALES)
+        self.assertEqual(conv.status, Conversation.Status.OPEN)
+        self.assertTrue(_offers_call_now(reply), reply)
+
     def test_yes_rings_the_team_right_away(self, _):
         conv = self.conv("CA")
         self.asks_for_pricing(conv)
@@ -192,12 +219,13 @@ class StillHandedOffTests(AgentHelpTestCase):
         self.assertEqual((conv.status, conv.handoff_reason), (Conversation.Status.NEEDS_HUMAN, TEXT_ONLY_REASON))
         self.assertFalse(CalendarEvent.objects.filter(conversation=conv).exists())
 
-    def test_not_asked_again_right_after_a_call_offer(self, _):
+    def test_a_price_question_after_a_call_offer_gets_the_offer_not_a_hand_off(self, _):
         conv = self.conv("CA")
         self.ours(conv, CALL_NOW_OR_LATER)
         reply = self.lead_says(conv, "how much is it though?", reply=DEAD_END, needs_human=True, reason=SALES)
-        self.assertEqual(reply, DEAD_END)
-        self.assertEqual(conv.status, Conversation.Status.NEEDS_HUMAN)
+        self.assertNotEqual(reply, DEAD_END)                              # never "an agent will reach out"
+        self.assertTrue(_offers_call_now(reply), reply)
+        self.assertEqual(conv.status, Conversation.Status.OPEN)          # the hand-off comes with their answer
 
     def test_a_question_while_they_wait_is_just_answered(self, _):
         conv = self.conv("CA", status=Conversation.Status.NEEDS_HUMAN)

@@ -341,17 +341,22 @@ def first_free(moment, tz: str, org=None, exclude=None):
 # Turning what a lead said into a moment
 # ---------------------------------------------------------------------------
 
+SOONEST_SLOT_MINUTES = 5                             # the next open slot is at least this far out
+
+
 def next_call_slot(now, tz: str, org=None):
     """The next open slot to call: _next_call_slot, moved later while that time is already fully booked."""
     return first_free(_next_call_slot(now, tz, org), tz, org)
 
 
 def _next_call_slot(now, tz: str, org=None):
-    """The next sensible moment to call: the next quarter hour at least 10 minutes out, inside the time we can call
-    the lead (the team's working hours and days, and 8 AM-9 PM their time): Friday night -> Monday morning."""
+    """The next sensible moment to call: the first quarter hour at least 5 minutes out (5 to 20 minutes away), inside
+    the time we can call the lead (the team's working hours and days, and 8 AM-9 PM their time): Friday night ->
+    Monday morning. (It was the quarter hour after 10 minutes: a "yes" at 3:05:12 got 3:30, live.)"""
     zone = ZoneInfo(tz)
-    local = now.astimezone(zone) + timedelta(minutes=10)
-    minute = (local.minute // 15 + 1) * 15
+    local = now.astimezone(zone) + timedelta(minutes=SOONEST_SLOT_MINUTES)
+    on_the_mark = local.minute % 15 == 0 and local.second == 0 and local.microsecond == 0
+    minute = local.minute if on_the_mark else (local.minute // 15 + 1) * 15
     slot = local.replace(minute=0, second=0, microsecond=0) + timedelta(minutes=minute)
     day = slot.date()
     for i in range(15):
@@ -970,6 +975,11 @@ def answer_call(event, user, now=None):
     event.refresh_from_db()
     if event.conversation_id:
         post_chat_note(event.conversation, f"📞 {user.first_name or user.email} is calling the lead now.")
+        try:                                           # a call answers the lead: no more "waiting for a person"
+            from messaging.reply_watch import on_call
+            on_call(event.conversation)
+        except Exception as exc:
+            logger.warning("Waiting-lead reminders not stopped for conversation %s: %s", event.conversation_id, exc)
     refresh_urgent(event.organization)
     return True, ""
 
@@ -1060,12 +1070,19 @@ MAX_TRIES = 3                                         # calls in a row that didn
 RETRY_AFTER = (timedelta(hours=2), timedelta(hours=26))   # 2nd try later that day, 3rd the next day (a bit later)
 
 
-def tries_in_a_row(contact) -> int:
-    """How many of the lead's latest logged calls, in a row, didn't reach them."""
+def tries_in_a_row(contact, current=None) -> int:
+    """How many of the lead's latest logged calls, in a row, didn't reach them. Only calls since their last text
+    count: a lead who texts again (e.g. "call me now" two weeks after three missed calls) gets fresh tries. The call
+    just logged (`current`) always counts, even if they texted while it was being made."""
     from contacts.stages import CALL_NOT_REACHED
+    from messaging.models import Message
+    calls = CalendarEvent.objects.filter(contact=contact, kind=CalendarEvent.Kind.CALL, answered_at__isnull=False)
+    texted = (Message.objects.filter(conversation__contact=contact, direction=Message.Direction.INBOUND, reaction="")
+              .order_by("-created_at").values_list("created_at", flat=True).first())
+    if texted:
+        calls = calls.filter(models.Q(answered_at__gt=texted) | models.Q(pk=getattr(current, "pk", None)))
     tries = 0
-    for stage in (CalendarEvent.objects.filter(contact=contact, kind=CalendarEvent.Kind.CALL,
-                                               answered_at__isnull=False).exclude(call_stage="")
+    for stage in (calls.exclude(call_stage="")
                   .order_by("-answered_at", "-id").values_list("call_stage", flat=True)[:MAX_TRIES]):
         if stage not in CALL_NOT_REACHED:
             break
@@ -1082,7 +1099,7 @@ def schedule_retry(event, user, now=None):
         return None
     contact, org = event.contact, event.organization
     name = contact.first_name or contact_name(contact)
-    tries = tries_in_a_row(contact)
+    tries = tries_in_a_row(contact, event)
     if not tries:
         return None
     if tries >= MAX_TRIES:

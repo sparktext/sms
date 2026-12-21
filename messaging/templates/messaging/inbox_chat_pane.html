@@ -538,14 +538,11 @@
         <label class="text-[10px] font-bold text-gray-400 uppercase tracking-wider block">CRM Lead Stage</label>
         <span id="stage-status-indicator" class="text-[10px] text-emerald-600 font-semibold hidden">Saved ✓</span>
       </div>
-      <select id="dossier-stage-select" onchange="updateLeadStage(this.value)" class="w-full text-xs font-semibold px-3 py-1.5 rounded-xl border border-gray-200 bg-white text-gray-800 focus:outline-none focus:ring-2 focus:ring-brand-500/20 cursor-pointer">
-        {% lead_stages as stages %}{% lead_stage_values as standard_stage_values %}
-        {% with current=conversation.contact.custom_fields.stage|default:"New Lead" %}
-        {% for st in stages %}
-        <option value="{{ st.value }}" {% if current == st.value %}selected{% endif %}>{{ st.label }}</option>
+      <select id="dossier-stage-select" data-initial="{{ conversation.contact.custom_fields.stage|default:'New Lead' }}" onchange="updateLeadStage(this.value, this.selectedOptions[0] && this.selectedOptions[0].dataset.keep === '1')" class="w-full text-xs font-semibold px-3 py-1.5 rounded-xl border border-gray-200 bg-white text-gray-800 focus:outline-none focus:ring-2 focus:ring-brand-500/20 cursor-pointer">
+        {# a lead waiting for a person: the current stage reads "🏆 Keep as …", highlighted (contact_tags.stage_choices) #}
+        {% stage_choices conversation.contact conversation.contact.custom_fields.stage|default:"New Lead" as stages %}
+        {% for st in stages %}<option value="{{ st.value }}"{% if st.selected %} selected{% endif %}{% if st.shown %} hidden data-shown="1"{% endif %}{% if st.keep %} data-keep="1" data-plain="{{ st.plain }}" style="background-color:#c7d2fe;font-weight:600"{% endif %}>{{ st.label }}</option>
         {% endfor %}
-        {% if current not in standard_stage_values %}<option value="{{ current }}" selected>{{ current }}</option>{% endif %}
-        {% endwith %}
       </select>
     </div>
 
