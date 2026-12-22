@@ -395,7 +395,7 @@ class ContinuousViewTests(ContinuousBase):
         self.fake.add(902)
         self.sync()
         resp = self.web.post(reverse("campaigns:continuous_save"), {
-            "source_id": self.source.id, "category": "Auto", "message": "Hi {{ first_name }}!",
+            "source_id": self.source.id, "recontact_leads": "yes", "category": "Auto", "message": "Hi {{ first_name }}!",
             "phone_number_id": self.phone.id, "launch": "1"})
         self.assertEqual(resp.status_code, 200, resp.content)
         camp = Campaign.objects.get(id=resp.json()["campaign_id"])
@@ -404,7 +404,7 @@ class ContinuousViewTests(ContinuousBase):
         self.assertTrue(AccountEvent.objects.filter(event_type="campaign_started").exists())
         # A second campaign for the same category is refused and points at the first
         dup = self.web.post(reverse("campaigns:continuous_save"), {
-            "source_id": self.source.id, "category": "Auto", "message": "x"})
+            "source_id": self.source.id, "recontact_leads": "yes", "category": "Auto", "message": "x"})
         self.assertEqual(dup.status_code, 409)
         self.assertIn(str(camp.id), dup.json()["campaign_url"])
 
@@ -506,7 +506,7 @@ class ScheduleAndStatsTests(ContinuousBase):
         self.source.save()
         when = timezone.now() + timedelta(days=1)
         resp = self.web.post(reverse("campaigns:continuous_save"), {
-            "source_id": self.source.id, "category": "Auto", "message": "Hi!", "mode": "schedule",
+            "source_id": self.source.id, "recontact_leads": "yes", "category": "Auto", "message": "Hi!", "mode": "schedule",
             "scheduled_at": self._local(when)})
         self.assertEqual(resp.status_code, 200, resp.content)
         camp = Campaign.objects.get(id=resp.json()["campaign_id"])
@@ -519,14 +519,14 @@ class ScheduleAndStatsTests(ContinuousBase):
 
     def test_schedule_needs_a_future_time(self):
         resp = self.web.post(reverse("campaigns:continuous_save"), {
-            "source_id": self.source.id, "category": "Auto", "message": "Hi!", "mode": "schedule",
+            "source_id": self.source.id, "recontact_leads": "yes", "category": "Auto", "message": "Hi!", "mode": "schedule",
             "scheduled_at": self._local(timezone.now() - timedelta(hours=1))})
         self.assertEqual(resp.status_code, 400)
         self.assertFalse(Campaign.objects.exists())
 
     def test_save_keeps_it_paused(self):
         resp = self.web.post(reverse("campaigns:continuous_save"), {
-            "source_id": self.source.id, "category": "Auto", "message": "Hi!", "mode": "save"})
+            "source_id": self.source.id, "recontact_leads": "yes", "category": "Auto", "message": "Hi!", "mode": "save"})
         self.assertEqual(Campaign.objects.get(id=resp.json()["campaign_id"]).status, Campaign.Status.PAUSED)
 
     def test_scheduled_campaign_can_start_now_or_be_paused(self):

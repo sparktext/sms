@@ -151,7 +151,7 @@ class WizardAgeTests(AgedBase):
         self.lead(30)
         self.lead(30, status_id=42)
         resp = self.web.post(reverse("campaigns:continuous_save"), {
-            "source_id": self.source.id, "category": "Auto", "lead_age_days": "30", "message": "Hi!",
+            "source_id": self.source.id, "recontact_leads": "yes", "category": "Auto", "lead_age_days": "30", "message": "Hi!",
             "phone_number_id": self.phone.id, "mode": "launch"})
         self.assertEqual(resp.status_code, 200, resp.content)
         camp = Campaign.objects.get(id=resp.json()["campaign_id"])
@@ -162,10 +162,10 @@ class WizardAgeTests(AgedBase):
         self.assertEqual(camp.recipients.count(), 2)
         self.assertIn("30 Days Old", camp.name)
         dup = self.web.post(reverse("campaigns:continuous_save"), {
-            "source_id": self.source.id, "category": "Auto", "lead_age_days": "30", "message": "x"})
+            "source_id": self.source.id, "recontact_leads": "yes", "category": "Auto", "lead_age_days": "30", "message": "x"})
         self.assertEqual(dup.status_code, 409)
         other_age = self.web.post(reverse("campaigns:continuous_save"), {
-            "source_id": self.source.id, "category": "Auto", "lead_age_days": "45", "message": "x"})
+            "source_id": self.source.id, "recontact_leads": "yes", "category": "Auto", "lead_age_days": "45", "message": "x"})
         self.assertEqual(other_age.status_code, 200, other_age.content)
 
     def test_wizard_page_has_the_new_steps(self):
@@ -209,7 +209,7 @@ class SendWindowTests(AgedBase):
 
     def test_schedule_mode_saves_a_live_campaign_with_a_window(self):
         resp = self.web.post(reverse("campaigns:continuous_save"), {
-            "source_id": self.source.id, "category": "Auto", "message": "Hi!", "mode": "schedule",
+            "source_id": self.source.id, "recontact_leads": "yes", "category": "Auto", "message": "Hi!", "mode": "schedule",
             "send_weekdays": "0,1,2,3,4", "send_time": "10:00", "send_zone": "America/Chicago"})
         self.assertEqual(resp.status_code, 200, resp.content)
         camp = Campaign.objects.get(id=resp.json()["campaign_id"])
@@ -220,7 +220,7 @@ class SendWindowTests(AgedBase):
         self.assertIn("Mon–Fri", snap["window_label"])
 
     def test_schedule_needs_days_time_and_zone(self):
-        base = {"source_id": self.source.id, "category": "Auto", "message": "Hi!", "mode": "schedule",
+        base = {"source_id": self.source.id, "recontact_leads": "yes", "category": "Auto", "message": "Hi!", "mode": "schedule",
                 "send_weekdays": "0", "send_time": "10:00", "send_zone": "America/Chicago"}
         for bad in ({"send_weekdays": ""}, {"send_time": "x"}, {"send_zone": "Mars/Base"}):
             resp = self.web.post(reverse("campaigns:continuous_save"), {**base, **bad})
@@ -230,7 +230,7 @@ class SendWindowTests(AgedBase):
 
 class ContinuousRelaunchTests(AgedBase):
     def _post(self, age=0, **rows):
-        data = {"source_id": self.source.id, "category": "Auto", "lead_age_days": str(age), "message": "Hi!",
+        data = {"source_id": self.source.id, "recontact_leads": "yes", "category": "Auto", "lead_age_days": str(age), "message": "Hi!",
                 "mode": "launch", "relaunch": "1", "followup_hour": "12", "followup_zone": ""}
         for i, (day, _job, text) in enumerate(fu.DEFAULT_STEPS, start=1):
             data.update({f"enabled_{i}": "1", f"day_{i}": str(day), f"text_{i}": text})
@@ -239,7 +239,7 @@ class ContinuousRelaunchTests(AgedBase):
 
     def test_relaunch_is_off_unless_ticked(self):
         resp = self.web.post(reverse("campaigns:continuous_save"), {
-            "source_id": self.source.id, "category": "Auto", "message": "Hi!", "mode": "launch",
+            "source_id": self.source.id, "recontact_leads": "yes", "category": "Auto", "message": "Hi!", "mode": "launch",
             "day_1": "999"})                                        # rows are ignored without the tick
         self.assertEqual(resp.status_code, 200, resp.content)
         camp = Campaign.objects.get(id=resp.json()["campaign_id"])

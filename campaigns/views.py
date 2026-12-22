@@ -24,6 +24,7 @@ from .services import (
     build_campaign_recipients,
     cancel_campaign,
     check_and_dispatch_due_campaigns,
+    contacted_before,
     ensure_default_campaign_templates,
     ensure_default_templates,
     render_campaign_message,
@@ -179,6 +180,14 @@ def _recipients(n) -> str:
     return f"{n} eligible recipient{'' if n == 1 else 's'}"
 
 
+RECONTACT_QUESTION_MISSING = "Choose whether to text leads that were already contacted (Yes or No)."
+
+
+def _recontact_answer(request):
+    """The composer's "Text leads already contacted?" answer: True, False, or None when not answered."""
+    return {"yes": True, "no": False}.get(request.POST.get("recontact_leads", "").strip().lower())
+
+
 def _render_campaign_form(request, org, *, campaign=None, is_edit=False, list_ids=None, questions=None,
                           selected_template=None):
     """The campaign composer (create & edit). After a failed save it shows what the user typed, unsaved."""
@@ -295,6 +304,7 @@ def campaign_create(request):
         autosave = request.POST.get("autosave") == "1"
         if autosave:
             save_draft_only = True
+        recontact_leads = _recontact_answer(request)
 
         def fail(text):
             if autosave:
@@ -303,7 +313,8 @@ def campaign_create(request):
             messages.error(request, text)
             typed = Campaign(organization=org, name=name, message_template=message_template, ai_mode=ai_mode,
                              ai_campaign_goal=ai_campaign_goal, ai_special_instructions=ai_special_instructions,
-                             phone_number_id=int(phone_number_id) if str(phone_number_id).isdigit() else None)
+                             phone_number_id=int(phone_number_id) if str(phone_number_id).isdigit() else None,
+                             recontact_leads=recontact_leads)
             return _render_campaign_form(request, org, campaign=typed, list_ids=selected_list_ids,
                                          questions=ai_qualification_questions)
 
@@ -315,6 +326,8 @@ def campaign_create(request):
 
         if not save_draft_only and not message_template:
             return fail("Please enter message text for the campaign.")
+        if not save_draft_only and recontact_leads is None:
+            return fail(RECONTACT_QUESTION_MISSING)
 
         phone_num = phone_numbers.filter(id=phone_number_id).first() if str(phone_number_id).isdigit() else None
         if autosave and not phone_num:
@@ -367,6 +380,7 @@ def campaign_create(request):
             ai_campaign_goal=ai_campaign_goal,
             ai_qualification_questions=ai_qualification_questions,
             ai_special_instructions=ai_special_instructions,
+            recontact_leads=recontact_leads,
         )
 
         if selected_list_ids:
@@ -681,6 +695,9 @@ def campaign_action(request, campaign_id):
                 # A draft saved without text would otherwise text everyone just "Reply STOP to opt out"
                 messages.error(request, "This campaign has no message text yet. Open Edit Campaign to add it first.")
                 return redirect("campaigns:detail", campaign_id=campaign.id)
+            if campaign.status == Campaign.Status.DRAFT and campaign.recontact_leads is None:
+                messages.error(request, f"{RECONTACT_QUESTION_MISSING} Open Edit Campaign to answer it first.")
+                return redirect("campaigns:detail", campaign_id=campaign.id)
             if campaign.sent_count == 0:
                 build_campaign_recipients(campaign)      # today's list members and consent, not the draft's
             campaign.status = Campaign.Status.SENDING
@@ -761,6 +778,7 @@ def campaign_clone(request, campaign_id):
         ai_campaign_goal=original.ai_campaign_goal,
         ai_qualification_questions=original.ai_qualification_questions,
         ai_special_instructions=original.ai_special_instructions,
+        recontact_leads=original.recontact_leads,
     )
     clone.lists.set(original.lists.all())
     broadcast_campaign_list_update(clone, action="created")
@@ -812,6 +830,7 @@ def campaign_edit(request, campaign_id):
         autosave = request.POST.get("autosave") == "1"
         if autosave:
             save_draft_only = True
+        recontact_leads = _recontact_answer(request)
 
         # Multi-selected list IDs
         selected_list_ids = request.POST.getlist("lists")
@@ -852,6 +871,7 @@ def campaign_edit(request, campaign_id):
             messages.error(request, text)
             campaign.name, campaign.message_template, campaign.ai_mode = name, message_template, ai_mode
             campaign.ai_campaign_goal, campaign.ai_special_instructions = ai_campaign_goal, ai_special_instructions
+            campaign.recontact_leads = recontact_leads
             if str(phone_number_id).isdigit():
                 campaign.phone_number_id = int(phone_number_id)
             return _render_campaign_form(request, org, campaign=campaign, is_edit=True, list_ids=selected_list_ids,
@@ -865,6 +885,8 @@ def campaign_edit(request, campaign_id):
 
         if not save_draft_only and not message_template:
             return fail("Please enter message text for the campaign.")
+        if not save_draft_only and recontact_leads is None:
+            return fail(RECONTACT_QUESTION_MISSING)
 
         phone_num = phone_numbers.filter(id=phone_number_id).first() if str(phone_number_id).isdigit() else None
         if autosave and not phone_num:
@@ -902,6 +924,7 @@ def campaign_edit(request, campaign_id):
         campaign.ai_qualification_questions = ai_qualification_questions
         campaign.ai_special_instructions = ai_special_instructions
         campaign.scheduled_at = scheduled_at
+        campaign.recontact_leads = recontact_leads
 
         if save_draft_only:
             campaign.status = Campaign.Status.DRAFT
@@ -1083,6 +1106,11 @@ def audience_preview_ajax(request):
 
     total = contacts.count()
     opted_in = contacts.filter(sms_status=Contact.SMSStatus.OPTED_IN).count()
+    this_campaign = None
+    if str(request.GET.get("campaign") or "").isdigit():
+        this_campaign = Campaign.objects.filter(organization=org, id=int(request.GET["campaign"])).first()
+    already_contacted = len(contacted_before(
+        org, contacts.filter(sms_status=Contact.SMSStatus.OPTED_IN).values("id"), this_campaign))
     opted_out = contacts.filter(sms_status=Contact.SMSStatus.OPTED_OUT).count()
     no_consent = total - (opted_in + opted_out)
 
@@ -1094,6 +1122,9 @@ def audience_preview_ajax(request):
         "no_consent": no_consent,
         "will_send": opted_in,
         "will_skip": total - opted_in,
+        # of those who'd get it, how many were already texted (another campaign, one-on-one, AI, automation): the
+        # "Text leads already contacted?" question skips them on No
+        "already_contacted": already_contacted,
         # of those, how many get "Reply STOP to opt out." (never had it from us): the preview says so
         "opt_out_new": opted_in - len(saw_opt_out(
             list(contacts.filter(sms_status=Contact.SMSStatus.OPTED_IN).values_list("id", flat=True)), org)),

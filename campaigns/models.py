@@ -65,6 +65,12 @@ class Campaign(models.Model):
     send_weekdays = models.JSONField(default=list, blank=True)
     send_time = models.TimeField(null=True, blank=True)
     send_zone = models.CharField(max_length=40, blank=True, default="")
+    # The composer's "Text leads who were already contacted?" answer. False: a lead who already got a text from us
+    # (another campaign, one-on-one from the inbox, AI, automation) is skipped here. None (old / auto-made
+    # campaigns, follow-up days): everyone is texted, as before
+    recontact_leads = models.BooleanField(
+        null=True, blank=True,
+        help_text=_("Text leads who were already contacted before? No: they're skipped in this campaign"))
     filter_criteria = models.JSONField(
         default=dict,
         blank=True,

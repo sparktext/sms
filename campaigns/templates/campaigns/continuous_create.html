@@ -113,6 +113,23 @@
       <div id="scan-state" class="text-[11px] text-gray-500 flex items-center gap-2" role="status" aria-live="polite"></div>
       <div id="scan-warning" class="hidden text-[11px] p-2.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-800" role="alert"></div>
       <div id="category-note" class="hidden text-[11px] p-2.5 rounded-lg bg-amber-50 border border-amber-200 text-amber-900"></div>
+      <div class="pt-3 border-t border-gray-100">
+    <fieldset id="recontact-box" aria-describedby="recontact-note">
+        <legend class="text-xs font-bold text-gray-700">Text leads who were already contacted?</legend>
+        <p id="recontact-note" class="text-[11px] text-gray-500 mt-1">Leads already texted by another campaign or one-on-one from the inbox.</p>
+        <div class="grid grid-cols-2 gap-2 mt-2" role="radiogroup" aria-label="Text leads who were already contacted">
+          <label class="cc-mode flex items-center gap-2.5 p-3 rounded-xl border border-gray-200 cursor-pointer">
+            <input type="radio" name="recontact" value="yes" class="text-brand-600 focus:ring-brand-500">
+            <span class="text-xs font-bold text-gray-900">Yes, text them too</span>
+          </label>
+          <label class="cc-mode flex items-center gap-2.5 p-3 rounded-xl border border-gray-200 cursor-pointer">
+            <input type="radio" name="recontact" value="no" class="text-brand-600 focus:ring-brand-500">
+            <span class="text-xs font-bold text-gray-900">No, skip them</span>
+          </label>
+        </div>
+        <p id="recontact-age-hint" class="hidden text-[11px] text-gray-500 mt-2">Older-lead campaigns usually re-text leads your new-lead campaign already texted. Choose Yes for that.</p>
+      </fieldset>
+    </div>
     </div>
   </section>
 
@@ -514,6 +531,7 @@
   window.onLeadMode = function () {
     const age = isAge();
     $("age-note").classList.toggle("hidden", !age);
+    $("recontact-age-hint").classList.toggle("hidden", !age);
     clearTimeout(state.ageTimer);
     state.ageSeq++;
     if (age) { $("category").innerHTML = '<option value="">Reading your CRM…</option>'; state.categories = []; onCategory(); onAgeInput(true); }
@@ -730,6 +748,12 @@
     if (!state.source || !cat) return null;
     if (isAge() && !ageDays()) { toast(`Enter a lead age from 1 to ${MAX_AGE} days.`, "error"); $("age-days").focus(); return null; }
     if (!$("message").value.trim()) { toast("Write the message first.", "error"); $("message").focus(); return null; }
+    if (!document.querySelector('input[name="recontact"]:checked')) {
+      toast("Choose whether to text leads that were already contacted.", "error");
+      $("recontact-box").scrollIntoView({ behavior: "smooth", block: "center" });
+      document.querySelector('input[name="recontact"]').focus({ preventScroll: true });
+      return null;
+    }
     const errors = checkRelaunch();
     showRelaunchErrors(errors);
     if (Object.keys(errors).length) { toast("Fix the highlighted follow-up days first.", "error"); return null; }
@@ -829,6 +853,7 @@
     const name = $("name").value.trim();
     fd.append("name", name === "New continuous campaign" ? "" : name);
     fd.append("mode", mode);
+    fd.append("recontact_leads", document.querySelector('input[name="recontact"]:checked').value);
     if (mode === "schedule") {
       fd.append("send_weekdays", [...document.querySelectorAll('input[name="send-day"]:checked')].map(c => c.value).join(","));
       fd.append("send_time", $("send-time").value);

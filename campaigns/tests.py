@@ -242,7 +242,7 @@ class CampaignsTestSuite(TestCase):
             "name": "Home Insurance Playbook Campaign",
             "phone_number_id": self.phone_a.id,
             "message_template": "Hello {{ first_name }}, update your home policy!",
-            "timing": "immediate",
+            "timing": "immediate", "recontact_leads": "yes",
             "lists": [self.list_1.id],
             "ai_mode": "custom",
             "ai_campaign_goal": "Qualify homeowners for switching insurance.",
@@ -454,7 +454,7 @@ class CampaignsTestSuite(TestCase):
                 "ai_campaign_goal": "Goal updated",
                 "ai_qualification_questions_json": json.dumps([{"key": "mileage", "question": "What is current mileage?", "required": True}]),
                 "ai_special_instructions": "Special note",
-                "timing": "immediate",
+                "timing": "immediate", "recontact_leads": "yes",
                 "save_draft": "1",
             },
         )
@@ -490,7 +490,7 @@ class CampaignsTestSuite(TestCase):
                 "lists": [self.list_1.id],
                 "message_template": "Hi {{ first_name }}, draft copy for winter savings.",
                 "ai_mode": "default",
-                "timing": "immediate",
+                "timing": "immediate", "recontact_leads": "yes",
                 "save_draft": "1",
             },
         )
@@ -949,7 +949,7 @@ class LeadStageFilterRemovedTests(TestCase):
     def test_posted_filter_stage_is_ignored(self):
         self.client.post("/campaigns/new/", {
             "name": "No stage", "phone_number_id": self.phone.id,
-            "message_template": "Hi {{ first_name }}", "timing": "immediate",
+            "message_template": "Hi {{ first_name }}", "timing": "immediate", "recontact_leads": "yes",
             "lists": [self.lst.id], "filter_stage": "Intake", "save_draft": "1",
         })
         camp = Campaign.objects.get(organization=self.org, name="No stage")
@@ -975,7 +975,7 @@ class DraftEditAndLaunchTests(TestCase):
     def form(self, **extra):
         return {"name": "Pilot campaign", "phone_number_id": self.phone.id, "lists": [self.lst.id],
                 "message_template": "Hi {{ first_name }}, quick question! STOP to opt out.", "ai_mode": "default",
-                "timing": "immediate", **extra}
+                "timing": "immediate", "recontact_leads": "yes", **extra}
 
     def test_a_draft_has_no_schedule_time_and_can_be_launched_later(self):
         self.client.post("/campaigns/new/", self.form(save_draft="1"))
@@ -1044,7 +1044,7 @@ class CampaignPageAuditTests(TestCase):
     def form(self, **extra):
         return {"name": "Audit", "phone_number_id": self.phone.id, "lists": [self.lst.id],
                 "message_template": "Hi {{ first_name }}! STOP to opt out.", "ai_mode": "default",
-                "timing": "immediate", **extra}
+                "timing": "immediate", "recontact_leads": "yes", **extra}
 
     def draft(self, **extra):
         self.client.post("/campaigns/new/", self.form(save_draft="1", **extra))
@@ -1223,7 +1223,7 @@ class CampaignFlowTests(TestCase):
     def launch(self, lists, send=True, **extra):
         data = {"name": extra.pop("name", "Flow"), "phone_number_id": self.phone.id, "lists": [lst.id for lst in lists],
                 "message_template": extra.pop("message_template", "Hi {{ first_name }}! STOP to opt out."),
-                "ai_mode": "default", "timing": "immediate", **extra}
+                "ai_mode": "default", "timing": "immediate", "recontact_leads": "yes", **extra}
         self.client.post("/campaigns/new/", data)
         if send and data["timing"] == "immediate":
             call_command("run_campaign_worker", once=True)      # the worker sends it, not the page
@@ -1280,7 +1280,7 @@ class CampaignFlowTests(TestCase):
         self.contact(2, self.a, status=Contact.SMSStatus.OPTED_OUT)
         self.contact(3, self.a, status=Contact.SMSStatus.UNKNOWN)
         self.client.post("/campaigns/new/", {"name": "Later", "phone_number_id": self.phone.id, "lists": [self.a.id],
-                                             "message_template": "Hi!", "ai_mode": "default", "timing": "immediate",
+                                             "message_template": "Hi!", "ai_mode": "default", "timing": "immediate", "recontact_leads": "yes",
                                              "save_draft": "1"})
         campaign = Campaign.objects.get(name="Later")
         maria.sms_status = Contact.SMSStatus.OPTED_OUT                    # replied STOP to something else meanwhile
@@ -1467,7 +1467,7 @@ class EditWaitingCampaignTests(TestCase):
         with patch("campaigns.services.can_text_now", return_value=True):
             self.client.post(f"/campaigns/{self.campaign.id}/edit/", {
                 "name": "Waiting v2", "phone_number_id": self.phone.id, "lists": [self.lst.id],
-                "message_template": "Hello again! STOP to opt out.", "ai_mode": "default", "timing": "immediate"})
+                "message_template": "Hello again! STOP to opt out.", "ai_mode": "default", "timing": "immediate", "recontact_leads": "yes"})
             call_command("run_campaign_worker", once=True)
         self.campaign.refresh_from_db()
         self.assertEqual(self.campaign.name, "Waiting v2")
@@ -1654,7 +1654,7 @@ class LaunchEfficiencyTests(TestCase):
         lst.contacts.add(Contact.objects.create(organization=org, phone="+14155550401", first_name="A",
                                                 sms_status=Contact.SMSStatus.OPTED_IN))
         camp = Campaign.objects.create(organization=org, name="E", phone_number=phone, message_template="Hi",
-                                       status=Campaign.Status.DRAFT)
+                                       status=Campaign.Status.DRAFT, recontact_leads=True)
         camp.lists.add(lst)
         self.client.force_login(owner)
         with patch("campaigns.services.can_text_now", return_value=True), \
