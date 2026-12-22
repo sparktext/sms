@@ -22,9 +22,9 @@ from .models import Campaign, CampaignRecipient, CampaignTemplate, MessageTempla
 from .services import (
     DEFAULT_CAMPAIGN_TEMPLATES,
     build_campaign_recipients,
-    contacted_before,
     cancel_campaign,
     check_and_dispatch_due_campaigns,
+    contacted_before,
     ensure_default_campaign_templates,
     ensure_default_templates,
     render_campaign_message,
