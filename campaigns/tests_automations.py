@@ -743,7 +743,7 @@ class SimplerNewCampaignPageTests(AutomationTestCase):
         self.client.post("/campaigns/new/", {
             "name": "Promo", "phone_number_id": self.number.id, "message_template": "Hi {{ first_name }}!",
             "ai_mode": "custom", "ai_campaign_goal": "Book renewal calls", "ai_special_instructions": "Be brief",
-            "ai_qualification_questions_json": "[]", "timing": "now", "save_draft": "1"})
+            "ai_qualification_questions_json": "[]", "timing": "now", "recontact_leads": "yes", "save_draft": "1"})
         from campaigns.models import Campaign
         c = Campaign.objects.get(name="Promo")
         self.assertEqual((c.ai_mode, c.ai_campaign_goal, c.ai_special_instructions),
@@ -914,7 +914,7 @@ class CampaignAutosaveTests(AutomationTestCase):
 
     def autosave(self, url, **fields):
         self.client.force_login(self.owner)
-        data = {"name": "", "phone_number_id": self.number.id, "message_template": "", "timing": "immediate",
+        data = {"name": "", "phone_number_id": self.number.id, "message_template": "", "timing": "immediate", "recontact_leads": "yes",
                 "ai_mode": "default", "ai_qualification_questions_json": "[]", "save_draft": "1", "autosave": "1",
                 **fields}
         return self.client.post(url, data)
@@ -1084,6 +1084,6 @@ class SendFromOnlyWithSeveralNumbersTests(AutomationTestCase):
         self.client.force_login(self.owner)
         self.client.post("/campaigns/new/", {"name": "One number", "phone_number_id": str(self.number.id),
                                              "message_template": "Hi", "ai_mode": "default",
-                                             "ai_qualification_questions_json": "[]", "timing": "immediate",
+                                             "ai_qualification_questions_json": "[]", "timing": "immediate", "recontact_leads": "yes",
                                              "save_draft": "1"})
         self.assertEqual(Campaign.objects.get(name="One number").phone_number, self.number)

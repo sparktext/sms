@@ -263,6 +263,9 @@ def continuous_save(request):
     age = _age_param(request.POST.get("lead_age_days") or "0")
     if age is None:
         return _error(f"Lead age must be a whole number of days from 1 to {MAX_LEAD_AGE}.")
+    recontact = {"yes": True, "no": False}.get(request.POST.get("recontact_leads", "").strip().lower())
+    if recontact is None:
+        return _error("Choose whether to text leads that were already contacted (Yes or No).")
     which = f"{category} leads that are {age} days old" if age else f"new {category} leads"
     existing = campaign_for_category(source, category, age)
     if existing:
@@ -336,7 +339,7 @@ def continuous_save(request):
             scheduled_at=scheduled_at, started_at=timezone.now() if live else None,
             lead_source=source, lead_category=category, lead_age_days=age,
             send_weekdays=weekdays, send_time=send_time, send_zone=send_zone,
-            created_by=request.user,
+            recontact_leads=recontact, created_by=request.user,
         )
         if relaunch:
             fu.save_continuous_plan(campaign, rows, hour, fzone)

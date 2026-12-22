@@ -89,6 +89,24 @@
       {% endif %}
     </div>
 
+    <!-- Leads another campaign or a one-on-one text already reached: text them again here, or skip them -->
+    <fieldset id="recontact-box" class="pt-3 border-t border-gray-100" aria-describedby="recontact-note">
+      <legend class="text-xs font-semibold text-gray-900">Text leads who were already contacted?</legend>
+      <p id="recontact-note" class="text-[11px] text-gray-500 mt-1">Leads already texted by another campaign or one-on-one from the inbox. <span id="recontact-count"></span></p>
+      <div class="grid grid-cols-2 gap-2 mt-2 sm:max-w-md">
+        <label class="flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl border border-gray-200 cursor-pointer transition hover:border-gray-300 has-checked:border-brand-500 has-checked:bg-brand-50/50">
+          <input type="radio" name="recontact_leads" value="yes" required onchange="updateAudiencePill()"
+                 {% if campaign.recontact_leads is True %}checked{% endif %} class="text-brand-600 focus:ring-brand-500">
+          <span class="text-xs font-medium text-gray-900">Yes, text them too</span>
+        </label>
+        <label class="flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl border border-gray-200 cursor-pointer transition hover:border-gray-300 has-checked:border-brand-500 has-checked:bg-brand-50/50">
+          <input type="radio" name="recontact_leads" value="no" required onchange="updateAudiencePill()"
+                 {% if campaign.recontact_leads is False %}checked{% endif %} class="text-brand-600 focus:ring-brand-500">
+          <span class="text-xs font-medium text-gray-900">No, skip them</span>
+        </label>
+      </div>
+    </fieldset>
+
     <!-- Add leads right here (same popups as the Contacts page) -->
     <div class="flex flex-wrap items-center gap-2">
       <button type="button" onclick="openCsvModal()" class="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-gray-700 bg-white hover:bg-gray-50 border border-gray-200 rounded-lg transition cursor-pointer"><svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12"/></svg> Upload leads</button>
@@ -631,6 +649,27 @@
     }
   }
 
+  // "No, skip them": leads already contacted aren't texted, so they leave the count
+  function skipsContacted() {
+    return document.querySelector("input[name='recontact_leads']:checked")?.value === "no";
+  }
+  function sendCount(a) {
+    return a ? Math.max(0, a.will_send - (skipsContacted() ? (a.already_contacted || 0) : 0)) : null;
+  }
+  function updateAudiencePill() {
+    const pill = document.getElementById("counter-summary"), note = document.getElementById("recontact-count");
+    const a = lastAudience;
+    if (!a) return;
+    const n = sendCount(a), done = a.already_contacted || 0;
+    if (pill) {
+      pill.textContent = `${n} eligible recipient${n === 1 ? '' : 's'}` +
+        (a.will_skip ? ` · ${a.will_skip} skipped (no opt-in)` : "") +
+        (skipsContacted() && done ? ` · ${done} skipped (already contacted)` : "");
+    }
+    if (note) note.textContent = done ? `${done} of this audience ${done === 1 ? "was" : "were"} already contacted.`
+                                      : "Nobody in this audience was contacted yet.";
+  }
+
   function recalculateAudience() {
     const checkedBoxes = document.querySelectorAll("input[name='lists']:checked");
     const listIds = Array.from(checkedBoxes).map(cb => cb.value);
@@ -649,10 +688,7 @@
           if (pill) pill.textContent = "Audience unavailable";
           return;
         }
-        if (pill) {
-          pill.textContent = `${data.will_send} eligible recipient${data.will_send === 1 ? '' : 's'}` +
-            (data.will_skip ? ` · ${data.will_skip} skipped (no opt-in)` : "");
-        }
+        updateAudiencePill();
         // Optional detail boxes (not on every page): fill them only if they exist
         const setText = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v; };
         setText("val-total", data.total);
@@ -1057,7 +1093,7 @@
         // Sending texts real people: say how many, and warn when no list means ALL contacts
         e.preventDefault();
         const scheduled = document.getElementById("radio-scheduled")?.checked;
-        const count = lastAudience ? lastAudience.will_send : null;
+        const count = sendCount(lastAudience);
         const noLists = !document.querySelector("input[name='lists']:checked");
         let message = (count === null ? "Send this campaign" : `Send this campaign to ${count} recipient${count === 1 ? "" : "s"}`)
           + (scheduled ? " at the scheduled time?" : " now?");

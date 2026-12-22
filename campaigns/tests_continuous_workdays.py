@@ -27,7 +27,7 @@ class WorkdayBase(AgedBase):
 
     def launch(self, **extra):
         """A live continuous campaign with Relaunch on, follow-ups at noon Eastern."""
-        data = {"source_id": self.source.id, "category": "Auto", "lead_age_days": "0", "message": "Hi!",
+        data = {"source_id": self.source.id, "recontact_leads": "yes", "category": "Auto", "lead_age_days": "0", "message": "Hi!",
                 "mode": "launch", "relaunch": "1", "followup_hour": "12", "followup_zone": "America/New_York"}
         for i, (day, _job, text) in enumerate(fu.DEFAULT_STEPS, start=1):
             data.update({f"enabled_{i}": "1", f"day_{i}": str(day), f"text_{i}": text})
@@ -146,7 +146,7 @@ class TimeZoneTests(WorkdayBase):
 
     def test_any_real_zone_can_be_scheduled(self):
         resp = self.web.post(reverse("campaigns:continuous_save"), {
-            "source_id": self.source.id, "category": "Auto", "message": "Hi!", "mode": "schedule",
+            "source_id": self.source.id, "recontact_leads": "yes", "category": "Auto", "message": "Hi!", "mode": "schedule",
             "send_weekdays": "0,1,2,3,4", "send_time": "09:30", "send_zone": "America/Toronto"})
         self.assertEqual(resp.status_code, 200, resp.content)
         camp = Campaign.objects.get(id=resp.json()["campaign_id"])

@@ -200,6 +200,40 @@ def saw_opt_out(contact_ids, organization) -> set:
     return {cid for cid, body in texts.iterator(chunk_size=2000) if has_opt_out(body)}
 
 
+ALREADY_CONTACTED_REASON = "Already contacted before (this campaign skips contacted leads)"
+
+
+def _own_campaign_ids(campaign) -> list[int]:
+    """This campaign and its follow-up days: their own texts don't count as "contacted before"."""
+    if campaign is None or not campaign.pk:
+        return []
+    root = campaign.parent if campaign.parent_id else campaign
+    return [root.pk, *Campaign.objects.filter(parent=root).values_list("id", flat=True)]
+
+
+def contacted_before(organization, contact_ids, campaign=None) -> set:
+    """Which of these leads already got a text from us (another campaign, one-on-one from the inbox, AI,
+    automation), not counting this campaign's own texts. contact_ids: ids or a values("id") queryset. One query."""
+    from messaging.models import Message
+    if isinstance(contact_ids, (list, tuple, set)):
+        contact_ids = [i for i in contact_ids if i]
+        if not contact_ids:
+            return set()
+    texts = Message.objects.filter(organization=organization, direction=Message.Direction.OUTBOUND,
+                                   status__in=_REACHED, conversation__contact_id__in=contact_ids)
+    own = _own_campaign_ids(campaign)
+    if own:
+        texts = texts.exclude(id__in=CampaignRecipient.objects.filter(campaign_id__in=own, message__isnull=False)
+                              .values("message_id"))
+    return set(texts.values_list("conversation__contact_id", flat=True).distinct())
+
+
+def skips_contacted(campaign) -> bool:
+    """Does this campaign skip leads already contacted? Only on an explicit No; follow-up days text their own
+    campaign's leads again by design."""
+    return campaign.recontact_leads is False and not campaign.parent_id
+
+
 def with_opt_out(text: str) -> str:
     """The text with the opt-out line at the end (once)."""
     text = (text or "").rstrip()
@@ -261,6 +295,8 @@ def build_campaign_recipients(campaign: Campaign) -> tuple[int, int]:
 
     business_name = business_name_of(campaign.organization)          # once, not once per lead
     seen = saw_opt_out(list(contacts.values_list("id", flat=True)), campaign.organization)    # one query, not one per lead
+    contacted = (contacted_before(campaign.organization, contacts.values("id"), campaign)
+                 if skips_contacted(campaign) else set())
     for contact in contacts.iterator(chunk_size=1000):
         is_opted_in = can_send_marketing(contact)
         personalized = render_campaign_message(
@@ -287,6 +323,11 @@ def build_campaign_recipients(campaign: Campaign) -> tuple[int, int]:
                     personalized_body=personalized,
                 )
             )
+        elif contact.pk in contacted:
+            skipped_count += 1
+            recipients_to_create.append(CampaignRecipient(
+                campaign=campaign, contact=contact, status=CampaignRecipient.Status.SKIPPED,
+                skip_reason=ALREADY_CONTACTED_REASON, personalized_body=personalized))
         else:
             eligible_count += 1
             recipients_to_create.append(
@@ -542,9 +583,20 @@ def process_campaign_batch(campaign: Campaign, limit: int = 50) -> int:
 
     processed = 0
     recipient_updates = []
+    # Texted by something else since it was queued (two "skip contacted" campaigns launched together, a one-on-one)
+    contacted_since = (contacted_before(campaign.organization,
+                                        list(recipients.values_list("contact_id", flat=True)), campaign)
+                       if skips_contacted(campaign) else set())
 
     for recip in recipients:
         contact = recip.contact
+        if contact.pk in contacted_since:
+            recip.status = CampaignRecipient.Status.SKIPPED
+            recip.skip_reason = ALREADY_CONTACTED_REASON
+            recip.save(update_fields=["status", "skip_reason"])
+            campaign.skipped_count += 1
+            processed += 1
+            continue
 
         # Follow-ups: stop on a reply / opt-out / stage / failed text / 90 days
         followup_skip = ""

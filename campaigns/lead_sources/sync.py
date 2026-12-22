@@ -666,9 +666,12 @@ def add_lead(campaign: Campaign, contact, broadcast: bool = True) -> CampaignRec
     from contacts.models import Contact
     body = render_campaign_message(template=campaign.message_template, contact=contact,
                                    organization=campaign.organization)
+    from campaigns.services import ALREADY_CONTACTED_REASON, contacted_before, skips_contacted
     allowed = can_send_marketing(contact)
     reason = "" if allowed else ("Contact opted out (STOP received)" if contact.sms_status == Contact.SMSStatus.OPTED_OUT
                                  else "No active opt-in consent on file")
+    if allowed and skips_contacted(campaign) and contacted_before(campaign.organization, [contact.pk], campaign):
+        allowed, reason = False, ALREADY_CONTACTED_REASON
     recipient, created = CampaignRecipient.objects.get_or_create(
         campaign=campaign, contact=contact,
         defaults={"personalized_body": body,
