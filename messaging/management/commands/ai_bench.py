@@ -25,6 +25,8 @@ Times are in the org's time zone; "wait" is minutes after the previous text (def
   "has": [regex...]   every one must be in the reply      "any": [regex...]  at least one
   "not": [regex...]   none may be in the reply            "booked": true/false  a call is on the calendar
   "status": "open" | "needs_human" | "closed"             "silent": true  no reply at all
+  "offer": true  the Spanish / Chinese offer is in the reply (every other reply must NOT have it)
+  "language": "es" | "zh" | "en" | ""  what the chat's language is after this turn
 Every reply is also checked for length (the config's max_reply_chars) and a dollar amount.
 """
 import json
@@ -216,7 +218,8 @@ class Command(BaseCommand):
                 User.objects.create_user(email=f"owner@{org.slug}.bench", password=None, organization=org,
                                          role=User.Role.OWNER, first_name="Olivia", is_available_for_leads=False)
                 User.objects.create_user(email=f"agent@{org.slug}.bench", password=None, organization=org,
-                                         role=User.Role.AGENT, first_name="Aaron", is_available_for_leads=True)
+                                         role=User.Role.AGENT, first_name="Aaron", is_available_for_leads=True,
+                                         languages=chat.get("team_languages", ["en", "es", "zh"]))
                 phone = PhoneNumber.objects.create(organization=org, e164=f"+1650555{2000 + chat.get('_index', 0):04d}", is_active=True,
                                                    is_default=True)
                 config = AIAssistantConfig.objects.filter(organization=org).first() \
@@ -300,7 +303,7 @@ class Command(BaseCommand):
 
         self.emit(f"  {'lead':>8}: {text}")
         self.emit(f"  {'reply':>8}: {reply or '(no reply' + (': ' + error if error else '') + ')'}")
-        checks = self.check_reply(turn.get("expect", {}), reply, booked, conv.status, config)
+        checks = self.check_reply(turn.get("expect", {}), reply, booked, conv.status, config, conv.language)
         bits = [f"{'+' if ok else 'X'} {name}" for name, ok in checks]
         state = f"[{conv.status}{', call booked' if booked else ''}]"
         line = f"{'':>10}{state}  " + "  ".join(bits)
@@ -309,7 +312,7 @@ class Command(BaseCommand):
                 "checks": checks}
 
     @staticmethod
-    def check_reply(expect, reply, booked, status, config):
+    def check_reply(expect, reply, booked, status, config, language=""):
         found = lambda pattern: re.search(pattern, reply, re.IGNORECASE) is not None  # noqa: E731
         checks = []
         if expect.get("silent"):
@@ -325,8 +328,19 @@ class Command(BaseCommand):
             checks.append(("booked" if expect["booked"] else "not booked", booked == expect["booked"]))
         if "status" in expect:
             checks.append((f"status {expect['status']}", status == expect["status"]))
+        # The Spanish / Chinese offer (messaging/language_offer.py): only where a chat expects it, never elsewhere
+        offered = "Happy to text in " in reply
+        checks.append(("language offer" if expect.get("offer") else "no language offer",
+                       offered == bool(expect.get("offer"))))
+        if offered:                                    # its own text, after the reply: never inside it
+            parts = reply.split(" / ")
+            checks.append(("offer is its own text", parts[-1].startswith("Happy to text in ")
+                           and not any("Happy to text in " in p for p in parts[:-1])))
+        if "language" in expect:
+            checks.append((f"language {expect['language'] or 'not set'}", language == expect["language"]))
         limit = config.max_reply_chars or 160
         if reply:
+            reply = re.sub(r"( / )?Happy to text in [^/]*$", "", reply)       # (the offer: its own text)
             longest = max(len(part) for part in reply.split(" / "))
             checks.append((f"<= {limit} chars ({longest})", longest <= limit))
             checks.append(("no price", not PRICE_RE.search(reply)))

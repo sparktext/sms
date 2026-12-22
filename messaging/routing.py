@@ -201,7 +201,9 @@ WORKING_LANGUAGE = "en"
 
 
 def lead_language(conversation: Conversation) -> str | None:
-    """The language the lead writes in, judged from their last few texts."""
+    """The language the lead chose (messaging/language_offer.py), else the one they write in (their last few texts)."""
+    if getattr(conversation, "language", "") in ("es", "zh"):
+        return conversation.language
     bodies = list(
         Message.objects.filter(conversation=conversation, sender_type=Message.SenderType.CUSTOMER)
         .order_by("-created_at")
@@ -245,7 +247,8 @@ def pick_smart_assignee(conversation: Conversation) -> tuple[User | None, str]:
     if language and language != WORKING_LANGUAGE:
         label = language_label(language)
         for group in (available_reps, [u for u in owners if u.is_available_for_leads]):
-            speakers = [u for u in group if language in (u.languages or [])]
+            speakers = [u for u in group if language in (u.languages or [])
+                        or (language == "zh" and "yue" in (u.languages or []))]
             if speakers:
                 return _most_idle(speakers, idle), f"speaks {label}, the lead's language"
 
