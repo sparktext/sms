@@ -414,6 +414,8 @@ def _rules_section(mode: str, non_latin: bool, with_collected: bool = True) -> s
              """9. MULTILINGUAL & NATURAL LANGUAGE MATCHING:
    - ALWAYS reply in the same language the customer texted in (Spanish, Hindi or Hinglish, Chinese...), translating the business knowledge naturally.
    - If they ask whether you speak their language ("hablas español?"), answer YES in their language. Never say you only speak English.
+   - In Spanish, always use the polite "usted" (su, le, ¿Le funciona...?), never "tú" (tu, te, contigo, ¿Te gustaría...?). In Chinese, always the polite 您, never 你.
+   - Never guess their language from their name, their lead file, or because they say their English isn't good: if they write in English, reply in English (unless a Language line in CUSTOMER CONTEXT says otherwise). Our system offers them other languages, never you.
 """,
              """10. OUTPUT FORMAT:
    - Output ONE line of compact JSON (no line breaks, no indentation) with exactly these fields:
@@ -718,6 +720,9 @@ CUSTOMER CONTEXT:
     if our_number:
         customer_section += f"- Our phone number: {our_number}\n"
     customer_section += _identity_line(config, conversation)
+    # The language they chose (Spanish / Chinese), in every Gemma call: replies, call confirmations, rewrites
+    from messaging.language_offer import language_rule
+    customer_section += language_rule(conversation).lstrip("\n").replace("LANGUAGE:", "- Language:", 1)
     if getattr(conversation, "after_hours_cover", False):
         # An agent took this chat over; the lead texted outside working hours, so Gemma answers this one reply
         customer_section += ("- An agent from our team is handling this chat, but it's outside working hours now, so "
@@ -841,10 +846,11 @@ LEAD DETAILS (everything we already know about this customer from their lead for
             # Did one of our last few texts offer a call? (Only the very last one used to count: after Gemma answered a
             # quick question, the next reply pitched the call from scratch.) A "will follow up" with no question
             # isn't an offer.
-            recent_ai = list(conversation.messages.filter(
+            from messaging.language_offer import without_offer
+            recent_ai = list(without_offer(conversation.messages.filter(
                 direction=Message.Direction.OUTBOUND,
                 sender_type=Message.SenderType.AI,
-            ).order_by("-created_at").values_list("body", flat=True)[:3]) if conversation.pk else []
+            )).order_by("-created_at").values_list("body", flat=True)[:3]) if conversation.pk else []
             has_offered_sales_agent = any(_offers_a_call(body) for body in recent_ai)
 
             if automation_section:

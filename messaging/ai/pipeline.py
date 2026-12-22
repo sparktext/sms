@@ -345,8 +345,9 @@ def _read_answer(client, config, conversation, trigger_message) -> dict[str, str
     questions = [q for q in questions_in_play(conversation, config) if q.get("key")]
     if not text or not questions:
         return {}
-    last_ours = (conversation.messages.filter(direction=Message.Direction.OUTBOUND,
-                                              created_at__lte=trigger_message.created_at)
+    from messaging.language_offer import without_offer
+    last_ours = (without_offer(conversation.messages.filter(direction=Message.Direction.OUTBOUND,
+                                                            created_at__lte=trigger_message.created_at))
                  .exclude(sender_type=Message.SenderType.SYSTEM).order_by("-created_at").first())
     today = timezone.localdate().strftime("%B %d, %Y")
     about = (getattr(config, "business_description", "") or "").strip()
@@ -454,9 +455,66 @@ _AM_PM_CUE_RE = re.compile(
 )
 
 
+def _ask_language(job, config, conversation, trigger_message) -> AIReply:
+    """They said they don't speak English and nothing tells us their language: instead of a reply in English they
+    can't read (or in a language guessed from their name), one short text asks which of the team's languages."""
+    from messaging.language_offer import NO_ENGLISH_WHY, ask_line, mark_offered
+    line = ask_line(conversation)
+    status, skip_reason, error, sent = AIReply.Status.DRAFT, "", "", None
+    if conversation.get_effective_ai_mode(config) == AIAssistantConfig.Mode.AUTO:
+        can_send, block_reason = can_send_manual(conversation.contact, conversation)
+        if not can_send:
+            status, skip_reason = AIReply.Status.BLOCKED, block_reason
+        else:
+            try:
+                sent = send_message(conversation=conversation, body=line, user=None, sender_type=Message.SenderType.AI)
+                status = AIReply.Status.SENT
+            except Exception as exc:
+                status, error = AIReply.Status.FAILED, str(exc)
+                logger.exception("Failed to send the language question: %s", exc)
+    else:
+        conversation.ai_draft_reply = line
+        conversation.save(update_fields=["ai_draft_reply"])
+    if status in (AIReply.Status.SENT, AIReply.Status.DRAFT):
+        mark_offered(conversation, NO_ENGLISH_WHY)
+    job.status = AIJob.Status.DONE
+    job.finished_at = timezone.now()
+    job.save(update_fields=["status", "finished_at"])
+    return AIReply.objects.create(conversation=conversation, trigger_message=trigger_message, job=job, status=status,
+                                  skip_reason=skip_reason, error=error, resulting_message=sent,
+                                  model_name=getattr(config, "model_name", "") if config else "",
+                                  parsed_output={"final_reply": line, "language_question": True})
+
+
+def _send_language_offer(conversation, offer: str) -> None:
+    """The Spanish / Chinese offer, as its own text right after the reply that was just sent (one SMS segment).
+    Not sent (the reply was blocked or failed): it's offered again at their next hard-English text."""
+    if not offer:
+        return
+    try:
+        from messaging.language_offer import mark_offered
+        send_message(conversation=conversation, body=offer, user=None, sender_type=Message.SenderType.AI)
+        mark_offered(conversation)
+    except Exception as exc:
+        logger.warning("Language offer not sent for conversation %s: %s", conversation.id, exc)
+
+
+def _draft_with_offer(conversation, draft: str, offer: str) -> str:
+    """Suggest mode: the offer goes under the draft, for the agent to send or delete."""
+    if not offer:
+        return draft
+    try:
+        from messaging.language_offer import mark_offered
+        mark_offered(conversation)
+    except Exception as exc:
+        logger.warning("Language offer not marked for conversation %s: %s", conversation.id, exc)
+    return f"{draft.rstrip()}\n\n{offer}"
+
+
 def _last_outbound_text(conversation, before_message) -> str:
-    qs = Message.objects.filter(conversation=conversation, direction=Message.Direction.OUTBOUND).exclude(
-        sender_type=Message.SenderType.SYSTEM)
+    from messaging.language_offer import without_offer
+    qs = without_offer(Message.objects.filter(conversation=conversation, direction=Message.Direction.OUTBOUND)
+                       .exclude(sender_type=Message.SenderType.SYSTEM))
     if before_message is not None and getattr(before_message, "created_at", None):
         qs = qs.filter(created_at__lte=before_message.created_at)
     return qs.order_by("-created_at").values_list("body", flat=True).first() or ""
@@ -1985,8 +2043,9 @@ def _without_texting_offer(client, config, conversation, chat_messages, reply: s
 
 
 def _recent_outbound_texts(conversation, before_message, n: int = 3) -> list[str]:
-    qs = Message.objects.filter(conversation=conversation, direction=Message.Direction.OUTBOUND).exclude(
-        sender_type=Message.SenderType.SYSTEM)
+    from messaging.language_offer import without_offer
+    qs = without_offer(Message.objects.filter(conversation=conversation, direction=Message.Direction.OUTBOUND)
+                       .exclude(sender_type=Message.SenderType.SYSTEM))
     if before_message is not None and getattr(before_message, "created_at", None):
         qs = qs.filter(created_at__lte=before_message.created_at)
     return list(qs.order_by("-created_at").values_list("body", flat=True)[:n])
@@ -2765,6 +2824,25 @@ def _process_ai_job(job: AIJob) -> AIReply | None:
             model_name=getattr(config, "model_name", "") if config else "",
         )
 
+    # The lead's answer to our "Happy to text in Español or 中文 too!" (messaging/language_offer.py)
+    language_pick = None                 # their text only picked a language: it answers nothing else
+    try:
+        from messaging.language_offer import just_a_pick, read_answer
+        if read_answer(conversation, trigger_message) in ("es", "zh") and just_a_pick(trigger_message.body):
+            language_pick = conversation.language
+    except Exception as exc:
+        logger.warning("Language answer not read for conversation %s: %s", conversation.id, exc)
+    # "no english": their lead file's language if it has one, else we ask which language (never a guess)
+    no_english_code = ""
+    try:
+        if not language_pick:
+            from messaging.language_offer import no_english
+            no_english_code = no_english(conversation, trigger_message)
+    except Exception as exc:
+        logger.warning("No-English check failed for conversation %s: %s", conversation.id, exc)
+    if no_english_code == "ask":
+        return _ask_language(job, config, conversation, trigger_message)
+
     # Step 2: Update the stage from what we already know (lead-form answers are read live, never stored)
     try:
         _check_and_update_stage(conversation, config)
@@ -2778,12 +2856,23 @@ def _process_ai_job(job: AIJob) -> AIReply | None:
     read_memo: dict[str, Any] = {}
     pre_plan = turn = None
     try:
-        pre_plan = _plan_before_reply(client, conversation, trigger_message, read_memo)
-        turn = _turn_spec(pre_plan)
+        if not language_pick:            # ("1" for Spanish isn't a yes to the call time asked before the offer)
+            pre_plan = _plan_before_reply(client, conversation, trigger_message, read_memo)
+            turn = _turn_spec(pre_plan)
     except Exception as exc:
         logger.exception("Call planning before the reply failed for conversation %s: %s", conversation.id, exc)
         pre_plan = turn = None
     system_prompt, reply_format = build_reply_prompt(config, conversation)
+    try:                                 # is their English hard? / they just picked a language (language_offer.py)
+        from messaging.language_offer import LABELS, PICKED_TURN, with_english_check
+        system_prompt, reply_format = with_english_check(conversation, trigger_message, system_prompt, reply_format)
+        if language_pick:
+            system_prompt += THIS_TURN_PREFIX + PICKED_TURN.format(name=LABELS[language_pick]) + "\n"
+        elif no_english_code:
+            from messaging.language_offer import NO_ENGLISH_TURN
+            system_prompt += THIS_TURN_PREFIX + NO_ENGLISH_TURN.format(name=LABELS[no_english_code]) + "\n"
+    except Exception as exc:
+        logger.warning("Language rules not added for conversation %s: %s", conversation.id, exc)
     if turn:
         system_prompt += THIS_TURN_PREFIX + turn["instruction"] + "\n"
     chat_messages = build_conversation_messages(conversation)
@@ -2932,7 +3021,7 @@ def _process_ai_job(job: AIJob) -> AIReply | None:
         reply_body = (parsed_data.get("reply") or "").strip()
 
         # Did they just say YES to our call offer? (e.g. the campaign text "Can an agent call for 5 min…? Reply YES")
-        accepted_call = _accepted_call_offer(conversation, trigger_message)
+        accepted_call = not language_pick and _accepted_call_offer(conversation, trigger_message)
 
         # Step 5b: Make sure the reply takes the right next step. Code decides WHAT comes next
         # (next question / call offer / not a fit); Gemma always writes the words.
@@ -2981,7 +3070,7 @@ def _process_ai_job(job: AIJob) -> AIReply | None:
         # ("11" -> "Just to confirm, is 11 AM tomorrow (Sat, Nov 21) good for you?") and don't hand off until it's
         # clear. The booking itself happens after the handoff has assigned an agent.
         call_plan = pre_plan
-        if call_plan is None:
+        if call_plan is None and not language_pick:
             try:
                 call_plan = _plan_call(client, conversation, trigger_message, parsed_data, read_memo=read_memo)
                 if call_plan is None and accepted_call and not _TIME_CUE_RE.search(trigger_message.body or ""):
@@ -3202,6 +3291,17 @@ def _process_ai_job(job: AIJob) -> AIReply | None:
                 latency_ms=latency_ms,
             )
 
+        # The language they chose (a fixed English sentence is translated), and the offer of Spanish / Chinese to a
+        # lead who struggles with English (messaging/language_offer.py)
+        language_offer = ""
+        try:
+            from messaging.language_offer import after_reply, in_their_language
+            reply_body = in_their_language(client, conversation, reply_body, trigger_message)
+            language_offer = after_reply(conversation, trigger_message, parsed_data, reply_body)
+            parsed_data["final_reply"] = reply_body
+        except Exception as exc:
+            logger.warning("Language step failed for conversation %s: %s", conversation.id, exc)
+
         # Step 6: Check if model determined needs_human
         if parsed_data.get("needs_human"):
             handoff_reason = parsed_data.get("handoff_reason") or "Customer inquiry requires human assistance."
@@ -3221,11 +3321,13 @@ def _process_ai_job(job: AIJob) -> AIReply | None:
                             sender_type=Message.SenderType.AI,
                         )
                         logger.info("Sent handoff closing message (msg %d) for conv %d: %s", resulting_msg.id, conversation.id, closing_text)
+                        _send_language_offer(conversation, language_offer)
                     except Exception as exc:
                         logger.exception("Failed to send handoff closing message: %s", exc)
                 else:
                     logger.warning("Auto handoff closing message blocked by compliance for conv %d: %s", conversation.id, block_reason)
             elif effective_mode == AIAssistantConfig.Mode.SUGGEST:
+                closing_text = _draft_with_offer(conversation, closing_text, language_offer)
                 conversation.ai_draft_reply = closing_text
                 conversation.save(update_fields=["ai_draft_reply"])
                 try:
@@ -3275,6 +3377,7 @@ def _process_ai_job(job: AIJob) -> AIReply | None:
         effective_mode = conversation.get_effective_ai_mode(config)
 
         if effective_mode == AIAssistantConfig.Mode.SUGGEST:
+            reply_body = _draft_with_offer(conversation, reply_body, language_offer)
             conversation.ai_draft_reply = reply_body
             conversation.save(update_fields=["ai_draft_reply"])
             final_status = AIReply.Status.DRAFT
@@ -3309,6 +3412,7 @@ def _process_ai_job(job: AIJob) -> AIReply | None:
                     )
                     final_status = AIReply.Status.SENT
                     logger.info("Sent auto AI reply (msg %d) in conv %d", resulting_msg.id, conversation.id)
+                    _send_language_offer(conversation, language_offer)
                 except Exception as exc:
                     final_status = AIReply.Status.FAILED
                     last_error = str(exc)

@@ -144,6 +144,12 @@ class Conversation(models.Model):
     # another time: if no call is booked within 30 minutes, Slack is told (scheduling/call_asks.py). Cleared then.
     call_ask_at = models.DateTimeField(null=True, blank=True, db_index=True)
     call_ask_note = models.CharField(max_length=500, blank=True, default="", db_default="")
+    # The language offer for leads who struggle in English (messaging/language_offer.py): what they chose ("es" / "zh",
+    # "en" = stay in English, "" = not settled), when we offered it (once per chat) and how many of their texts read
+    # as hard English
+    language = models.CharField(max_length=10, blank=True, default="", db_default="")
+    language_offered_at = models.DateTimeField(null=True, blank=True)
+    english_hard_texts = models.PositiveSmallIntegerField(default=0, db_default=0)
     last_campaign = models.ForeignKey(
         "campaigns.Campaign",
         on_delete=models.SET_NULL,
