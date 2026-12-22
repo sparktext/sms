@@ -680,7 +680,7 @@
  },
  {
   "name": "spanish",
-  "about": "Replies in the lead's language",
+  "about": "Replies in the lead's language (usted), price question too (no fixed English sentence)",
   "start": "2026-12-15 11:00",
   "can_call_now": true,
   "contact": {
@@ -708,7 +708,20 @@
       "hora"
      ],
      "not": [
-      "\\b(the|your|we|would)\\b"
+      "\\b(the|your|we|would)\\b",
+      "\\b(contigo|te\\s+(llam|gust|pued|interes|ayud)|t[uú]\\s|tienes|quieres|puedes|necesitas)\\b"
+     ]
+    }
+   },
+   {
+    "lead": "¿cuánto cuesta?",
+    "expect": {
+     "any": [
+      "\\b(agente|llamada|llamar|hora|precio|usted|le)\\b"
+     ],
+     "not": [
+      "\\b(the|your|we|would|agent|call)\\b",
+      "\\b(contigo|te\\s+(llam|gust|pued|interes|ayud)|t[uú]\\s|tienes|quieres|puedes|necesitas)\\b"
      ]
     }
    }
@@ -917,6 +930,395 @@
       "\\bdone\\b"
      ],
      "status": "needs_human"
+    }
+   }
+  ]
+ },
+ {
+  "name": "broken_english",
+  "about": "Broken English twice: Spanish/Chinese offered once; Español: Spanish from then on",
+  "start": "2026-12-15 11:00",
+  "can_call_now": false,
+  "contact": {
+   "first_name": "Isaias",
+   "custom_fields": {
+    "state": "CA"
+   }
+  },
+  "history": [
+   {
+    "from": "campaign",
+    "at": "2026-12-15 10:30",
+    "text": "Hi Isaias, Pacific Haven Insurance. Your auto insurance quote request came in. Reply STOP to opt out."
+   }
+  ],
+  "turns": [
+   {
+    "lead": "I am. Need. It. Id. Card. Or. Driver lic. Me. Id card. Own. Sorry. Tell me",
+    "expect": {
+     "offer": false
+    }
+   },
+   {
+    "lead": "Yes car have. Nissan. Me want quote.",
+    "expect": {
+     "offer": true,
+     "language": ""
+    }
+   },
+   {
+    "lead": "Español",
+    "expect": {
+     "any": [
+      "\\b(usted|su|tiene|carro|seguro|agente|gracias|claro|perfecto|español|qué|cuál)\\b"
+     ],
+     "not": [
+      "\\b(the|your|would|what)\\b",
+      "\\b(contigo|te\\s+(llam|gust|pued|interes|ayud)|t[uú]\\s|tienes|quieres|puedes|necesitas)\\b"
+     ],
+     "language": "es"
+    }
+   },
+   {
+    "lead": "Nissan Kicks. 2022. Me.",
+    "expect": {
+     "any": [
+      "\\b(usted|su|tiene|carro|seguro|agente|gracias|claro|perfecto|español|qué|cuál)\\b"
+     ],
+     "not": [
+      "\\b(the|your|would|what)\\b",
+      "\\b(contigo|te\\s+(llam|gust|pued|interes|ayud)|t[uú]\\s|tienes|quieres|puedes|necesitas)\\b"
+     ],
+     "language": "es"
+    }
+   }
+  ]
+ },
+ {
+  "name": "broken_then_chinese",
+  "about": "Broken English twice, then 中文: Chinese from then on",
+  "start": "2026-12-15 11:00",
+  "can_call_now": false,
+  "contact": {
+   "first_name": "Wei",
+   "custom_fields": {
+    "state": "CA"
+   }
+  },
+  "history": [
+   {
+    "from": "campaign",
+    "at": "2026-12-15 10:30",
+    "text": "Hi Wei, Pacific Haven Insurance. Your auto insurance quote request came in. Reply STOP to opt out."
+   }
+  ],
+  "turns": [
+   {
+    "lead": "Hello. Me need. Car insurance. Price.",
+    "expect": {}
+   },
+   {
+    "lead": "Car Toyota. Have. Want know. Sorry.",
+    "expect": {
+     "offer": true
+    }
+   },
+   {
+    "lead": "中文",
+    "expect": {
+     "has": [
+      "[一-鿿]"
+     ],
+     "not": [
+      "\\b(the|your|would)\\b",
+      "你"
+     ],
+     "language": "zh"
+    }
+   }
+  ]
+ },
+ {
+  "name": "says_english_bad",
+  "about": "Says their English isn't good: offered at once, the lead file's Spanish first",
+  "start": "2026-12-15 11:00",
+  "can_call_now": false,
+  "contact": {
+   "first_name": "Maria",
+   "custom_fields": {
+    "state": "CA",
+    "spanish_speaking": "Yes"
+   }
+  },
+  "history": [
+   {
+    "from": "campaign",
+    "at": "2026-12-15 10:30",
+    "text": "Hi Maria, Pacific Haven Insurance. Your auto insurance quote request came in. Reply STOP to opt out."
+   }
+  ],
+  "turns": [
+   {
+    "lead": "sorry my english no good. i need insurance for car",
+    "expect": {
+     "offer": true,
+     "has": [
+      "Español or 中文"
+     ]
+    }
+   },
+   {
+    "lead": "1",
+    "expect": {
+     "any": [
+      "\\b(usted|su|tiene|carro|seguro|agente|gracias|claro|perfecto|español|qué|cuál)\\b"
+     ],
+     "not": [
+      "\\b(the|your|would|what)\\b",
+      "\\b(contigo|te\\s+(llam|gust|pued|interes|ayud)|t[uú]\\s|tienes|quieres|puedes|necesitas)\\b"
+     ],
+     "language": "es"
+    }
+   }
+  ]
+ },
+ {
+  "name": "sloppy_but_fluent",
+  "about": "Typos, slang and short texts: never offered",
+  "start": "2026-12-15 11:00",
+  "can_call_now": false,
+  "contact": {
+   "first_name": "Jake",
+   "custom_fields": {
+    "state": "CA",
+    "spanish_speaking": "Yes"
+   }
+  },
+  "history": [
+   {
+    "from": "campaign",
+    "at": "2026-12-15 10:30",
+    "text": "Hi Jake, Pacific Haven Insurance. Your auto insurance quote request came in. Reply STOP to opt out."
+   }
+  ],
+  "turns": [
+   {
+    "lead": "i need insurnce for my car asap",
+    "expect": {
+     "offer": false
+    }
+   },
+   {
+    "lead": "wat time u call",
+    "expect": {
+     "offer": false
+    }
+   },
+   {
+    "lead": "I already have Geico im just looking for a better price",
+    "expect": {
+     "offer": false
+    }
+   },
+   {
+    "lead": "ok",
+    "expect": {
+     "offer": false
+    }
+   }
+  ]
+ },
+ {
+  "name": "stays_english",
+  "about": "Offered, says no: stays in English and never offered again",
+  "start": "2026-12-15 11:00",
+  "can_call_now": false,
+  "contact": {
+   "first_name": "Tran",
+   "custom_fields": {
+    "state": "CA"
+   }
+  },
+  "history": [
+   {
+    "from": "campaign",
+    "at": "2026-12-15 10:30",
+    "text": "Hi Tran, Pacific Haven Insurance. Your auto insurance quote request came in. Reply STOP to opt out."
+   }
+  ],
+  "turns": [
+   {
+    "lead": "Me. Need. Insurance. Car. Have two.",
+    "expect": {}
+   },
+   {
+    "lead": "Price. How much. Me. Want.",
+    "expect": {
+     "offer": true
+    }
+   },
+   {
+    "lead": "No thanks, English is ok",
+    "expect": {
+     "language": "en",
+     "not": [
+      "\\b(usted|seguro|carro)\\b"
+     ]
+    }
+   },
+   {
+    "lead": "Car. Honda. Old.",
+    "expect": {
+     "offer": false,
+     "language": "en"
+    }
+   }
+  ]
+ },
+ {
+  "name": "no_english_at_all",
+  "about": "Offered; says \"no english\" (nothing in the lead file): we ask which language, no guessing; then picks Spanish",
+  "start": "2026-12-15 11:00",
+  "can_call_now": false,
+  "contact": {
+   "first_name": "Rosa",
+   "custom_fields": {
+    "state": "CA"
+   }
+  },
+  "history": [
+   {
+    "from": "campaign",
+    "at": "2026-12-15 10:30",
+    "text": "Hi Rosa, Pacific Haven Insurance. Your auto insurance quote request came in. Reply STOP to opt out."
+   }
+  ],
+  "turns": [
+   {
+    "lead": "Me. Need. Insurance. Car. Have two.",
+    "expect": {}
+   },
+   {
+    "lead": "Price. How much. Me. Want.",
+    "expect": {
+     "offer": true
+    }
+   },
+   {
+    "lead": "no english",
+    "expect": {
+     "language": "",
+     "offer": true,
+     "not": [
+      "\\b(hola|usted|español es|seguro)\\b"
+     ]
+    }
+   },
+   {
+    "lead": "spanish",
+    "expect": {
+     "language": "es",
+     "any": [
+      "\\b(usted|su|seguro|agente|claro|perfecto|español)\\b"
+     ],
+     "not": [
+      "\\b(the|your|would|what)\\b",
+      "\\b(contigo|te\\s+(llam|gust|pued|interes|ayud)|t[uú]\\s|tienes|quieres|puedes|necesitas)\\b"
+     ]
+    }
+   }
+  ]
+ },
+ {
+  "name": "no_english_lead_file",
+  "about": "Says \"no english\" and the lead file says Spanish: Spanish from then on (usted), no offer",
+  "start": "2026-12-15 11:00",
+  "can_call_now": false,
+  "contact": {
+   "first_name": "Carmen",
+   "custom_fields": {
+    "state": "CA",
+    "spanish_speaking": "Yes"
+   }
+  },
+  "history": [
+   {
+    "from": "campaign",
+    "at": "2026-12-15 10:30",
+    "text": "Hi Carmen, Pacific Haven Insurance. Your auto insurance quote request came in. Reply STOP to opt out."
+   }
+  ],
+  "turns": [
+   {
+    "lead": "Hi. No english.",
+    "expect": {
+     "language": "es",
+     "offer": false,
+     "any": [
+      "\\b(usted|su|tiene|carro|seguro|agente|gracias|claro|perfecto|español|qué|cuál|hola|llamada)\\b"
+     ],
+     "not": [
+      "\\b(the|your|would|what)\\b",
+      "\\b(contigo|te\\s+(llam|gust|pued|interes|ayud)|t[uú]\\s|tienes|quieres|puedes|necesitas)\\b"
+     ]
+    }
+   },
+   {
+    "lead": "Car Toyota 2019",
+    "expect": {
+     "language": "es",
+     "offer": false,
+     "any": [
+      "\\b(usted|su|tiene|carro|seguro|agente|gracias|claro|perfecto|español|qué|cuál|hola|llamada)\\b"
+     ],
+     "not": [
+      "\\b(the|your|would|what)\\b",
+      "\\b(contigo|te\\s+(llam|gust|pued|interes|ayud)|t[uú]\\s|tienes|quieres|puedes|necesitas)\\b"
+     ]
+    }
+   }
+  ]
+ },
+ {
+  "name": "no_english_first_text",
+  "about": "First text \"no english\", no lead file language: we ask (no guess from the name); 中文 -> Chinese",
+  "start": "2026-12-15 11:00",
+  "can_call_now": false,
+  "contact": {
+   "first_name": "Jose",
+   "custom_fields": {
+    "state": "CA"
+   }
+  },
+  "history": [
+   {
+    "from": "campaign",
+    "at": "2026-12-15 10:30",
+    "text": "Hi Jose, Pacific Haven Insurance. Your auto insurance quote request came in. Reply STOP to opt out."
+   }
+  ],
+  "turns": [
+   {
+    "lead": "no english",
+    "expect": {
+     "language": "",
+     "offer": true,
+     "has": [
+      "Español or 中文"
+     ]
+    }
+   },
+   {
+    "lead": "中文",
+    "expect": {
+     "language": "zh",
+     "any": [
+      "[\\u4e00-\\u9fff]"
+     ],
+     "not": [
+      "\\b(the|your|would|what)\\b",
+      "你"
+     ]
     }
    }
   ]

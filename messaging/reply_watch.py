@@ -130,8 +130,10 @@ def just_thanks(conversation, message) -> bool:
     elif words not in (["got", "it"], ["will", "do"]) and not (
             set(words) <= _ACK | _ACK_FILLER and set(words) & _ACK):
         return False
+    from .language_offer import without_offer
     from .models import Message
-    ours = (conversation.messages.filter(direction=Message.Direction.OUTBOUND, created_at__lt=message.created_at)
+    ours = (without_offer(conversation.messages.filter(direction=Message.Direction.OUTBOUND,
+                                                       created_at__lt=message.created_at))
             .exclude(sender_type=Message.SenderType.SYSTEM).order_by("-created_at").values_list("body", flat=True)
             .first())
     return "?" not in (ours or "")
