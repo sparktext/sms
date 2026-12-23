@@ -6,7 +6,7 @@ from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.core.exceptions import PermissionDenied, ValidationError
-from django.db.models import Count, OuterRef, Q, Subquery, Sum
+from django.db.models import Count, F, OuterRef, Q, Subquery, Sum
 from django.http import Http404, HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
@@ -1920,6 +1920,28 @@ def phone_number_action(request, phone_id):
     return redirect("messaging:phone_numbers_settings")
 
 
+def _needs_agent_reason(contact) -> str:
+    """The yellow "Needs Agent Attention" bar's text for this lead's chat after a stage change ("" if none waits)."""
+    return (Conversation.objects.filter(contact=contact, status=Conversation.Status.NEEDS_HUMAN)
+            .order_by(F("last_message_at").desc(nulls_last=True)).values_list("handoff_reason", flat=True).first()
+            or "")
+
+
+@login_required
+def conversation_call_banner(request, conversation_id):
+    """The chat's "Call booked" banner (in the viewer's time zone) and its yellow bar text, for a live update."""
+    org = request.user.organization
+    if not org:
+        raise PermissionDenied("User is not associated with an organization.")
+    conversation = get_object_or_404(Conversation, id=conversation_id, organization=org)
+    from scheduling.calls import upcoming_call_banner
+    return JsonResponse({
+        "call": upcoming_call_banner(conversation, request.user),
+        "status": conversation.status,
+        "handoff_reason": conversation.handoff_reason or "",
+    })
+
+
 @login_required
 @require_POST
 def update_contact_stage(request, contact_id):
@@ -1941,13 +1963,14 @@ def update_contact_stage(request, contact_id):
         # "waiting for a person" reminders stop.
         keep_stage(contact, request.user)
         return JsonResponse({"status": "success", "stage": old_stage or "New Lead", "contact_id": contact.id,
-                             "kept": True})
+                             "kept": True, "handoff_reason": _needs_agent_reason(contact)})
     set_stage(contact, new_stage, by=request.user)
     post_stage_note(contact, old_stage, new_stage, request.user)       # the chat shows who changed it
 
     return JsonResponse({
         "status": "success",
         "stage": new_stage,
+        "handoff_reason": _needs_agent_reason(contact),                 # the yellow bar shows it straight away
         "contact_id": contact.id,
     })
 

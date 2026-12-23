@@ -157,7 +157,7 @@
           <div class="truncate">
             <strong class="font-bold">Call booked:</strong>
             <span data-upcoming-call-text class="ml-1" title="{{ upcoming_call.lead_time|default:'' }}">{{ upcoming_call.text|default:'' }}</span>
-            {% if upcoming_call.by_ai %}<span class="ml-1 text-violet-700">✨ by Gemma</span>{% endif %}
+            {% if upcoming_call.by_ai %}<span data-upcoming-call-ai class="ml-1 text-violet-700">✨ by Gemma</span>{% endif %}
           </div>
         </div>
         <div class="flex items-center gap-1.5 shrink-0">

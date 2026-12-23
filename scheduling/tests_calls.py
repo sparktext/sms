@@ -265,9 +265,42 @@ class GemmaBooksCallTests(Base):
         self.assertEqual(self.gemma_calls().count("reply"), 1)
         self.assertTrue(CalendarEvent.objects.get(conversation=conv).urgent)     # an agent is free: ringing now
 
-    def test_unclear_11_is_checked_with_the_lead_before_booking(self):
+    def at_clock(self, hour, minute=0):
+        """Fix "now" at this time in California today (still ticking, so texts keep their order)."""
+        target = datetime.combine(timezone.now().astimezone(LA).date(), time_cls(hour, minute), tzinfo=LA)
+        offset = target - timezone.now()
+        real_now = timezone.now
+        patcher = patch("django.utils.timezone.now", side_effect=lambda: real_now() + offset)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_a_time_with_no_day_that_is_still_ahead_today_is_booked_straight_away(self):
+        # Live: "1:20pm" got "Just to confirm, is 1:20 PM today (Tue, Dec 22) good for you?": a time alone means today
+        self.at_clock(9)
         conv = self.conv("CA")
-        # "11" with no day and no am/pm
+        self.run_ai(conv, "11 works for me", "Perfect, an agent will call you at 11:00!",
+                    read={"time": "11:00", "their_words": "11", "day_said": False, "am_pm_said": False},
+                    reason="Wants a call - best time: 11:00")
+        event = CalendarEvent.objects.get(conversation=conv)
+        local = event.start_at.astimezone(LA)
+        self.assertEqual((local.date(), local.hour), (timezone.now().astimezone(LA).date(), 11))   # 11 AM, today
+        self.assertEqual(conv.status, Conversation.Status.NEEDS_HUMAN)
+        reply = self.last_ai_text(conv)
+        self.assertNotIn("Just to confirm", reply)
+        self.assertIn("11 AM", reply)                                   # the reply says AM/PM, so they can correct it
+        # "1:20pm" and "12.25" (no day, AM/PM worked out: 12:25 PM is the one we can call)
+        for text, words, at in (("1:20pm", "1:20pm", (13, 20)), ("book a call for 12.25", "12:25", (12, 25))):
+            conv = self.conv("CA")
+            self.run_ai(conv, text, "Great!", read={"time": f"{at[0] % 12 or 12:02d}:{at[1]:02d}", "their_words": words,
+                                                    "day_said": False, "am_pm_said": "pm" in text})
+            local = CalendarEvent.objects.get(conversation=conv).start_at.astimezone(LA)
+            self.assertEqual((local.date(), local.hour, local.minute),
+                             (timezone.now().astimezone(LA).date(), *at), text)
+
+    def test_a_time_with_no_day_that_has_passed_today_is_checked_first(self):
+        # "11" said at 2 PM: 11 AM has passed and 11 PM is too late to call, so it's 11 AM tomorrow: asked first
+        self.at_clock(14)
+        conv = self.conv("CA")
         self.run_ai(conv, "11 works for me", "Perfect, an agent will call you at 11:00!",
                     read={"time": "11:00", "their_words": "11", "day_said": False, "am_pm_said": False},
                     reason="Wants a call - best time: 11:00")
@@ -275,7 +308,7 @@ class GemmaBooksCallTests(Base):
         self.assertEqual(conv.status, Conversation.Status.OPEN)          # not handed off until it's clear
         question = self.last_ai_text(conv)
         self.assertTrue(question.startswith("Just to confirm, is "), question)
-        self.assertRegex(question, r"\b11 (AM|PM) (today|tomorrow) \(\w{3}, \w{3} \d{1,2}\)")
+        self.assertRegex(question, r"\b11 AM tomorrow \(\w{3}, \w{3} \d{1,2}\)")
         proposal = conv.ai_replies.order_by("-created_at").first().parsed_output["call_proposal"]
 
         # "yes" -> the time we suggested is booked and the chat goes to an agent
@@ -285,11 +318,11 @@ class GemmaBooksCallTests(Base):
         self.assertEqual(event.start_at.astimezone(LA).hour, 11)
         self.assertEqual(conv.status, Conversation.Status.NEEDS_HUMAN)
         self.assertIn("booked for", conv.handoff_reason)
-        confirmed = self.last_ai_text(conv)
-        self.assertIn("11 AM", confirmed)                              # the reply says the day and time
+        self.assertIn("11 AM", self.last_ai_text(conv))                # the reply says the day and time
 
     def test_what_the_lead_said_decides_not_the_models_guesses(self):
-        # "at 3pm": no day named (the model claims it was, and guesses today) -> check first
+        # "at 3pm" at 4 PM: no day named (the model claims today) and 3 PM has passed -> 3 PM tomorrow, asked first
+        self.at_clock(16)
         conv = self.conv("CA")
         self.run_ai(conv, "at 3pm", "Perfect, talk at 3!", read={"date": timezone.now().astimezone(LA).date().isoformat(),
                                                                 "time": "15:00", "their_words": "at 3pm"})
@@ -302,11 +335,21 @@ class GemmaBooksCallTests(Base):
         event = CalendarEvent.objects.get(conversation=conv)
         self.assertEqual(event.start_at, datetime.combine(tomorrow, datetime.min.time().replace(hour=15), tzinfo=LA))
 
-        # "11": the model turned it into 23:00 -> back to 11, code picks the slot and asks
+        # "11" at 4 PM: the model turned it into 23:00 -> back to 11; 11 PM is too late, so 11 AM tomorrow: asked
         conv2 = self.conv("CA")
         self.run_ai(conv2, "11 works for me", "Perfect!", read={"time": "23:00", "their_words": "11"})
         self.assertFalse(CalendarEvent.objects.filter(conversation=conv2).exists())
         self.assertRegex(self.last_ai_text(conv2), r"\b11 AM\b")
+
+    def test_a_time_with_no_day_after_our_hours_gets_the_nearest_time_suggested(self):
+        # Calls 9 AM-6 PM: "8pm" at 10 AM isn't booked; we suggest the last slot today (5:30 PM) and wait for a yes
+        self.org.call_start, self.org.call_end = time_cls(9, 0), time_cls(18, 0)
+        self.org.save(update_fields=["call_start", "call_end"])
+        self.at_clock(10)
+        conv = self.conv("CA")
+        self.run_ai(conv, "8pm", "Sure!", read={"time": "20:00", "their_words": "8pm", "day_said": False})
+        self.assertFalse(CalendarEvent.objects.filter(conversation=conv).exists())
+        self.assertIn("5:30 PM today", self.last_ai_text(conv))
 
     def test_answering_our_suggestion_with_a_new_time_keeps_the_day(self):
         conv = self.conv("CA")
@@ -353,6 +396,7 @@ class GemmaBooksCallTests(Base):
         self.assertIn("already passed", self.call_notes(conv)[-1])    # and the agent is told
 
     def test_no_to_our_suggestion_books_nothing(self):
+        self.at_clock(14)                                # "11" at 2 PM: 11 AM tomorrow, suggested first
         conv = self.conv("CA")
         self.run_ai(conv, "11 works", "Ok!", read={"time": "11:00", "their_words": "11"})
         self.run_ai(conv, "no, next week sometime", "No problem!", read={"their_words": "next week sometime"},

@@ -24,6 +24,7 @@ urlpatterns = [
     path("inbox/<int:conversation_id>/unread/", views.mark_conversation_unread, name="mark_unread"),
     path("inbox/<int:conversation_id>/send/", views.send_conversation_message, name="send_message"),
     path("inbox/<int:conversation_id>/messages/", views.poll_messages, name="poll_messages"),
+    path("inbox/<int:conversation_id>/call-banner/", views.conversation_call_banner, name="call_banner"),
     path("inbox/<int:conversation_id>/status/", views.update_conversation_status, name="update_status"),
     path("inbox/<int:conversation_id>/draft-action/", views.handle_ai_draft_action, name="ai_draft_action"),
     path("inbox/<int:conversation_id>/resume-ai/", views.resume_ai_conversation, name="resume_ai"),
