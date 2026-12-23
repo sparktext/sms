@@ -20,7 +20,8 @@ A chat in the JSON file:
    "calls": [{"start": "2026-12-15 16:15", "minutes": 15, "urgent": false, "status": "scheduled"}],
    "turns": [{"lead": "Great!", "wait": 1, "expect": {...}}]}
 "ai_output" (optional, on an "ai" text) is what Gemma returned for it, saved the way the pipeline saves it, e.g. a call
-time it asked the lead to confirm. "calls" are already on the calendar before the turns (e.g. one booked earlier).
+time it asked the lead to confirm. "calls" are already on the calendar before the turns (e.g. one booked earlier;
+"call_stage": "Voicemail" = already made, with that result).
 Times are in the org's time zone; "wait" is minutes after the previous text (default 1). "expect" checks:
   "has": [regex...]   every one must be in the reply      "any": [regex...]  at least one
   "not": [regex...]   none may be in the reply            "booked": true/false  a call is on the calendar
@@ -254,7 +255,8 @@ class Command(BaseCommand):
                         organization=org, conversation=conv, contact=contact, title=f"Call {contact.first_name}",
                         start_at=start, end_at=start + timedelta(minutes=call.get("minutes", 15)),
                         status=call.get("status", CalendarEvent.Status.SCHEDULED), urgent=call.get("urgent", False),
-                        source=CalendarEvent.Source.AI)
+                        source=CalendarEvent.Source.AI, call_stage=call.get("call_stage", ""),
+                        answered_at=start if call.get("call_stage") else None)
                     self.emit(f"  {'calendar':>8}: call at {call['start']}{' (urgent)' if call.get('urgent') else ''}")
 
                 for i, turn in enumerate(chat["turns"]):
@@ -291,7 +293,7 @@ class Command(BaseCommand):
             error = f"{type(exc).__name__}: {exc}"
         conv.refresh_from_db()
         reply = " / ".join(sent)
-        booked = CalendarEvent.objects.filter(conversation=conv).exists()
+        booked = CalendarEvent.objects.filter(conversation=conv, call_stage="").exists()   # (not a call already made)
         # The call this turn made or moved (the newest change), e.g. "3:15 PM" or "3:04 PM, ringing now"
         latest = (CalendarEvent.objects.filter(conversation=conv, updated_at__gte=clock_at)
                   .order_by("-updated_at").first() if clock_at else None)
@@ -303,7 +305,7 @@ class Command(BaseCommand):
 
         self.emit(f"  {'lead':>8}: {text}")
         self.emit(f"  {'reply':>8}: {reply or '(no reply' + (': ' + error if error else '') + ')'}")
-        checks = self.check_reply(turn.get("expect", {}), reply, booked, conv.status, config, conv.language)
+        checks = self.check_reply(turn.get("expect", {}), reply, booked, conv.status, config, conv.language, call)
         bits = [f"{'+' if ok else 'X'} {name}" for name, ok in checks]
         state = f"[{conv.status}{', call booked' if booked else ''}]"
         line = f"{'':>10}{state}  " + "  ".join(bits)
@@ -312,7 +314,7 @@ class Command(BaseCommand):
                 "checks": checks}
 
     @staticmethod
-    def check_reply(expect, reply, booked, status, config, language=""):
+    def check_reply(expect, reply, booked, status, config, language="", call=""):
         found = lambda pattern: re.search(pattern, reply, re.IGNORECASE) is not None  # noqa: E731
         checks = []
         if expect.get("silent"):
@@ -328,6 +330,8 @@ class Command(BaseCommand):
             checks.append(("booked" if expect["booked"] else "not booked", booked == expect["booked"]))
         if "status" in expect:
             checks.append((f"status {expect['status']}", status == expect["status"]))
+        if "call" in expect:                           # the call this turn booked or moved, e.g. "2:25 PM"
+            checks.append((f"call {expect['call']}", expect["call"] in call))
         # The Spanish / Chinese offer (messaging/language_offer.py): only where a chat expects it, never elsewhere
         offered = "Happy to text in " in reply
         checks.append(("language offer" if expect.get("offer") else "no language offer",

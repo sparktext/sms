@@ -5,6 +5,7 @@ Used by the "Schedule call" button, by Gemma (when a lead agrees to a call and s
 reminder sender. Every time is stored in UTC; "9 AM" from a lead always means 9 AM where the LEAD is.
 """
 import logging
+import re
 from datetime import date as date_cls
 from datetime import datetime, timedelta
 from datetime import time as time_cls
@@ -462,7 +463,9 @@ def resolve_call_time(when: dict, tz: str, now=None, org=None):
         hours = sorted({at.hour % 12, at.hour % 12 + 12} - {0})           # a bare "12" means noon
         days = [day] if day else [local_now.date(), local_now.date() + timedelta(days=1)]
         options = [at_day(d, time_cls(h, at.minute)) for d in days for h in hours]
-        ahead = [m for m in options if m > local_now + timedelta(minutes=5)]
+        # a time a few minutes away is still today ("3:10" at 3:07 is 3:10 today, not 3:10 PM or tomorrow); one that
+        # has passed is the next day
+        ahead = [m for m in options if m > local_now]
         callable_ = [m for m in ahead if can_call_at(m, tz, org)]
         moment = (callable_ or ahead or [None])[0]
         if moment is None:
@@ -473,7 +476,7 @@ def resolve_call_time(when: dict, tz: str, now=None, org=None):
         moment, how = at_day(day, at), "exact"
     elif at:
         moment, how = at_day(local_now.date(), at), "exact"
-        if moment <= local_now + timedelta(minutes=5):
+        if moment <= local_now:                          # passed: the next day ("3:10 am" at 3:07 is today)
             moment = moment + timedelta(days=1)
     elif day and part_time:
         moment, how = at_day(day, part_time), "their_day"
@@ -485,7 +488,7 @@ def resolve_call_time(when: dict, tz: str, now=None, org=None):
         moment, how = (first or at_day(day, DEFAULT_DAY_TIME)), "their_day"
     elif part_time:
         moment, how = at_day(local_now.date(), part_time), "their_day"
-        if moment <= local_now + timedelta(minutes=5):
+        if moment <= local_now:
             moment = moment + timedelta(days=1)
     else:
         return next_call_slot(now, tz, org), "asap"     # they want a call but didn't say when
@@ -502,9 +505,12 @@ def resolve_call_time(when: dict, tz: str, now=None, org=None):
 # ---------------------------------------------------------------------------
 
 def upcoming_call(conversation=None, contact=None):
-    """The next scheduled call for this chat (or lead) that hasn't finished yet."""
+    """The next scheduled call for this chat (or lead) that hasn't finished yet. Not one that was already made and
+    has its result (No Answer / Voicemail keep it "scheduled" for the retry count): live, Gemma told a lead "your
+    call is still set for 12:30" about the call that had just gone to voicemail, instead of booking the new time."""
     qs = CalendarEvent.objects.filter(
         kind=CalendarEvent.Kind.CALL, status=CalendarEvent.Status.SCHEDULED, end_at__gte=timezone.now(),
+        call_stage="",
     )
     if conversation is not None:
         qs = qs.filter(conversation=conversation)
@@ -551,6 +557,7 @@ def book_call(*, contact, user, start, conversation=None, source=CalendarEvent.S
         event.notes = (f"{event.notes}\n\n{notes}" if event.notes and not created else notes)[:5000]
     event.reset_for_new_time()
     event.save()
+    push_call_banner(event.conversation_id)
     return event, created
 
 
@@ -675,7 +682,20 @@ def post_chat_note(conversation, body: str):
         })
     except Exception as exc:
         logger.warning("Couldn't broadcast the call note for conversation %s: %s", conversation.id, exc)
+    push_call_banner(conversation.id)
     return msg
+
+
+def push_call_banner(conversation_id) -> None:
+    """Open chats re-read their "Call booked" banner and yellow bar (each viewer sees their own time zone), so a call
+    Gemma books, moves or that gets marked shows without a page refresh."""
+    if not conversation_id:
+        return
+    try:
+        from messaging.ws_broadcast import broadcast_chat_event
+        broadcast_chat_event(conversation_id, {"event": "call_banner"})
+    except Exception as exc:
+        logger.warning("Couldn't push the call banner for conversation %s: %s", conversation_id, exc)
 
 
 def caller_name(event) -> str:
@@ -700,9 +720,10 @@ def booking_summary(event, lead_tz: str) -> str:
 
 def refresh_handoff_reason(conversation, event, lead_tz: str) -> None:
     """A handed-off chat whose reason is about a call ("Wants a call - best time: tomorrow at 10am") shows the
-    booked time instead, so the banner and alerts never show an old time after the call moves."""
+    booked time instead, so the banner and alerts never show an old time after the call moves. A stage line
+    ("🏷️ Talked (Aaron)") is old news once a new call is booked, so it shows the booked call too."""
     reason = (conversation.handoff_reason or "").strip()
-    if not reason or "call" not in reason.lower():
+    if not reason or ("call" not in reason.lower() and not reason.startswith("🏷️")):
         return
     local = event.start_at.astimezone(ZoneInfo(lead_tz))
     abbr = fmt_zone_abbr(local)
@@ -1204,3 +1225,89 @@ def _escalate(event, now) -> bool:
                  event_url(event), "Open the chat")
     refresh_urgent(event.organization)
     return True
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# A person set the lead's stage after a call was booked: they made the call (the stage is its result)
+
+STAGE_BEFORE_CALL = timedelta(minutes=30)              # a stage set this soon before the call's time counts too
+
+
+def calls_done_by_stage(contact, stage: str, by, now=None) -> int:
+    """A person changed the lead's stage (or kept it) after a call with them was booked, from 30 minutes before its
+    time on: they called and this is how it went. The call counts as made, with that stage as its result, so no
+    "did you call?" to the agent and no "nobody marked the call" to owners/admins (seen live: an agent called from
+    her own phone, set Voicemail, and both alerts still went out). A call later than that (a follow-up for
+    tomorrow) keeps its reminders. Returns how many calls."""
+    from contacts.stages import CALL_NOT_REACHED
+    now = now or timezone.now()
+    due = (CalendarEvent.objects.filter(contact=contact, kind=CalendarEvent.Kind.CALL,
+                                        status=CalendarEvent.Status.SCHEDULED, answered_at__isnull=True,
+                                        created_at__lt=now, start_at__lte=now + STAGE_BEFORE_CALL,
+                                        start_at__gte=now - timedelta(days=1))
+           .select_related("conversation", "organization", "contact"))
+    who = (getattr(by, "first_name", "") or getattr(by, "email", "")) if by is not None else ""
+    done = 0
+    for event in due:
+        line = f"Called: {stage} (stage set by {who or 'a person'})"
+        fields = {"answered_at": now, "call_stage": (stage or "")[:40], "stage_asked_at": now,
+                  "reminder_sent_at": event.reminder_sent_at or now,          # (no heads-up / "time to call" now)
+                  "start_alert_sent_at": event.start_alert_sent_at or now,
+                  "notes": f"{event.notes}\n{line}" if event.notes else line, "updated_at": now}
+        if stage not in CALL_NOT_REACHED:
+            fields["status"] = CalendarEvent.Status.COMPLETED
+        if not CalendarEvent.objects.filter(pk=event.pk, answered_at__isnull=True).update(**fields):
+            continue                                   # marked meanwhile
+        done += 1
+        if event.conversation_id:
+            due_at = fmt_time(event.start_at.astimezone(ZoneInfo(lead_timezone(event.contact, event.organization))))
+            post_chat_note(event.conversation, f"📞 The {due_at} call (lead's time) counts as made: {who or 'someone'} "
+                                               f"set the stage to {stage}.")
+    if done:
+        try:
+            refresh_urgent(contact.organization)
+        except Exception:
+            pass
+    return done
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# The lead texted back: an automatic retry call ("Try 2 of 3") isn't needed anymore
+
+_RETRY_RE = re.compile(r"^Try \d+ of \d+:")
+
+
+def cancel_retries_on_reply(conversation, message, now=None) -> int:
+    """The lead texted after an automatic retry call was booked (one booked because the last call didn't reach
+    them): they're reachable, so it's cancelled, with a line in the chat. Its "did you call?" and "nobody marked
+    the call" alerts go with it (seen live: the agent and the lead were texting, and the retry still asked "did you
+    call?"). A call a person or Gemma booked stays. Returns how many."""
+    now = now or timezone.now()
+    when = getattr(message, "created_at", None) or now
+    retries = [e for e in CalendarEvent.objects.filter(
+        contact=conversation.contact, kind=CalendarEvent.Kind.CALL, status=CalendarEvent.Status.SCHEDULED,
+        answered_at__isnull=True, urgent=False, created_at__lt=when, start_at__gte=now - timedelta(hours=1))
+        .select_related("organization", "contact") if _RETRY_RE.match(e.notes or "")]    # (never a ringing call)
+    cancelled = 0
+    for event in retries:
+        if not CalendarEvent.objects.filter(pk=event.pk, status=CalendarEvent.Status.SCHEDULED,
+                                            answered_at__isnull=True).update(
+                status=CalendarEvent.Status.CANCELLED, updated_at=now):
+            continue
+        cancelled += 1
+        lead_tz = lead_timezone(event.contact, event.organization)
+        name = (conversation.contact.first_name or "").strip() or "The lead"
+        post_chat_note(conversation, f"🔁 {name} texted back, so the automatic call try at "
+                                     f"{booking_summary(event, lead_tz)} is cancelled. Book a call if you still "
+                                     "need one.")
+    if cancelled:
+        # The "Needs Agent" bar said "... · next try Wed 9:00 AM": that try is gone
+        reason = conversation.handoff_reason or ""
+        if " · next try " in reason:
+            conversation.handoff_reason = reason.split(" · next try ")[0]
+            type(conversation).objects.filter(pk=conversation.pk).update(handoff_reason=conversation.handoff_reason)
+        try:
+            refresh_urgent(conversation.organization)
+        except Exception:
+            pass
+    return cancelled

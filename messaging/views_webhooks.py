@@ -349,6 +349,16 @@ def _handle_inbound_sms(
     # Blocked" banner / composer must update live instead of only after a page refresh.
     _broadcast_send_permission(contact)
 
+    # They texted back: an automatic retry call ("Try 2 of 3") isn't needed anymore (scheduling/calls.py).
+    # Before "call me now" below: it would take that retry over and ring for it, and then be cancelled with it
+    # (seen in a walkthrough: "im free now" rang Amanda, then "the automatic call try at 12:40 PM is cancelled")
+    try:
+        if not reaction and classify_keyword(body) not in ("HELP",):
+            from scheduling.calls import cancel_retries_on_reply
+            cancel_retries_on_reply(conversation, message)
+    except Exception as exc:
+        logger.exception("Couldn't cancel the retry call for message %s: %s", message_sid, exc)
+
     # "Call me now": ring the agents straight away, before the AI reply (which takes a few seconds more)
     try:
         if (classify_keyword(body) not in ("STOP", "START", "HELP") and not reaction

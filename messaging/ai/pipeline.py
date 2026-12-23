@@ -961,11 +961,29 @@ def _call_time_wanted(conversation, trigger_message, parsed_data, pending=None) 
         return False
     if booked:
         return True                                   # a booked call may be moving
-    last = _last_outbound_text(conversation, trigger_message).lower()
-    # We asked about the call or when to have it ("Would any time on a weekday work for you?"): "i am free on 28"
-    # answers it (the time reader still decides whether they want a call)
-    return _is_call_offer(last) or "what time" in last or (
-        "?" in last and bool(re.search(r"\b(call|time|times|day|days|weekday|when)\b", last)))
+    return _last_ask_was_about_call(conversation, trigger_message)
+
+
+def _last_ask_was_about_call(conversation, trigger_message, look_back: int = 30) -> bool:
+    """Was the last thing we asked the lead about the call? Then a time ("2", "i am free on 28") answers it, however
+    many friendly texts came after ("Sure, take your time!"). If we've asked something else since ("How many
+    vehicles?"), "2" answers that instead. Live: "Want an agent to call you now, or is another time better?" /
+    "let me check" / "Just let me know when you're ready" / "what about 2" got "Are you asking about 2 vehicles?"."""
+    for text in _recent_outbound_texts(conversation, trigger_message, look_back):
+        text = (text or "").lower()
+        if _asks_about_call(text):
+            return True
+        if "?" in text or _LET_US_KNOW_RE.search(text):
+            return False                              # our latest question was about something else
+    return False
+
+
+_LET_US_KNOW_RE = re.compile(r"\blet (me|us) know\b")
+
+
+def _asks_about_call(text: str) -> bool:
+    return _is_call_offer(text) or "what time" in text or bool(re.search(r"\blet (me|us) know when\b", text)) or (
+        "?" in text and bool(re.search(r"\b(call|time|times|day|days|weekday|when)\b", text)))
 
 
 def _read_call_time(client, conversation, trigger_message, lead_tz: str, now) -> dict[str, Any]:
@@ -988,7 +1006,7 @@ def _read_call_time(client, conversation, trigger_message, lead_tz: str, now) ->
         f"{'Customer' if m.direction == Message.Direction.INBOUND else 'Us'}: {' '.join((m.body or '').split())[:300]}"
         for m in recent
     )
-    latest = " ".join(((trigger_message.body if trigger_message else "") or "").split())[:400]
+    latest = _with_colons(" ".join(((trigger_message.body if trigger_message else "") or "").split()))[:400]
     task = (
         f"It is {local_now:%A, %B} {local_now.day}, {local_now.year}, {fmt_time(local_now)} where the customer is.\n"
         "Dates:\n" + "\n".join(days) + "\n\n"
@@ -1044,10 +1062,17 @@ def _reader_time(raw) -> tuple[int | None, int | None]:
     return (hour, minute) if hour <= 23 and minute <= 59 else (None, None)
 
 
+# A time written with a dot: "12.25", "4.15 pm" (not a price: "$12.25", "12.25 dollars", "4.5%")
+_DOTTED_TIME_RE = re.compile(
+    r"(?<![\d$.,/])\b(2[0-3]|[01]?\d)\.([0-5]\d)(?![\d.%/])(?![a-z](?<![ap]))"
+    r"(?!\s*(?:dollars?|bucks|usd|a\s+month|/\s*mo|per\b|k\b))", re.I)
+
+
 def _with_colons(text: str) -> str:
-    """"after 415 pm" -> "after 4:15 pm", so it reads like any other time (live: "415 pm" wasn't seen as PM, the
-    4:15 PM Gemma read became 4:15 AM, and the call was booked for 12:45 PM while the reply said 4:15)."""
-    return _COMPACT_TIME_RE.sub(r"\1:\2 ", text or "")
+    """"after 415 pm" -> "after 4:15 pm", "for 12.25" -> "for 12:25", so it reads like any other time (live: "415
+    pm" wasn't seen as PM, the 4:15 PM Gemma read became 4:15 AM, and the call was booked for 12:45 PM while the
+    reply said 4:15; "book a call for 12.25" couldn't be pinned to a time at all)."""
+    return _DOTTED_TIME_RE.sub(r"\1:\2", _COMPACT_TIME_RE.sub(r"\1:\2 ", text or ""))
 
 
 def _settle_what_they_said(when: dict[str, Any], said: str, pending, lead_tz: str) -> None:
@@ -1203,7 +1228,7 @@ def _plan_call(client, conversation, trigger_message, parsed_data, read_memo=Non
             sooner = calls.next_call_slot(texted, lead_tz, org)
             if now + timedelta(minutes=2) <= sooner < moment:
                 moment = sooner
-    day_said = bool(when.get("day_said"))
+    day_said = they_said_day = bool(when.get("day_said"))
     if existing and not day_said and not pending and str(when.get("time") or "").strip():
         # "can we do 4pm instead?" = the same day as the booked call, if that time is still ahead and callable
         same_day = dict(when, date=existing.start_at.astimezone(ZoneInfo(lead_tz)).date().isoformat())
@@ -1234,9 +1259,20 @@ def _plan_call(client, conversation, trigger_message, parsed_data, read_memo=Non
         return {**plan, "action": "note", "kind": "vague",
                 "note": f"📅 The lead wants a call “{words or text[:120]}”, which couldn't be pinned to a day and "
                         "time. Please agree a time with them."}
+    # A time with no day ("1:20pm", "12.25", "at 3") means today: booked straight away when that time is still ahead
+    # today and we can call then (AM/PM was worked out above: the reading we can call, the sooner one if both).
+    # The reply names the day and AM/PM, so a lead who meant otherwise just says so (moving a call works as usual).
+    # Live: "1:20pm" got "Just to confirm, is 1:20 PM today (Tue, Dec 22) good for you?", one text too many.
+    # A time that has passed today (so it means tomorrow) or that no reading fits our hours still gets a question,
+    # (a time they wrote with a number: "after work" or "lunch" is our guess at a time, so that's still asked)
+    # Moving a booked call counts too ("make it 3.20" with a 3:10 call today): the booked call's day isn't a day
+    # they said (live, it asked "Just to confirm, is 3:20 AM today?")
+    time_only_today = (how == "exact" and not they_said_day and pending is None and bool(re.search(r"\d", text or ""))
+                       and local.date() == now.astimezone(ZoneInfo(lead_tz)).date())
     clear = (how == "asap" and _asap_action(moment) == "book") or agreed or (
         day_said and calls.in_calling_hours(moment, lead_tz, org) and (
-        (how == "exact" and am_pm_ok) or (how == "their_day" and bool(part))))
+        (how == "exact" and am_pm_ok) or (how == "their_day" and bool(part)))) or (
+        time_only_today and calls.in_calling_hours(moment, lead_tz, org))
     return {**plan, "action": "book" if clear else "confirm", "moment": moment, "how": how}
 
 
@@ -2139,6 +2175,54 @@ def _comment_after_call_offer(conversation, trigger_message, parsed_data) -> boo
             or _declines_calls(text) or _busy_now(text) or not text.isascii()):
         return False
     return any(_is_call_offer(t) for t in _recent_outbound_texts(conversation, trigger_message))
+
+
+COLD_OPENER = "This is {business}. We help with home, auto, condo insurance and more. How can I help you today?"
+
+
+# A first text that already says what they're after: "i need auto insurance", "looking for home coverage"
+_SAYS_WHAT_THEY_WANT_RE = re.compile(
+    r"\b(insurance|insur\w*|auto|cars?|vehicles?|trucks?|motorcycles?|home|house|homeowners?|condo|renters?|rent\w*|"
+    r"life|health|business|commercial|umbrella|boat|need|needs|want|wants|looking|interested|help\s+with)\b", re.I)
+
+
+_GREETING_ONLY_RE = re.compile(
+    r"^\W*((hi+|hey+|hello+|helo|hiya|heya|howdy|yo|sup|hola|greetings|good\s+(morning|afternoon|evening))"
+    r"(\s+(there|guys|all))?\W*)+$", re.I)
+# "hh", "jj", "hm": letters with no vowel (not "ok" / "no" / "ya": those answer something)
+_STRAY_LETTERS_RE = re.compile(r"^\W*[b-df-hj-np-tv-xz]+(\s+[b-df-hj-np-tv-xz]+)?\W*$", re.I)
+_WHO_IS_THIS_RE = re.compile(r"\bwho('?s| is| are)\s+(this|you|u)\b|\bwho\s+dis\b|\bwhat('?s| is)\s+this\b", re.I)
+
+
+def _cold_opener(conversation, config, trigger_message, parsed_data) -> str | None:
+    """Our first text to a lead who texted us first and hasn't said what they want yet ("hh", "hi", "who is this?"):
+    "Hi Arjun! This is Pacific Haven Insurance. We help with home, auto, condo insurance and more. How can I help you
+    today?". None when we've texted them before (a campaign reply keeps its own opener), or they've already said
+    what they're after ("hi i need a quote"), or the chat went to a person. Only for a lead who came in by texting
+    us (we know nothing about them yet), and only when there's nothing to answer: a greeting, stray letters ("hh"),
+    "who is this?"."""
+    from contacts.models import Contact
+    if parsed_data.get("needs_human") or getattr(conversation.contact, "source", "") != Contact.Source.INBOUND:
+        return None               # a lead from a form, import or the API: we know what they asked for
+    before = Message.objects.filter(conversation=conversation)
+    if trigger_message is not None and getattr(trigger_message, "created_at", None):
+        before = before.filter(created_at__lte=trigger_message.created_at)
+    if before.filter(direction=Message.Direction.OUTBOUND).exclude(sender_type=Message.SenderType.SYSTEM).exists():
+        return None
+    said = " ".join(before.filter(direction=Message.Direction.INBOUND).values_list("body", flat=True))
+    if _SALES_TOPIC_RE.search(said) or _SAYS_WHAT_THEY_WANT_RE.search(said):
+        return None
+    # Only when there's nothing to answer: a greeting, a couple of stray letters, "who is this?". A question ("what
+    # are your office hours?") or something they told us ("I have no camry") keeps Gemma's answer.
+    nothing_said = _WHO_IS_THIS_RE.search(said) or _GREETING_ONLY_RE.match(said) or _STRAY_LETTERS_RE.match(said)
+    if not nothing_said:
+        return None
+    business = (getattr(config, "business_name", "") or conversation.organization.name or "").strip()
+    if not business:
+        return None
+    first = (getattr(conversation.contact, "first_name", "") or "").strip().split(" ")[0]
+    hello = f"Hi {first[:1].upper()}{first[1:]}!" if first.isalpha() and len(first) > 1 else "Hi there!"
+    return f"{hello} {COLD_OPENER.format(business=business)}"
 
 
 CALL_NOW_QUESTION = "Want a licensed agent to call you now, or is another time better?"
@@ -3268,6 +3352,14 @@ def _process_ai_job(job: AIJob) -> AIReply | None:
                 parsed_data["final_reply"] = reply_body
         except Exception as exc:
             logger.warning("Weekday check failed for conversation %s: %s", conversation.id, exc)
+
+        # The lead texted us first (no campaign or text from us before) with nothing to go on yet ("hh", "hello"):
+        # say who we are and ask how we can help, instead of offering a call to someone who hasn't said what they
+        # want (live: "hh" got "Want a licensed agent to call you now, or is another time better?")
+        if call_plan is None and not help_spec:
+            opener = _cold_opener(conversation, config, trigger_message, parsed_data)
+            if opener:
+                reply_body = parsed_data["final_reply"] = opener
 
         # A newer text from the lead arrived while this reply was being written (Gemma takes a few seconds): this
         # reply answers an older message, so it's dropped (nothing sent, no call booked from it) and the newer

@@ -42,7 +42,8 @@ def post_stage_note(contact, old: str, new: str, by) -> None:
     chat shows it ("🏷️ Stage changed from Quote Sent to Sold by Admin."). Before, the chat still ended with the call's
     "stage: Quote Sent" after the lead was marked Sold.
     It also stops the "waiting for a person" reminders: a person has dealt with the lead (a new text from them
-    starts them again)."""
+    starts them again). And a call booked with them around now counts as made, with this stage as its result: no
+    "did you call?" for it (scheduling/calls.py calls_done_by_stage)."""
     old, new = (old or "").strip(), (new or "").strip()
     if by is None or old == new or not new:
         return
@@ -55,11 +56,33 @@ def post_stage_note(contact, old: str, new: str, by) -> None:
         on_agent_reply(waiting)
     chat = (Conversation.objects.filter(contact=contact)
             .order_by(F("last_message_at").desc(nulls_last=True), "-id").first())
-    if chat is None:
-        return
-    who = by.first_name or by.email
-    post_chat_note(chat, f"🏷️ Stage changed from {old} to {new} by {who}." if old
-                   else f"🏷️ Stage set to {new} by {who}.")
+    if chat is not None:
+        who = by.first_name or by.email
+        post_chat_note(chat, f"🏷️ Stage changed from {old} to {new} by {who}." if old
+                       else f"🏷️ Stage set to {new} by {who}.")
+    _call_made(contact, new, by)
+    _needs_agent_bar(contact, new, by)
+
+
+def _needs_agent_bar(contact, stage: str, by) -> None:
+    """A chat waiting for an agent shows why in its yellow bar ("📞 Called · Voicemail (Arjun) · next try Wed 9:00
+    AM"). A person setting (or keeping) the stage is the latest news: the bar says it ("🏷️ Talked (Arjun)"). Live, it
+    still showed the voicemail and a next try that was cancelled after the agent and the lead had talked. The chat
+    stays in Needs Agent until someone moves it."""
+    from messaging.models import Conversation
+    who = getattr(by, "first_name", "") or getattr(by, "email", "")
+    Conversation.objects.filter(contact=contact, status=Conversation.Status.NEEDS_HUMAN).update(
+        handoff_reason=f"🏷️ {stage} ({who})"[:500])
+
+
+def _call_made(contact, stage: str, by) -> None:
+    """A call booked with the lead, around now: setting their stage means it was made (scheduling/calls.py)."""
+    try:
+        from scheduling.calls import calls_done_by_stage
+        calls_done_by_stage(contact, stage, by)
+    except Exception as exc:
+        import logging
+        logging.getLogger(__name__).warning("Booked call not marked for contact %s: %s", contact.pk, exc)
 
 
 def keep_stage(contact, by) -> bool:
@@ -83,4 +106,7 @@ def keep_stage(contact, by) -> bool:
         fields = contact.custom_fields if isinstance(contact.custom_fields, dict) else {}
         post_chat_note((waiting or chats)[0],
                        f"🏷️ Stage kept as {fields.get('stage') or 'New Lead'} by {by.first_name or by.email}.")
+    fields = contact.custom_fields if isinstance(contact.custom_fields, dict) else {}
+    _call_made(contact, fields.get("stage") or "New Lead", by)
+    _needs_agent_bar(contact, fields.get("stage") or "New Lead", by)
     return bool(waiting)

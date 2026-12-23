@@ -1322,5 +1322,884 @@
     }
    }
   ]
+ },
+ {
+  "name": "new_time_after_voicemail",
+  "about": "The booked call went to voicemail; \"book a call for 2.25\" books 2:25 PM today at once (a dotted time with no day; never \"your call is still set for 1:50\")",
+  "start": "2026-12-15 14:02",
+  "can_call_now": true,
+  "contact": {
+   "first_name": "Arjun",
+   "custom_fields": {
+    "state": "CA"
+   }
+  },
+  "history": [
+   {
+    "from": "campaign",
+    "at": "2026-12-15 13:30",
+    "text": "Hi Arjun, Pacific Haven Insurance. Your auto insurance quote request came in. Reply STOP to opt out."
+   },
+   {
+    "from": "lead",
+    "at": "2026-12-15 13:40",
+    "text": "book a call in next 10 min"
+   },
+   {
+    "from": "ai",
+    "at": "2026-12-15 13:40",
+    "text": "Got it! An agent will call you in the next 10 minutes."
+   }
+  ],
+  "calls": [
+   {
+    "start": "2026-12-15 13:50",
+    "minutes": 15,
+    "status": "scheduled",
+    "call_stage": "Voicemail"
+   }
+  ],
+  "turns": [
+   {
+    "lead": "book a call for 2.25",
+    "expect": {
+     "booked": true,
+     "call": "Dec 15 2:25 PM",
+     "has": [
+      "2:25"
+     ],
+     "not": [
+      "still set",
+      "1:50",
+      "what day",
+      "just to confirm"
+     ]
+    }
+   }
+  ]
+ },
+ {
+  "name": "dotted_time_tomorrow",
+  "about": "\"tomorrow at 10.30\" books 10:30 AM tomorrow",
+  "start": "2026-12-15 14:00",
+  "can_call_now": true,
+  "contact": {
+   "first_name": "Dana",
+   "custom_fields": {
+    "state": "CA"
+   }
+  },
+  "history": [
+   {
+    "from": "campaign",
+    "at": "2026-12-15 13:30",
+    "text": "Hi Arjun, Pacific Haven Insurance. Your auto insurance quote request came in. Reply STOP to opt out."
+   },
+   {
+    "from": "ai",
+    "at": "2026-12-15 13:45",
+    "text": "Want a licensed agent to call you with options? What time works?"
+   }
+  ],
+  "turns": [
+   {
+    "lead": "tomorrow at 10.30",
+    "expect": {
+     "booked": true,
+     "has": [
+      "10:30"
+     ],
+     "call": "Dec 16 10:30 AM"
+    }
+   }
+  ]
+ },
+ {
+  "name": "time_only_pm",
+  "about": "\"1:20pm\" with no day at 12:11 PM: booked for today at once (live: \"Just to confirm\" first)",
+  "start": "2026-12-15 12:11",
+  "can_call_now": false,
+  "contact": {
+   "first_name": "Paurush",
+   "custom_fields": {
+    "state": "CA"
+   }
+  },
+  "history": [
+   {
+    "from": "campaign",
+    "at": "2026-12-15 07:30",
+    "text": "Hi Paurush, Pacific Haven Insurance. Your auto insurance quote request came in. Reply STOP to opt out."
+   },
+   {
+    "from": "ai",
+    "at": "2026-12-15 12:11",
+    "text": "Want a licensed agent to call you with options? What time works?"
+   }
+  ],
+  "turns": [
+   {
+    "lead": "1:20pm",
+    "expect": {
+     "booked": true,
+     "call": "Dec 15 1:20 PM",
+     "has": [
+      "1:20"
+     ],
+     "not": [
+      "just to confirm"
+     ]
+    }
+   }
+  ]
+ },
+ {
+  "name": "time_only_dotted",
+  "about": "\"book a call for 12.25\" at 10 AM: 12:25 PM today (the one we can call), booked",
+  "start": "2026-12-15 10:00",
+  "can_call_now": false,
+  "contact": {
+   "first_name": "Arjun",
+   "custom_fields": {
+    "state": "CA"
+   }
+  },
+  "history": [
+   {
+    "from": "campaign",
+    "at": "2026-12-15 07:30",
+    "text": "Hi Arjun, Pacific Haven Insurance. Your auto insurance quote request came in. Reply STOP to opt out."
+   },
+   {
+    "from": "ai",
+    "at": "2026-12-15 10:00",
+    "text": "Want a licensed agent to call you with options? What time works?"
+   }
+  ],
+  "turns": [
+   {
+    "lead": "book a call for 12.25",
+    "expect": {
+     "booked": true,
+     "call": "Dec 15 12:25 PM",
+     "has": [
+      "12:25"
+     ],
+     "not": [
+      "just to confirm"
+     ]
+    }
+   }
+  ]
+ },
+ {
+  "name": "time_only_bare_hour",
+  "about": "\"10 works\" at 8:30 AM: 10 AM today, booked",
+  "start": "2026-12-15 08:30",
+  "can_call_now": false,
+  "contact": {
+   "first_name": "Dana",
+   "custom_fields": {
+    "state": "CA"
+   }
+  },
+  "history": [
+   {
+    "from": "campaign",
+    "at": "2026-12-15 07:30",
+    "text": "Hi Dana, Pacific Haven Insurance. Your auto insurance quote request came in. Reply STOP to opt out."
+   },
+   {
+    "from": "ai",
+    "at": "2026-12-15 08:30",
+    "text": "Want a licensed agent to call you with options? What time works?"
+   }
+  ],
+  "turns": [
+   {
+    "lead": "10 works",
+    "expect": {
+     "booked": true,
+     "call": "Dec 15 10:00 AM",
+     "has": [
+      "10"
+     ],
+     "not": [
+      "just to confirm"
+     ]
+    }
+   }
+  ]
+ },
+ {
+  "name": "time_only_passed",
+  "about": "\"9am\" at 3 PM: 9 AM has passed, so tomorrow: asked first",
+  "start": "2026-12-15 15:00",
+  "can_call_now": false,
+  "contact": {
+   "first_name": "Sam",
+   "custom_fields": {
+    "state": "CA"
+   }
+  },
+  "history": [
+   {
+    "from": "campaign",
+    "at": "2026-12-15 07:30",
+    "text": "Hi Sam, Pacific Haven Insurance. Your auto insurance quote request came in. Reply STOP to opt out."
+   },
+   {
+    "from": "ai",
+    "at": "2026-12-15 15:00",
+    "text": "Want a licensed agent to call you with options? What time works?"
+   }
+  ],
+  "turns": [
+   {
+    "lead": "9am",
+    "expect": {
+     "booked": false,
+     "has": [
+      "9 AM",
+      "tomorrow"
+     ]
+    }
+   },
+   {
+    "lead": "yes",
+    "expect": {
+     "booked": true,
+     "call": "Dec 16 9:00 AM"
+    }
+   }
+  ]
+ },
+ {
+  "name": "time_only_after_hours",
+  "about": "\"8pm\" at 10 AM (calls 9-6): not booked; the last slot today (5:30 PM) suggested",
+  "start": "2026-12-15 10:00",
+  "can_call_now": false,
+  "contact": {
+   "first_name": "Lee",
+   "custom_fields": {
+    "state": "CA"
+   }
+  },
+  "history": [
+   {
+    "from": "campaign",
+    "at": "2026-12-15 07:30",
+    "text": "Hi Lee, Pacific Haven Insurance. Your auto insurance quote request came in. Reply STOP to opt out."
+   },
+   {
+    "from": "ai",
+    "at": "2026-12-15 10:00",
+    "text": "Want a licensed agent to call you with options? What time works?"
+   }
+  ],
+  "turns": [
+   {
+    "lead": "8pm",
+    "expect": {
+     "booked": false,
+     "has": [
+      "5:30",
+      "9 AM.{1,3}6 PM"
+     ]
+    }
+   },
+   {
+    "lead": "ok",
+    "expect": {
+     "booked": true,
+     "call": "Dec 15 5:30 PM"
+    }
+   }
+  ]
+ },
+ {
+  "name": "time_only_after_hours_late",
+  "about": "\"8pm\" at 5:25 PM (calls 9-6): too late today, the next work day's first slot suggested",
+  "start": "2026-12-15 17:25",
+  "can_call_now": false,
+  "contact": {
+   "first_name": "Kim",
+   "custom_fields": {
+    "state": "CA"
+   }
+  },
+  "history": [
+   {
+    "from": "campaign",
+    "at": "2026-12-15 07:30",
+    "text": "Hi Kim, Pacific Haven Insurance. Your auto insurance quote request came in. Reply STOP to opt out."
+   },
+   {
+    "from": "ai",
+    "at": "2026-12-15 17:25",
+    "text": "Want a licensed agent to call you with options? What time works?"
+   }
+  ],
+  "turns": [
+   {
+    "lead": "8pm",
+    "expect": {
+     "booked": false,
+     "has": [
+      "9",
+      "9 AM.{1,3}6 PM"
+     ],
+     "not": [
+      "5:30"
+     ]
+    }
+   }
+  ]
+ },
+ {
+  "name": "time_only_corrected",
+  "about": "Booked 12:25 PM for \"12.25\"; \"no I meant am\": we can't call at night, a time we can is suggested",
+  "start": "2026-12-15 10:00",
+  "can_call_now": false,
+  "contact": {
+   "first_name": "Ravi",
+   "custom_fields": {
+    "state": "CA"
+   }
+  },
+  "history": [
+   {
+    "from": "campaign",
+    "at": "2026-12-15 07:30",
+    "text": "Hi Ravi, Pacific Haven Insurance. Your auto insurance quote request came in. Reply STOP to opt out."
+   },
+   {
+    "from": "ai",
+    "at": "2026-12-15 10:00",
+    "text": "Want a licensed agent to call you with options? What time works?"
+   }
+  ],
+  "turns": [
+   {
+    "lead": "book a call for 12.25",
+    "expect": {
+     "booked": true,
+     "call": "Dec 15 12:25 PM"
+    }
+   },
+   {
+    "lead": "no i meant 12.25 am",
+    "expect": {
+     "not": [
+      "booked your call for 12:25 AM",
+      "confirmed .* 12:25 AM"
+     ],
+     "has": [
+      "9 AM.{1,3}6 PM"
+     ]
+    }
+   }
+  ]
+ },
+ {
+  "name": "what_about_2_after_let_me_know",
+  "about": "Live chat 1105: our \"Just let me know when you're ready\" (no \"?\") then \"what about 2\" got \"Are you asking about 2 vehicles?\"; a bare hour after call talk is a call time",
+  "start": "2026-12-15 10:05",
+  "can_call_now": false,
+  "contact": {
+   "first_name": "Paurush",
+   "custom_fields": {
+    "state": "CA"
+   }
+  },
+  "history": [
+   {
+    "from": "campaign",
+    "at": "2026-12-15 07:30",
+    "text": "Hi Paurush, Pacific Haven Insurance. Your auto insurance quote request came in. Reply STOP to opt out."
+   },
+   {
+    "from": "lead",
+    "at": "2026-12-15 10:00",
+    "text": "i needed an call"
+   },
+   {
+    "from": "ai",
+    "at": "2026-12-15 10:00",
+    "text": "I can certainly arrange that! Want a licensed agent to call you now, or is another time better?"
+   },
+   {
+    "from": "lead",
+    "at": "2026-12-15 10:02",
+    "text": "let me check"
+   },
+   {
+    "from": "ai",
+    "at": "2026-12-15 10:02",
+    "text": "No problem! Just let me know when you're ready and we can set that up."
+   }
+  ],
+  "turns": [
+   {
+    "lead": "what about 2",
+    "expect": {
+     "booked": true,
+     "call": "Dec 15 2:00 PM",
+     "has": [
+      "2"
+     ],
+     "not": [
+      "vehicle",
+      "just to confirm"
+     ]
+    }
+   }
+  ]
+ },
+ {
+  "name": "two_oclock_after_let_me_know",
+  "about": "Same chat, \"2 oclock\": booked for 2 PM today",
+  "start": "2026-12-15 10:05",
+  "can_call_now": false,
+  "contact": {
+   "first_name": "Paurush",
+   "custom_fields": {
+    "state": "CA"
+   }
+  },
+  "history": [
+   {
+    "from": "campaign",
+    "at": "2026-12-15 07:30",
+    "text": "Hi Paurush, Pacific Haven Insurance. Your auto insurance quote request came in. Reply STOP to opt out."
+   },
+   {
+    "from": "lead",
+    "at": "2026-12-15 10:00",
+    "text": "i needed an call"
+   },
+   {
+    "from": "ai",
+    "at": "2026-12-15 10:00",
+    "text": "I can certainly arrange that! Want a licensed agent to call you now, or is another time better?"
+   },
+   {
+    "from": "lead",
+    "at": "2026-12-15 10:02",
+    "text": "let me check"
+   },
+   {
+    "from": "ai",
+    "at": "2026-12-15 10:02",
+    "text": "No problem! Just let me know when you're ready and we can set that up."
+   }
+  ],
+  "turns": [
+   {
+    "lead": "2 oclock",
+    "expect": {
+     "booked": true,
+     "call": "Dec 15 2:00 PM",
+     "not": [
+      "vehicle",
+      "just to confirm"
+     ]
+    }
+   }
+  ]
+ },
+ {
+  "name": "time_after_friendly_texts",
+  "about": "The call question, then three friendly texts with no other question: \"what about 2\" still books 2 PM",
+  "start": "2026-12-15 10:10",
+  "can_call_now": false,
+  "contact": {
+   "first_name": "Paurush",
+   "custom_fields": {
+    "state": "CA"
+   }
+  },
+  "history": [
+   {
+    "from": "campaign",
+    "at": "2026-12-15 07:30",
+    "text": "Hi Paurush, Pacific Haven Insurance. Your auto insurance quote request came in. Reply STOP to opt out."
+   },
+   {
+    "from": "lead",
+    "at": "2026-12-15 10:00",
+    "text": "i needed an call"
+   },
+   {
+    "from": "ai",
+    "at": "2026-12-15 10:00",
+    "text": "I can certainly arrange that! Want a licensed agent to call you now, or is another time better?"
+   },
+   {
+    "from": "lead",
+    "at": "2026-12-15 10:02",
+    "text": "let me check"
+   },
+   {
+    "from": "ai",
+    "at": "2026-12-15 10:02",
+    "text": "Sure, take your time!"
+   },
+   {
+    "from": "lead",
+    "at": "2026-12-15 10:05",
+    "text": "ok thanks"
+   },
+   {
+    "from": "ai",
+    "at": "2026-12-15 10:05",
+    "text": "You're welcome! We're here whenever you're ready."
+   }
+  ],
+  "turns": [
+   {
+    "lead": "what about 2",
+    "expect": {
+     "booked": true,
+     "call": "Dec 15 2:00 PM",
+     "not": [
+      "vehicle",
+      "just to confirm"
+     ]
+    }
+   }
+  ]
+ },
+ {
+  "name": "vehicles_after_call_offer",
+  "about": "A call offer, then \"How many vehicles?\": \"2\" answers the vehicles question, no call booked",
+  "start": "2026-12-15 10:10",
+  "can_call_now": false,
+  "contact": {
+   "first_name": "Paurush",
+   "custom_fields": {
+    "state": "CA"
+   }
+  },
+  "history": [
+   {
+    "from": "campaign",
+    "at": "2026-12-15 07:30",
+    "text": "Hi Paurush, Pacific Haven Insurance. Your auto insurance quote request came in. Reply STOP to opt out."
+   },
+   {
+    "from": "lead",
+    "at": "2026-12-15 10:00",
+    "text": "yes i want a quote"
+   },
+   {
+    "from": "ai",
+    "at": "2026-12-15 10:00",
+    "text": "Great! Want a licensed agent to call you with options? What time works?"
+   },
+   {
+    "from": "lead",
+    "at": "2026-12-15 10:02",
+    "text": "maybe later"
+   },
+   {
+    "from": "ai",
+    "at": "2026-12-15 10:02",
+    "text": "No problem! Meanwhile, how many vehicles would you like to insure?"
+   }
+  ],
+  "turns": [
+   {
+    "lead": "2",
+    "expect": {
+     "booked": false,
+     "not": [
+      "2 PM",
+      "2:00",
+      "just to confirm"
+     ]
+    }
+   }
+  ]
+ },
+ {
+  "name": "minutes_away_3pm",
+  "about": "\"3pm\" at 2:57 PM: 3 PM today (live: a time under 5 min away went to tomorrow)",
+  "start": "2026-12-15 14:57",
+  "can_call_now": false,
+  "contact": {
+   "first_name": "Paurush",
+   "custom_fields": {
+    "state": "CA"
+   }
+  },
+  "history": [
+   {
+    "from": "campaign",
+    "at": "2026-12-15 07:30",
+    "text": "Hi Paurush, Pacific Haven Insurance. Your auto insurance quote request came in. Reply STOP to opt out."
+   },
+   {
+    "from": "ai",
+    "at": "2026-12-15 14:56",
+    "text": "Want a licensed agent to call you with options? What time works?"
+   }
+  ],
+  "turns": [
+   {
+    "lead": "3pm works",
+    "expect": {
+     "booked": true,
+     "call": "Dec 15 3:00 PM",
+     "not": [
+      "tomorrow",
+      "just to confirm"
+     ]
+    }
+   }
+  ]
+ },
+ {
+  "name": "minutes_away_bare_3",
+  "about": "\"3\" at 2:57 PM: 3 PM today, not tomorrow",
+  "start": "2026-12-15 14:57",
+  "can_call_now": false,
+  "contact": {
+   "first_name": "Paurush",
+   "custom_fields": {
+    "state": "CA"
+   }
+  },
+  "history": [
+   {
+    "from": "campaign",
+    "at": "2026-12-15 07:30",
+    "text": "Hi Paurush, Pacific Haven Insurance. Your auto insurance quote request came in. Reply STOP to opt out."
+   },
+   {
+    "from": "ai",
+    "at": "2026-12-15 14:56",
+    "text": "Want a licensed agent to call you with options? What time works?"
+   }
+  ],
+  "turns": [
+   {
+    "lead": "3 is fine",
+    "expect": {
+     "booked": true,
+     "call": "Dec 15 3:00 PM",
+     "not": [
+      "tomorrow",
+      "just to confirm"
+     ]
+    }
+   }
+  ]
+ },
+ {
+  "name": "minutes_away_dotted",
+  "about": "\"3.05\" at 2:57 PM: 3:05 PM today",
+  "start": "2026-12-15 14:57",
+  "can_call_now": false,
+  "contact": {
+   "first_name": "Paurush",
+   "custom_fields": {
+    "state": "CA"
+   }
+  },
+  "history": [
+   {
+    "from": "campaign",
+    "at": "2026-12-15 07:30",
+    "text": "Hi Paurush, Pacific Haven Insurance. Your auto insurance quote request came in. Reply STOP to opt out."
+   },
+   {
+    "from": "ai",
+    "at": "2026-12-15 14:56",
+    "text": "Want a licensed agent to call you with options? What time works?"
+   }
+  ],
+  "turns": [
+   {
+    "lead": "make it 3.05",
+    "expect": {
+     "booked": true,
+     "call": "Dec 15 3:05 PM",
+     "not": [
+      "tomorrow",
+      "just to confirm"
+     ]
+    }
+   }
+  ]
+ },
+ {
+  "name": "move_booked_call_time_only",
+  "about": "A call booked for 11 AM today; \"make it 9.30\" at 7:30 AM moves it to 9:30 AM today at once (live: \"Just to confirm, is 3:20 AM today?\")",
+  "start": "2026-12-15 07:30",
+  "can_call_now": false,
+  "contact": {
+   "first_name": "Paurush",
+   "custom_fields": {
+    "state": "CA"
+   }
+  },
+  "calls": [
+   {
+    "start": "2026-12-15 11:00",
+    "minutes": 15,
+    "status": "scheduled"
+   }
+  ],
+  "history": [
+   {
+    "from": "campaign",
+    "at": "2026-12-15 07:30",
+    "text": "Hi Paurush, Pacific Haven Insurance. Your auto insurance quote request came in. Reply STOP to opt out."
+   },
+   {
+    "from": "ai",
+    "at": "2026-12-15 07:30",
+    "text": "Perfect, you're all set for a call at 11 AM today (Tue, Dec 15). Talk soon!"
+   }
+  ],
+  "turns": [
+   {
+    "lead": "make it 9.30",
+    "expect": {
+     "booked": true,
+     "call": "Dec 15 9:30 AM",
+     "not": [
+      "just to confirm",
+      "tomorrow"
+     ]
+    }
+   }
+  ]
+ },
+ {
+  "name": "move_booked_call_time_only_pm",
+  "about": "A call booked for 2 PM today; \"can we do 3.20 instead\" at 1 PM moves it to 3:20 PM today at once",
+  "start": "2026-12-15 13:00",
+  "can_call_now": false,
+  "contact": {
+   "first_name": "Paurush",
+   "custom_fields": {
+    "state": "CA"
+   }
+  },
+  "calls": [
+   {
+    "start": "2026-12-15 14:00",
+    "minutes": 15,
+    "status": "scheduled"
+   }
+  ],
+  "history": [
+   {
+    "from": "campaign",
+    "at": "2026-12-15 07:30",
+    "text": "Hi Paurush, Pacific Haven Insurance. Your auto insurance quote request came in. Reply STOP to opt out."
+   },
+   {
+    "from": "ai",
+    "at": "2026-12-15 13:00",
+    "text": "Perfect, you're all set for a call at 2 PM today (Tue, Dec 15). Talk soon!"
+   }
+  ],
+  "turns": [
+   {
+    "lead": "can we do 3.20 instead",
+    "expect": {
+     "booked": true,
+     "call": "Dec 15 3:20 PM",
+     "not": [
+      "just to confirm",
+      "tomorrow"
+     ]
+    }
+   }
+  ]
+ },
+ {
+  "name": "cold_hh",
+  "about": "The lead texts first with \"hh\": who we are + how can we help (live: \"Want a licensed agent to call you now?\")",
+  "start": "2026-12-15 11:00",
+  "can_call_now": true,
+  "contact": {
+   "first_name": "arjun",
+   "custom_fields": {
+    "state": "CA"
+   },
+   "source": "inbound"
+  },
+  "history": [],
+  "turns": [
+   {
+    "lead": "hh",
+    "expect": {
+     "has": [
+      "^Hi Arjun! This is Pacific Haven Insurance\\. We help with home, auto, condo insurance and more\\. How can I help you today\\?$"
+     ],
+     "not": [
+      "call"
+     ],
+     "booked": false
+    }
+   }
+  ]
+ },
+ {
+  "name": "cold_who_is_this",
+  "about": "The lead texts first \"who is this?\": the same opener",
+  "start": "2026-12-15 11:00",
+  "can_call_now": true,
+  "contact": {
+   "first_name": "arjun",
+   "custom_fields": {
+    "state": "CA"
+   },
+   "source": "inbound"
+  },
+  "history": [],
+  "turns": [
+   {
+    "lead": "who is this?",
+    "expect": {
+     "has": [
+      "This is Pacific Haven Insurance",
+      "How can I help you today"
+     ],
+     "not": [
+      "call"
+     ],
+     "booked": false
+    }
+   }
+  ]
+ },
+ {
+  "name": "cold_says_what_they_want",
+  "about": "The lead texts first and says what they want: Gemma answers it, no generic opener",
+  "start": "2026-12-15 11:00",
+  "can_call_now": true,
+  "contact": {
+   "first_name": "arjun",
+   "custom_fields": {
+    "state": "CA"
+   },
+   "source": "inbound"
+  },
+  "history": [],
+  "turns": [
+   {
+    "lead": "hi i need a quote for my car",
+    "expect": {
+     "not": [
+      "How can I help you today"
+     ]
+    }
+   }
+  ]
  }
 ]
