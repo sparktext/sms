@@ -1578,6 +1578,8 @@
       if (data.status !== "success") return failed(data.message || "not saved");
       settleStageSelect(select, data.stage || newStage);
       if (select) select.dataset.saved = data.stage || newStage;
+      const reason = document.getElementById("handoff-warning-reason");      // the yellow bar: the latest news
+      if (reason && data.handoff_reason) reason.textContent = data.handoff_reason;
       if (indicator) {
         indicator.classList.remove("hidden");
         setTimeout(() => indicator.classList.add("hidden"), 2000);
@@ -2344,6 +2346,40 @@
     handleConversationStatusTransition(data.conversation_id || currentConvId, "needs_human", data.counts);
   }
 
+  // A call was booked, moved or marked (by Gemma, a teammate or a stage change): the "Call booked" banner and the
+  // yellow bar show it straight away, no refresh
+  async function refreshCallBanner(convId) {
+    try {
+      const res = await fetch(`/inbox/${convId}/call-banner/`, { headers: { "X-Requested-With": "XMLHttpRequest" } });
+      if (!res.ok || convId !== currentConvId) return;
+      const data = await res.json();
+      document.querySelectorAll(`[data-upcoming-call="${convId}"]`).forEach((el) => {
+        const call = data.call;
+        el.classList.toggle("hidden", !call);
+        if (!call) return;
+        const text = el.querySelector("[data-upcoming-call-text]");
+        if (text) { text.textContent = call.text; text.title = call.lead_time || ""; }
+        el.dataset.upcomingCallEvent = String(call.event_id);
+        let byAi = el.querySelector("[data-upcoming-call-ai]");
+        if (call.by_ai && !byAi && text) {
+          byAi = document.createElement("span");
+          byAi.setAttribute("data-upcoming-call-ai", "");
+          byAi.className = "ml-1 text-violet-700";
+          byAi.textContent = "✨ by Gemma";
+          text.after(byAi);
+        } else if (!call.by_ai && byAi) {
+          byAi.remove();
+        }
+        const btn = el.querySelector("[data-mark-called-btn]");
+        if (btn) { btn.disabled = !!call.called; btn.textContent = call.called ? "✓ Called" : "✓ Mark called"; }
+      });
+      const reason = document.getElementById("handoff-warning-reason");
+      if (reason && data.status === "needs_human" && data.handoff_reason) reason.textContent = data.handoff_reason;
+    } catch (err) {
+      console.debug("Call banner refresh failed:", err);
+    }
+  }
+
   function handleStatusChange(data) {
     const banner = document.getElementById("handoff-warning-banner");
     if (banner && data.status !== "needs_human") {
@@ -2462,6 +2498,8 @@
             handleHandoffAlert(data);
           } else if (data.event === "status_change") {
             handleStatusChange(data);
+          } else if (data.event === "call_banner") {
+            refreshCallBanner(convId);
           } else if (data.event === "agent_typing") {
             handleAgentTyping(data);
           } else if (data.event === "assignment_change") {
