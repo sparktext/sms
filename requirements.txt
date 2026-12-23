@@ -64,7 +64,7 @@ requests==2.34.2
 service-identity==26.1.0
 six==1.17.0
 sniffio==1.3.1
-sqlparse==0.6.0
+sqlparse==0.6.1
 telnyx==4.189.0
 twilio==9.12.0
 Twisted==26.10.0
