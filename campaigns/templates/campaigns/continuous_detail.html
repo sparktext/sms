@@ -92,6 +92,54 @@
   </div>
   {% endif %}
 
+  {% if can_edit_texts %}
+  <!-- The texts this campaign sends: changed while it runs (new leads + leads still in the queue get the change) -->
+  <div id="texts" class="bg-white rounded-2xl border border-gray-200 shadow-2xs">
+    <div class="px-4 py-3 border-b border-gray-100">
+      <h2 class="text-xs font-bold text-gray-900">Texts</h2>
+      <p class="text-[11px] text-gray-500 mt-0.5">A change goes to leads texted from now on and to leads waiting in the queue. Texts already sent don't change. The opt-out line is added when needed.</p>
+    </div>
+    <div class="divide-y divide-gray-100">
+      <div class="px-4 py-3" data-text-row data-action="edit_first_text">
+        <div class="flex items-start gap-3">
+          <div class="w-24 shrink-0 text-[11px] font-semibold text-gray-500 pt-0.5">First text</div>
+          <div class="flex-1 min-w-0">
+            <p data-text-view class="text-xs text-gray-800 whitespace-pre-wrap break-words">{{ campaign.message_template }}</p>
+            <div data-text-editor class="hidden">
+              <textarea data-text-input rows="4" maxlength="1600" aria-label="First text text" class="w-full text-xs text-gray-900 border border-gray-200 rounded-xl px-3 py-2 focus:outline-none focus:ring-2 focus:ring-brand-500/30 focus:border-brand-500">{{ campaign.message_template }}</textarea>
+              <div class="mt-1.5 flex items-center gap-2">
+                <span data-text-count class="text-[10px] text-gray-400 tabular-nums flex-1"></span>
+                <button type="button" onclick="cancelText(this)" class="px-3 py-1.5 text-[11px] font-semibold text-gray-600 bg-white hover:bg-gray-50 border border-gray-200 rounded-lg cursor-pointer">Cancel</button>
+                <button type="button" data-text-save onclick="saveText(this)" class="px-3 py-1.5 text-[11px] font-semibold text-white bg-brand-600 hover:bg-brand-700 rounded-lg cursor-pointer disabled:opacity-60">Save</button>
+              </div>
+            </div>
+          </div>
+          <button type="button" data-text-edit onclick="editText(this)" class="shrink-0 px-2.5 py-1 text-[11px] font-semibold text-brand-700 bg-white hover:bg-brand-50 border border-gray-200 rounded-lg cursor-pointer">Edit</button>
+        </div>
+      </div>
+      {% if followups.running %}{% for st in followups.steps %}
+      <div class="px-4 py-3" data-text-row data-action="edit_followup_text" data-position="{{ st.position }}">
+        <div class="flex items-start gap-3">
+          <div class="w-24 shrink-0 text-[11px] font-semibold text-gray-500 pt-0.5">Day {{ st.day }}</div>
+          <div class="flex-1 min-w-0">
+            <p data-text-view class="text-xs text-gray-800 whitespace-pre-wrap break-words">{{ st.text }}</p>
+            <div data-text-editor class="hidden">
+              <textarea data-text-input rows="4" maxlength="1600" aria-label="Day {{ st.day }} text" class="w-full text-xs text-gray-900 border border-gray-200 rounded-xl px-3 py-2 focus:outline-none focus:ring-2 focus:ring-brand-500/30 focus:border-brand-500">{{ st.text }}</textarea>
+              <div class="mt-1.5 flex items-center gap-2">
+                <span data-text-count class="text-[10px] text-gray-400 tabular-nums flex-1"></span>
+                <button type="button" onclick="cancelText(this)" class="px-3 py-1.5 text-[11px] font-semibold text-gray-600 bg-white hover:bg-gray-50 border border-gray-200 rounded-lg cursor-pointer">Cancel</button>
+                <button type="button" data-text-save onclick="saveText(this)" class="px-3 py-1.5 text-[11px] font-semibold text-white bg-brand-600 hover:bg-brand-700 rounded-lg cursor-pointer disabled:opacity-60">Save</button>
+              </div>
+            </div>
+          </div>
+          <button type="button" data-text-edit onclick="editText(this)" class="shrink-0 px-2.5 py-1 text-[11px] font-semibold text-brand-700 bg-white hover:bg-brand-50 border border-gray-200 rounded-lg cursor-pointer">Edit</button>
+        </div>
+      </div>
+      {% endfor %}{% endif %}
+    </div>
+  </div>
+  {% endif %}
+
   {% if show_analytics %}
   <!-- Results: every lot, or one lot (the leads first texted on the same day) -->
   <section id="results" class="space-y-3">
@@ -556,6 +604,50 @@
       toast(data.message, "success");
       window.location.href = data.url || URLS.list;
     } catch (err) { toast(err.message, "error"); busy = false; }
+  };
+
+  // ---------- texts (first text, follow-up days) ----------
+  const textRow = el => el.closest("[data-text-row]");
+  function countText(row) {
+    const n = row.querySelector("[data-text-input]").value.length;
+    row.querySelector("[data-text-count]").textContent = `${n.toLocaleString()} / 1,600 characters`;
+  }
+  window.editText = function (btn) {
+    const row = textRow(btn);
+    const input = row.querySelector("[data-text-input]");
+    input.value = row.querySelector("[data-text-view]").textContent;
+    row.querySelector("[data-text-view]").classList.add("hidden");
+    row.querySelector("[data-text-editor]").classList.remove("hidden");
+    btn.classList.add("hidden");
+    input.oninput = () => countText(row);
+    countText(row);
+    input.focus();
+  };
+  window.cancelText = function (btn) {
+    const row = textRow(btn);
+    row.querySelector("[data-text-editor]").classList.add("hidden");
+    row.querySelector("[data-text-view]").classList.remove("hidden");
+    row.querySelector("[data-text-edit]").classList.remove("hidden");
+  };
+  window.saveText = async function (btn) {
+    const row = textRow(btn);
+    const text = row.querySelector("[data-text-input]").value.trim();
+    if (!text) { toast("Write the text first.", "error"); return; }
+    const fd = new FormData();
+    fd.append("action", row.dataset.action);
+    fd.append("text", text);
+    if (row.dataset.position) fd.append("position", row.dataset.position);
+    btn.disabled = true;
+    try {
+      const resp = await fetch(URLS.action, { method: "POST", headers: { "X-CSRFToken": CSRF, "X-Requested-With": "XMLHttpRequest" }, body: fd });
+      const data = await resp.json().catch(() => ({ status: "error", message: "Unexpected response from the server." }));
+      if (!resp.ok || data.status !== "success") throw new Error(data.message || "That didn't work.");
+      row.querySelector("[data-text-view]").textContent = text;
+      cancelText(btn);
+      toast(data.message, "success");
+      poll();
+    } catch (err) { toast(err.message, "error"); }
+    finally { btn.disabled = false; }
   };
 
   // ---------- boot ----------
