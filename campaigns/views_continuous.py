@@ -25,8 +25,8 @@ from core.models import AccountEvent
 from core.permissions import manager_required
 from messaging.models import PhoneNumber
 
+from . import edit_text, send_window
 from . import followups as fu
-from . import send_window
 from .lead_sources import PROVIDERS, LeadSourceError
 from .lead_sources.sync import (
     MAX_LEAD_AGE,
@@ -373,7 +373,8 @@ def _followup_summary(campaign) -> dict:
     if not campaign.followups_launched_at:
         return {}
     from .views_followups import _hour_label
-    steps = [{"day": r.day} for r in campaign.followups.filter(enabled=True).order_by("position")]
+    steps = [{"day": r.day, "position": r.position, "text": r.message_template}
+             for r in campaign.followups.filter(enabled=True).order_by("position")]
     zone = dict(fu.ZONES).get(campaign.followup_zone, campaign.followup_zone).replace(" (recommended)", "")
     return {"steps": steps, "running": not campaign.followups_stopped_at,
             "when": f"{_hour_label(campaign.followup_hour or fu.DEFAULT_HOUR)}, {zone}"}
@@ -397,6 +398,7 @@ def render_continuous_detail(request, campaign):
         "campaign": campaign,
         "window_label": send_window.window_label(campaign),
         "followups": _followup_summary(campaign),
+        "can_edit_texts": edit_text.can_edit(campaign),
         "source": campaign.lead_source,
         "provider": next((p for p in PROVIDERS if campaign.lead_source and p["id"] == campaign.lead_source.provider), {}),
         "snapshot_json": json.dumps(live_snapshot(campaign)),
@@ -579,6 +581,32 @@ def continuous_action(request, campaign_id):
         team_event(request, AccountEvent.EventType.CAMPAIGN_PAUSED, campaign_id=campaign.id, followups="stopped")
         logger.info("Continuous campaign #%s follow-ups stopped by user=%s", campaign.id, request.user.id)
         message = "Follow-ups stopped. No more follow-up texts will go out for this campaign."
+    elif action in ("edit_first_text", "edit_followup_text"):
+        # The campaign's texts, changed while it runs: new leads and the ones still waiting in the queue get the
+        # new text; texts already sent stay as they were (campaigns/edit_text.py)
+        if not edit_text.can_edit(campaign):
+            return done(False, "This campaign doesn't send texts anymore.", 400)
+        try:
+            if action == "edit_first_text":
+                updated = edit_text.edit_first_text(campaign, request.POST.get("text", ""))
+                what = "First text"
+            else:
+                if not campaign.followups_launched_at or campaign.followups_stopped_at:
+                    return done(False, "Follow-ups aren't on for this campaign.", 400)
+                try:
+                    position = int(request.POST.get("position") or 0)
+                except ValueError:
+                    position = 0
+                updated = edit_text.edit_followup_text(campaign, position, request.POST.get("text", ""))
+                day = campaign.followups.filter(position=position).values_list("day", flat=True).first()
+                what = f"Day {day} text"
+        except edit_text.TextError as exc:
+            return done(False, str(exc), 400)
+        logger.info("Continuous campaign #%s: %s changed by user=%s", campaign.id, what, request.user.id)
+        waiting = (f" The {updated} lead{'s' if updated != 1 else ''} waiting in the queue get it too."
+                   if updated else "")
+        message = f"{what} saved. Leads texted from now on get the new text.{waiting} Texts already sent don't change."
+        return done(True, message, campaign_status=campaign.status, updated=updated)
     elif action == "delete":
         name, cid = campaign.name, campaign.id
         stats = {"sent": campaign.sent_count, "queued": campaign.recipients.filter(
